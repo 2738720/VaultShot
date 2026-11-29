@@ -140,6 +140,7 @@ fun VaultScreen(
     onScreenshotClick: (Long) -> Unit,
     onOpenModelManager: () -> Unit,
     onCompareItems: (List<Long>) -> Unit,
+    searchFocusNonce: Int = 0,
     modifier: Modifier = Modifier
 ) {
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
@@ -148,6 +149,12 @@ fun VaultScreen(
     var searchExpanded by rememberSaveable { mutableStateOf(false) }
     var dismissedModelBanner by rememberSaveable { mutableStateOf(false) }
     var showLayoutMenu by remember { mutableStateOf(false) }
+
+    LaunchedEffect(searchFocusNonce) {
+        if (searchFocusNonce > 0) {
+            searchExpanded = true
+        }
+    }
 
     BackHandler(enabled = uiState.isMultiSelectMode) {
         viewModel.clearSelection()

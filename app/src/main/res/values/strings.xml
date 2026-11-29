@@ -22,4 +22,22 @@
     <string name="model_download_channel_name">AI Model Downloads</string>
     <string name="model_download_channel_desc">Background download progress for on-device LiteRT-LM models</string>
     <string name="local_ai_models_title">Local AI Models</string>
+    <string name="widget_search_label">VaultShot Search</string>
+    <string name="widget_search_desc">Quickly search your screenshots and photos or jump straight into your Biometric Lockbox.</string>
+    <string name="widget_search_hint">Search VaultShot…</string>
+    <string name="widget_search_icon_desc">Search VaultShot</string>
+    <string name="widget_lockbox_icon_desc">Open Biometric Lockbox</string>
+    <string name="widget_expiring_label">Expiring Next</string>
+    <string name="widget_expiring_desc">See your next 3 expiring tickets, receipts, and deadlines with live countdowns.</string>
+    <string name="widget_expiring_title">Expiring Next</string>
+    <string name="widget_expiring_all_caught_up">All caught up</string>
+    <string name="widget_expiring_empty_sub">No upcoming deadlines or expiring items</string>
+    <string name="widget_latest_label">Latest Media Quick Actions</string>
+    <string name="widget_latest_desc">Preview your newest screenshot or photo with 1-tap Share Safe, Smart Crop, and Copy.</string>
+    <string name="widget_latest_thumb_desc">Latest media preview</string>
+    <string name="widget_latest_empty_title">VaultShot Ready</string>
+    <string name="widget_latest_empty_sub">Tap to open your vault and index media</string>
+    <string name="widget_action_share_safe">Share Safe</string>
+    <string name="widget_action_smart_crop">Smart Crop</string>
+    <string name="widget_action_copy">Copy</string>
 </resources>

@@ -1,5 +1,6 @@
 package com.example
 
+import android.content.Intent
 import android.os.Bundle
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
@@ -7,22 +8,28 @@ import androidx.compose.runtime.getValue
 import androidx.fragment.app.FragmentActivity
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.data.preferences.VaultSettingsState
-import com.example.domain.worker.ReminderScheduler
 import com.example.ui.navigation.VaultShotApp
 import com.example.ui.theme.VaultShotTheme
+import com.example.widget.WidgetDeepLinkRequest
+import com.example.widget.WidgetDeepLinks
+import kotlinx.coroutines.flow.MutableStateFlow
 
 class MainActivity : FragmentActivity() {
+
+    private val pendingDeepLink = MutableStateFlow<WidgetDeepLinkRequest?>(null)
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
 
+        pendingDeepLink.value = WidgetDeepLinks.parseIntent(intent)
+
         val container = (application as VaultShotApplication).container
-        val deepLinkScreenshotId = intent?.getLongExtra(ReminderScheduler.EXTRA_SCREENSHOT_ID, -1L)
-            ?.takeIf { it > 0L }
 
         setContent {
             val settings by container.preferences.settingsFlow
                 .collectAsStateWithLifecycle(initialValue = VaultSettingsState())
+            val deepLink by pendingDeepLink.collectAsStateWithLifecycle()
 
             VaultShotTheme(
                 darkTheme = settings.darkModeEnabled,
@@ -30,9 +37,18 @@ class MainActivity : FragmentActivity() {
             ) {
                 VaultShotApp(
                     container = container,
-                    initialScreenshotId = deepLinkScreenshotId
+                    deepLinkRequest = deepLink,
+                    onConsumeDeepLink = { pendingDeepLink.value = null }
                 )
             }
+        }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        WidgetDeepLinks.parseIntent(intent)?.let { request ->
+            pendingDeepLink.value = request
         }
     }
 }

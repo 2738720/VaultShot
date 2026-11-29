@@ -28,6 +28,7 @@
             android:name=".MainActivity"
             android:exported="true"
             android:label="@string/app_name"
+            android:launchMode="singleTop"
             android:theme="@style/Theme.VaultShot">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
@@ -51,6 +52,43 @@
                 android:name="android.support.FILE_PROVIDER_PATHS"
                 android:resource="@xml/file_paths" />
         </provider>
+
+        <!-- Home Screen Widgets (Standard AppWidgetProvider + RemoteViews) -->
+        <receiver
+            android:name=".widget.VaultShotSearchWidgetProvider"
+            android:exported="true"
+            android:label="@string/widget_search_label">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            </intent-filter>
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/widget_search_info" />
+        </receiver>
+
+        <receiver
+            android:name=".widget.ExpiringNextWidgetProvider"
+            android:exported="true"
+            android:label="@string/widget_expiring_label">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            </intent-filter>
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/widget_expiring_info" />
+        </receiver>
+
+        <receiver
+            android:name=".widget.LatestMediaWidgetProvider"
+            android:exported="true"
+            android:label="@string/widget_latest_label">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            </intent-filter>
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/widget_latest_media_info" />
+        </receiver>
     </application>
 
 </manifest>

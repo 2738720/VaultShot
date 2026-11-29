@@ -28,6 +28,7 @@ import com.example.domain.ocr.MlKitOcrEngine
 import com.example.domain.search.SemanticSearchRanker
 import com.example.domain.worker.ReminderScheduler
 import com.example.domain.worker.ScreenshotIndexWorker
+import com.example.widget.VaultShotWidgetUpdater
 import java.io.File
 import java.io.FileOutputStream
 import kotlinx.coroutines.Dispatchers
@@ -358,6 +359,9 @@ class ScreenshotRepository(
                 }
             }
             preferences.setLastScanMillis(System.currentTimeMillis())
+            if (newItems.isNotEmpty()) {
+                VaultShotWidgetUpdater.requestRefreshAll(context)
+            }
             newItems.size
         } finally {
             aiAnalyzer.releaseEngine()
@@ -368,12 +372,14 @@ class ScreenshotRepository(
     suspend fun updateCategory(id: Long, newCategory: ScreenshotCategory) = withContext(Dispatchers.IO) {
         val current = dao.getById(id) ?: return@withContext
         dao.update(current.copy(category = newCategory.name))
+        VaultShotWidgetUpdater.requestRefreshAll(context)
     }
 
     suspend fun updateSummary(id: Long, newSummary: String) = withContext(Dispatchers.IO) {
         val current = dao.getById(id) ?: return@withContext
         if (newSummary.isNotBlank()) {
             dao.update(current.copy(aiSummary = newSummary.trim()))
+            VaultShotWidgetUpdater.requestRefreshAll(context)
         }
     }
 
@@ -418,6 +424,7 @@ class ScreenshotRepository(
                     visualLabels = visualLabelsList.joinToString(", ")
                 )
             )
+            VaultShotWidgetUpdater.requestRefreshAll(context)
             true
         } finally {
             aiAnalyzer.releaseEngine()
@@ -539,6 +546,7 @@ class ScreenshotRepository(
             lockboxStorage.deleteLockboxFile(entity?.lockboxPath)
         }
         dao.deleteByIds(ids)
+        VaultShotWidgetUpdater.requestRefreshAll(context)
     }
 
     suspend fun releaseAiEngine() {
@@ -559,6 +567,7 @@ class ScreenshotRepository(
             } else {
                 ReminderScheduler.cancelReminder(context, id)
             }
+            VaultShotWidgetUpdater.requestRefreshAll(context)
         }
 
     suspend fun setArchived(id: Long, archived: Boolean) = withContext(Dispatchers.IO) {
@@ -567,6 +576,7 @@ class ScreenshotRepository(
             ReminderScheduler.cancelReminder(context, id)
         }
         dao.update(current.copy(isArchived = archived, reminderEnabled = if (archived) false else current.reminderEnabled))
+        VaultShotWidgetUpdater.requestRefreshAll(context)
     }
 
     suspend fun deleteScreenshot(id: Long) = withContext(Dispatchers.IO) {
@@ -575,6 +585,7 @@ class ScreenshotRepository(
         VideoKeyframeExtractor(context).deleteCachedThumbnail(current?.thumbnailUri)
         lockboxStorage.deleteLockboxFile(current?.lockboxPath)
         dao.deleteById(id)
+        VaultShotWidgetUpdater.requestRefreshAll(context)
     }
 
     data class MoveToLockboxResult(
@@ -603,6 +614,7 @@ class ScreenshotRepository(
                     lockboxPath = lockedFile.absolutePath
                 )
             )
+            VaultShotWidgetUpdater.requestRefreshAll(context)
 
             val deleteSender = lockboxStorage.buildPublicDeleteIntentSender(current.contentUri)
             val legacyDeleted = if (deleteSender == null) {
@@ -640,6 +652,7 @@ class ScreenshotRepository(
             )
         )
         lockboxStorage.deleteLockboxFile(lockedPath)
+        VaultShotWidgetUpdater.requestRefreshAll(context)
         Result.success(Unit)
     }
 
@@ -648,17 +661,25 @@ class ScreenshotRepository(
         val now = System.currentTimeMillis()
         when (mode) {
             ExpiredHandlingMode.KEEP -> Unit
-            ExpiredHandlingMode.AUTO_ARCHIVE -> dao.archiveExpired(now)
-            ExpiredHandlingMode.AUTO_DELETE -> dao.deleteExpired(now)
+            ExpiredHandlingMode.AUTO_ARCHIVE -> {
+                dao.archiveExpired(now)
+                VaultShotWidgetUpdater.requestRefreshAll(context)
+            }
+            ExpiredHandlingMode.AUTO_DELETE -> {
+                dao.deleteExpired(now)
+                VaultShotWidgetUpdater.requestRefreshAll(context)
+            }
         }
     }
 
     suspend fun archiveAllExpired() = withContext(Dispatchers.IO) {
         dao.archiveExpired(System.currentTimeMillis())
+        VaultShotWidgetUpdater.requestRefreshAll(context)
     }
 
     suspend fun deleteAllExpired() = withContext(Dispatchers.IO) {
         dao.deleteExpired(System.currentTimeMillis())
+        VaultShotWidgetUpdater.requestRefreshAll(context)
     }
 
     suspend fun importAndLoadModelFromUri(uri: Uri): Result<String> = withContext(Dispatchers.IO) {

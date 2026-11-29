@@ -27,9 +27,13 @@ import androidx.compose.material3.NavigationRail
 import androidx.compose.material3.NavigationRailItem
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
+import android.widget.Toast
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
@@ -63,8 +67,11 @@ import com.example.ui.viewmodel.LockboxViewModel
 import com.example.ui.viewmodel.ModelManagerViewModel
 import com.example.ui.viewmodel.RedactionViewModel
 import com.example.ui.viewmodel.SettingsViewModel
+import com.example.domain.media.MediaClipboardHelper
 import com.example.ui.viewmodel.SmartCropViewModel
 import com.example.ui.viewmodel.VaultViewModel
+import com.example.widget.WidgetDeepLinkRequest
+import com.example.widget.WidgetDeepLinkTarget
 import kotlinx.serialization.Serializable
 
 @Serializable
@@ -139,11 +146,14 @@ private val TOP_LEVEL_DESTINATIONS = listOf(
 @Composable
 fun VaultShotApp(
     container: AppContainer,
-    initialScreenshotId: Long? = null
+    deepLinkRequest: WidgetDeepLinkRequest? = null,
+    onConsumeDeepLink: () -> Unit = {}
 ) {
     val navController = rememberNavController()
+    val context = LocalContext.current
     val backStackEntry by navController.currentBackStackEntryAsState()
     val currentDestination = backStackEntry?.destination
+    var searchFocusNonce by remember { mutableIntStateOf(0) }
 
     val expiringItems by container.repository.expiringScreenshots
         .collectAsStateWithLifecycle(initialValue = emptyList())
@@ -159,12 +169,6 @@ fun VaultShotApp(
         currentDestination.hasRoute<LockboxRoute>() ||
         currentDestination.hasRoute<SettingsRoute>()
 
-    LaunchedEffect(initialScreenshotId) {
-        if (initialScreenshotId != null && initialScreenshotId > 0L) {
-            navController.navigate(DetailRoute(initialScreenshotId))
-        }
-    }
-
     fun navigateTopLevel(route: Any) {
         navController.navigate(route) {
             popUpTo(navController.graph.findStartDestination().id) {
@@ -173,6 +177,67 @@ fun VaultShotApp(
             launchSingleTop = true
             restoreState = true
         }
+    }
+
+    LaunchedEffect(deepLinkRequest?.nonce) {
+        val request = deepLinkRequest ?: return@LaunchedEffect
+        when (request.target) {
+            WidgetDeepLinkTarget.OPEN_SEARCH -> {
+                navigateTopLevel(VaultRoute)
+                searchFocusNonce += 1
+            }
+
+            WidgetDeepLinkTarget.OPEN_LOCKBOX -> {
+                navigateTopLevel(LockboxRoute)
+            }
+
+            WidgetDeepLinkTarget.OPEN_EXPIRING -> {
+                navigateTopLevel(ExpiringRoute)
+            }
+
+            WidgetDeepLinkTarget.OPEN_DETAIL -> {
+                val id = request.screenshotId
+                if (id != null && id > 0L) {
+                    navController.navigate(DetailRoute(id))
+                }
+            }
+
+            WidgetDeepLinkTarget.OPEN_SHARE_SAFE -> {
+                val id = request.screenshotId
+                if (id != null && id > 0L) {
+                    navController.navigate(RedactionRoute(id))
+                }
+            }
+
+            WidgetDeepLinkTarget.OPEN_SMART_CROP -> {
+                val id = request.screenshotId
+                if (id != null && id > 0L) {
+                    navController.navigate(SmartCropRoute(id))
+                }
+            }
+
+            WidgetDeepLinkTarget.COPY_LATEST_MEDIA -> {
+                val id = request.screenshotId
+                if (id != null && id > 0L) {
+                    val items = container.repository.getScreenshotsByIds(listOf(id))
+                    val targetItem = items.firstOrNull()
+                    if (targetItem != null) {
+                        val copied = MediaClipboardHelper.copyMediaToClipboard(
+                            context,
+                            listOf(targetItem)
+                        )
+                        val msg = if (copied > 0) {
+                            "Copied latest item to clipboard"
+                        } else {
+                            "Unable to copy latest item"
+                        }
+                        Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
+                    }
+                    navController.navigate(DetailRoute(id))
+                }
+            }
+        }
+        onConsumeDeepLink()
     }
 
     BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
@@ -268,7 +333,8 @@ fun VaultShotApp(
                                 if (ids.size >= 2) {
                                     navController.navigate(CompareRoute(ids.joinToString(",")))
                                 }
-                            }
+                            },
+                            searchFocusNonce = searchFocusNonce
                         )
                     }
 

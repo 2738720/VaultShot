@@ -1,6 +1,6 @@
 ## What's New
 
-- **Offline "Ask This Image" Chat:** Ask questions right from the Detail screen bottom sheet for screenshots, camera photos, and video keyframes—using your local LiteRT-LM model on CPU with zero cloud calls.
-- **Quick Prompt Chips & Copy Answer:** Tap one-tap chips like *Summarize*, *Key details*, *Translate to English*, or *Explain this*, then copy any answer straight to your clipboard.
-- **On-Device Visual Labeling:** Background indexing now extracts visual tags (like *dog*, *receipt*, *car*, *food*, *document*) with ML Kit Image Labeling so answers and search work even on photos with little or no text.
-- **Low-RAM Friendly & Setup Shortcut:** The local engine runs with thinking mode off and closes right after each reply to stay light on 4 GB phones; if no model is installed yet, a 1-tap button jumps straight to Local AI Models.
+- **VaultShot Search Widget (4x1):** Pill-shaped dark/dynamic search bar for your home screen. Tap the bar to jump straight into active search, or tap the lock icon on the right to open your Biometric Lockbox directly.
+- **Expiring Next Widget (4x2):** Shows up to 3 upcoming deadlines from your vault with live countdown badges (like `2d left`)—tap any row to open that item, or enjoy a clean "All caught up" state when nothing is due.
+- **Latest Media Quick Actions Widget (4x2):** Displays a thumbnail preview of your newest screenshot or photo with one-tap **Share Safe**, **Smart Crop**, and **Copy** shortcuts.
+- **Auto-Refreshing Widgets:** All home screen widgets refresh automatically whenever new media is indexed or items are edited, locked, or deleted.

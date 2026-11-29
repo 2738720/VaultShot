@@ -62,6 +62,38 @@ interface ScreenshotDao {
     @Query("SELECT * FROM screenshots WHERE is_archived = 0 AND is_locked = 0")
     suspend fun getAllActiveOnce(): List<ScreenshotEntity>
 
+    @Query(
+        """
+        SELECT * FROM screenshots
+        WHERE is_archived = 0 AND is_locked = 0
+          AND expiration_date_millis IS NOT NULL
+          AND expiration_date_millis >= :nowMillis
+        ORDER BY expiration_date_millis ASC
+        LIMIT :limit
+        """
+    )
+    suspend fun getUpcomingExpiringOnce(nowMillis: Long, limit: Int = 3): List<ScreenshotEntity>
+
+    @Query(
+        """
+        SELECT * FROM screenshots
+        WHERE is_archived = 0 AND is_locked = 0 AND media_type = 'IMAGE'
+        ORDER BY captured_at_millis DESC
+        LIMIT 1
+        """
+    )
+    suspend fun getLatestActiveImageOnce(): ScreenshotEntity?
+
+    @Query(
+        """
+        SELECT * FROM screenshots
+        WHERE is_archived = 0 AND is_locked = 0
+        ORDER BY captured_at_millis DESC
+        LIMIT 1
+        """
+    )
+    suspend fun getLatestActiveMediaOnce(): ScreenshotEntity?
+
     @Query("SELECT content_uri FROM screenshots")
     suspend fun getAllContentUris(): List<String>
 
