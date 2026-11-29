@@ -1,5 +1,6 @@
 package com.example.ui.viewmodel
 
+import android.content.Context
 import android.content.IntentSender
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
@@ -12,6 +13,10 @@ import com.example.data.repository.ScreenshotRepository
 import com.example.domain.ai.ModelStatus
 import com.example.domain.ai.QuickActionExtractor
 import com.example.domain.cleanup.SelfDestructPreset
+import com.example.domain.live.BarcodePassScanner
+import com.example.domain.live.ChecklistExtractor
+import com.example.domain.live.ChecklistItem
+import com.example.domain.live.DetectedBarcodePass
 import com.example.domain.lockbox.SensitiveContentClassifier
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -23,6 +28,8 @@ import kotlinx.coroutines.launch
 data class DetailUiState(
     val screenshot: ScreenshotEntity? = null,
     val quickActions: List<QuickAction> = emptyList(),
+    val barcodePass: DetectedBarcodePass? = null,
+    val checklistItems: List<ChecklistItem> = emptyList(),
     val isSensitiveDetected: Boolean = false,
     val sensitiveReason: String? = null,
     val lockboxAutoPromptEnabled: Boolean = true,
@@ -34,14 +41,37 @@ data class DetailUiState(
 )
 
 class DetailViewModel(
+    private val appContext: Context,
     private val screenshotId: Long,
     private val repository: ScreenshotRepository
 ) : ViewModel() {
 
     private val isReanalyzing = MutableStateFlow(false)
     private val isLockboxBusy = MutableStateFlow(false)
+    private val barcodePass = MutableStateFlow<DetectedBarcodePass?>(null)
     private val snackbarMessage = MutableStateFlow<String?>(null)
     private val isDeleted = MutableStateFlow(false)
+
+    private var lastScannedMediaUri: String? = null
+
+    init {
+        viewModelScope.launch {
+            repository.observeById(screenshotId).collect { entity ->
+                if (entity != null && !entity.isVideo) {
+                    val uri = entity.effectiveMediaUri
+                    if (uri != lastScannedMediaUri) {
+                        lastScannedMediaUri = uri
+                        val detected = BarcodePassScanner.scan(appContext, uri)
+                        val old = barcodePass.value
+                        barcodePass.value = detected
+                        if (old != null && old !== detected && !old.croppedBitmap.isRecycled) {
+                            old.croppedBitmap.recycle()
+                        }
+                    }
+                }
+            }
+        }
+    }
 
     val uiState: StateFlow<DetailUiState> = combine(
         repository.observeById(screenshotId),
@@ -49,6 +79,7 @@ class DetailViewModel(
         isReanalyzing,
         isLockboxBusy,
         repository.aiAnalyzer.modelStatus,
+        barcodePass,
         snackbarMessage,
         isDeleted
     ) { values ->
@@ -57,10 +88,12 @@ class DetailViewModel(
         val reanalyzing = values[2] as Boolean
         val lockboxBusy = values[3] as Boolean
         val modelStatus = values[4] as ModelStatus
-        val message = values[5] as String?
-        val deleted = values[6] as Boolean
+        val pass = values[5] as DetectedBarcodePass?
+        val message = values[6] as String?
+        val deleted = values[7] as Boolean
 
         val actions = entity?.let { QuickActionExtractor.extract(it.ocrText) }.orEmpty()
+        val checklist = entity?.let { ChecklistExtractor.extract(it) }.orEmpty()
         val classification = entity?.let {
             SensitiveContentClassifier.evaluate(it.ocrText, it.displayName, it.aiSummary)
         }
@@ -69,6 +102,8 @@ class DetailViewModel(
         DetailUiState(
             screenshot = entity,
             quickActions = actions,
+            barcodePass = pass,
+            checklistItems = checklist,
             isSensitiveDetected = sensitive,
             sensitiveReason = classification?.reason ?: if (sensitive) "Sensitive content detected" else null,
             lockboxAutoPromptEnabled = settings.lockboxAutoPromptEnabled,
@@ -83,6 +118,23 @@ class DetailViewModel(
         started = SharingStarted.WhileSubscribed(5000),
         initialValue = DetailUiState()
     )
+
+    fun toggleChecklistItem(index: Int) {
+        val current = uiState.value.screenshot ?: return
+        val nextSet = current.checkedIndexSet.toMutableSet().apply {
+            if (!add(index)) remove(index)
+        }
+        viewModelScope.launch {
+            repository.updateCheckedLines(screenshotId, nextSet)
+        }
+    }
+
+    fun resetChecklist() {
+        viewModelScope.launch {
+            repository.updateCheckedLines(screenshotId, emptySet())
+            snackbarMessage.value = "Checklist reset"
+        }
+    }
 
     fun updateCategory(category: ScreenshotCategory) {
         viewModelScope.launch {
@@ -203,13 +255,21 @@ class DetailViewModel(
         snackbarMessage.value = null
     }
 
+    override fun onCleared() {
+        super.onCleared()
+        barcodePass.value?.croppedBitmap?.let { bmp ->
+            if (!bmp.isRecycled) bmp.recycle()
+        }
+    }
+
     class Factory(
+        private val appContext: Context,
         private val screenshotId: Long,
         private val repository: ScreenshotRepository
     ) : ViewModelProvider.Factory {
         @Suppress("UNCHECKED_CAST")
         override fun <T : ViewModel> create(modelClass: Class<T>): T {
-            return DetailViewModel(screenshotId, repository) as T
+            return DetailViewModel(appContext, screenshotId, repository) as T
         }
     }
 }

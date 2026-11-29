@@ -18,19 +18,24 @@ import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 
 data class VaultUiState(
     val searchQuery: String = "",
     val selectedFilter: VaultFilter = VaultFilter.ALL,
     val screenshots: List<ScreenshotEntity> = emptyList(),
+    val selectedCompareIds: List<Long> = emptyList(),
     val totalVaultCount: Int = 0,
     val indexingProgress: IndexingProgress = IndexingProgress(),
     val modelStatus: ModelStatus = ModelStatus.NOT_INSTALLED,
     val settings: VaultSettingsState = VaultSettingsState(),
     val hasMediaPermission: Boolean = false,
     val snackbarMessage: String? = null
-)
+) {
+    val isCompareSelectionMode: Boolean
+        get() = selectedCompareIds.isNotEmpty()
+}
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class VaultViewModel(
@@ -39,6 +44,7 @@ class VaultViewModel(
 
     private val searchQuery = MutableStateFlow("")
     private val selectedFilter = MutableStateFlow(VaultFilter.ALL)
+    private val selectedCompareIds = MutableStateFlow<List<Long>>(emptyList())
     private val permissionRefreshTrigger = MutableStateFlow(0)
     private val snackbarMessage = MutableStateFlow<String?>(null)
 
@@ -66,6 +72,7 @@ class VaultViewModel(
         repository.aiAnalyzer.modelStatus,
         repository.settings,
         permissionRefreshTrigger,
+        selectedCompareIds,
         snackbarMessage
     ) { values ->
         val query = values[0] as String
@@ -77,7 +84,9 @@ class VaultViewModel(
         val progress = values[4] as IndexingProgress
         val modelStatus = values[5] as ModelStatus
         val settings = values[6] as VaultSettingsState
-        val message = values[8] as String?
+        @Suppress("UNCHECKED_CAST")
+        val compareIds = values[8] as List<Long>
+        val message = values[9] as String?
 
         val filtered = when (filter) {
             VaultFilter.ALL -> searched
@@ -90,10 +99,14 @@ class VaultViewModel(
             }
         }
 
+        val activeIdSet = allActive.mapTo(HashSet()) { it.id }
+        val validCompareIds = compareIds.filter { it in activeIdSet }
+
         VaultUiState(
             searchQuery = query,
             selectedFilter = filter,
             screenshots = filtered,
+            selectedCompareIds = validCompareIds,
             totalVaultCount = allActive.size,
             indexingProgress = progress,
             modelStatus = modelStatus,
@@ -113,6 +126,21 @@ class VaultViewModel(
 
     fun onFilterSelected(filter: VaultFilter) {
         selectedFilter.value = filter
+    }
+
+    fun toggleCompareSelection(id: Long) {
+        val current = selectedCompareIds.value
+        if (id in current) {
+            selectedCompareIds.update { it.filterNot { existing -> existing == id } }
+        } else if (current.size >= 3) {
+            snackbarMessage.value = "You can compare up to 3 items at once"
+        } else {
+            selectedCompareIds.update { it + id }
+        }
+    }
+
+    fun clearCompareSelection() {
+        selectedCompareIds.value = emptyList()
     }
 
     fun refreshMediaPermission() {

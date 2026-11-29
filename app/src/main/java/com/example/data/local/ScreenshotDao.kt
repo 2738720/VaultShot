@@ -46,6 +46,9 @@ interface ScreenshotDao {
     @Query("SELECT * FROM screenshots WHERE id = :id LIMIT 1")
     suspend fun getById(id: Long): ScreenshotEntity?
 
+    @Query("SELECT * FROM screenshots WHERE id IN (:ids)")
+    suspend fun getByIds(ids: List<Long>): List<ScreenshotEntity>
+
     @Query(
         """
         SELECT s.* FROM screenshots s
@@ -70,6 +73,9 @@ interface ScreenshotDao {
 
     @Query("UPDATE screenshots SET file_size_bytes = :sizeBytes WHERE id = :id")
     suspend fun updateFileSize(id: Long, sizeBytes: Long)
+
+    @Query("UPDATE screenshots SET checked_line_indices = :checkedIndices WHERE id = :id")
+    suspend fun updateCheckedLines(id: Long, checkedIndices: String)
 
     @Query("DELETE FROM screenshots WHERE id = :id")
     suspend fun deleteById(id: Long)

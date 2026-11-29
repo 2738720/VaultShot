@@ -57,6 +57,7 @@ import androidx.compose.material.icons.rounded.NotificationsActive
 import androidx.compose.material.icons.rounded.OpenInNew
 import androidx.compose.material.icons.rounded.Password
 import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.rounded.QrCode2
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Shield
 import androidx.compose.material.icons.rounded.Unarchive
@@ -119,6 +120,9 @@ import com.example.domain.cleanup.ItemLifespan
 import com.example.domain.cleanup.SelfDestructPreset
 import com.example.ui.components.CategoryBadgePill
 import com.example.ui.components.CountdownPill
+import com.example.ui.components.DetailChecklistTabContent
+import com.example.ui.components.DetailSheetModeTabs
+import com.example.ui.components.ShowPassFullScreenModal
 import com.example.ui.theme.JetBrainsMonoFontFamily
 import com.example.ui.util.DateFormatters
 import com.example.ui.viewmodel.DetailViewModel
@@ -143,6 +147,8 @@ fun DetailScreen(
     var showSensitiveAutoPrompt by remember { mutableStateOf(false) }
     var hasAutoPrompted by remember { mutableStateOf(false) }
     var playInlineVideo by remember { mutableStateOf(false) }
+    var showPassModal by remember { mutableStateOf(false) }
+    var checklistTabSelected by remember { mutableStateOf(false) }
 
     val notificationPermissionLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestPermission()
@@ -423,6 +429,22 @@ fun DetailScreen(
                     }
                 }
 
+                if (uiState.checklistItems.isNotEmpty()) {
+                    DetailSheetModeTabs(
+                        selectedChecklistTab = checklistTabSelected,
+                        checkedCount = uiState.checklistItems.count { it.isChecked },
+                        totalCount = uiState.checklistItems.size,
+                        onSelectTab = { checklistTabSelected = it }
+                    )
+                }
+
+                if (checklistTabSelected && uiState.checklistItems.isNotEmpty()) {
+                    DetailChecklistTabContent(
+                        items = uiState.checklistItems,
+                        onToggleItem = { idx -> viewModel.toggleChecklistItem(idx) },
+                        onReset = { viewModel.resetChecklist() }
+                    )
+                } else {
                 if (!screenshot.isLocked && uiState.isSensitiveDetected) {
                     Surface(
                         shape = RoundedCornerShape(14.dp),
@@ -550,6 +572,33 @@ fun DetailScreen(
                 }
 
                 if (!screenshot.isVideo) {
+                    val detectedPass = uiState.barcodePass
+                    if (detectedPass != null) {
+                        Button(
+                            onClick = { showPassModal = true },
+                            shape = RoundedCornerShape(14.dp),
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = MaterialTheme.colorScheme.tertiary,
+                                contentColor = MaterialTheme.colorScheme.onTertiary
+                            ),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(50.dp)
+                                .testTag("detail_show_pass_button")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.QrCode2,
+                                contentDescription = null,
+                                modifier = Modifier.size(20.dp)
+                            )
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Text(
+                                text = "Show Pass (${detectedPass.formatLabel})",
+                                style = MaterialTheme.typography.labelLarge
+                            )
+                        }
+                    }
+
                     Button(
                         onClick = onShareSafe,
                         shape = RoundedCornerShape(14.dp),
@@ -972,6 +1021,7 @@ fun DetailScreen(
                         Text(if (screenshot.isLocked) "Delete Permanently" else "Delete")
                     }
                 }
+                }
 
                 Spacer(modifier = Modifier.height(16.dp))
             }
@@ -1198,6 +1248,32 @@ fun DetailScreen(
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
+                        if (!screenshot.isVideo && uiState.barcodePass != null) {
+                            Surface(
+                                onClick = { showPassModal = true },
+                                shape = RoundedCornerShape(999.dp),
+                                color = MaterialTheme.colorScheme.tertiary,
+                                modifier = Modifier.testTag("detail_top_show_pass_button")
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(5.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.QrCode2,
+                                        contentDescription = "Show Pass",
+                                        tint = MaterialTheme.colorScheme.onTertiary,
+                                        modifier = Modifier.size(15.dp)
+                                    )
+                                    Text(
+                                        text = "Show Pass",
+                                        style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                                        color = MaterialTheme.colorScheme.onTertiary
+                                    )
+                                }
+                            }
+                        }
                         if (!screenshot.isVideo) {
                             Surface(
                                 onClick = onShareSafe,
@@ -1336,6 +1412,16 @@ fun DetailScreen(
                     Text("Keep in Vault")
                 }
             }
+        )
+    }
+
+    val activePass = uiState.barcodePass
+    if (showPassModal && activePass != null) {
+        ShowPassFullScreenModal(
+            pass = activePass,
+            title = screenshot.aiSummary.ifBlank { screenshot.displayName },
+            onCopyCode = { value -> copyToClipboard(activePass.formatLabel, value) },
+            onDismiss = { showPassModal = false }
         )
     }
 }

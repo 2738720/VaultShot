@@ -36,4 +36,9 @@ interface LocalAiAnalyzer {
         displayName: String,
         capturedAtMillis: Long
     ): AiAnalysisResult
+
+    suspend fun generateText(
+        systemInstruction: String,
+        prompt: String
+    ): String?
 }

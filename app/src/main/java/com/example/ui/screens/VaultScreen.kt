@@ -1,13 +1,15 @@
 package com.example.ui.screens
 
 import android.content.pm.PackageManager
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -37,6 +39,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.CompareArrows
 import androidx.compose.material.icons.rounded.DocumentScanner
 import androidx.compose.material.icons.rounded.Memory
 import androidx.compose.material.icons.rounded.NotificationsActive
@@ -113,12 +116,13 @@ private val QUICK_SEARCH_PROMPTS = listOf(
     "tracking"
 )
 
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalFoundationApi::class)
 @Composable
 fun VaultScreen(
     viewModel: VaultViewModel,
     onScreenshotClick: (Long) -> Unit,
     onOpenModelManager: () -> Unit,
+    onCompareItems: (List<Long>) -> Unit,
     modifier: Modifier = Modifier
 ) {
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
@@ -126,6 +130,10 @@ fun VaultScreen(
     val snackbarHostState = remember { SnackbarHostState() }
     var searchExpanded by rememberSaveable { mutableStateOf(false) }
     var dismissedModelBanner by rememberSaveable { mutableStateOf(false) }
+
+    BackHandler(enabled = uiState.isCompareSelectionMode) {
+        viewModel.clearCompareSelection()
+    }
 
     val mediaPermissionLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestMultiplePermissions()
@@ -541,12 +549,98 @@ fun VaultScreen(
                                 items = uiState.screenshots,
                                 key = { it.id }
                             ) { item ->
+                                val selectedIdx = uiState.selectedCompareIds.indexOf(item.id)
                                 ScreenshotMasonryCard(
                                     item = item,
-                                    onClick = { onScreenshotClick(item.id) }
+                                    selectionOrder = if (selectedIdx >= 0) selectedIdx + 1 else null,
+                                    inSelectionMode = uiState.isCompareSelectionMode,
+                                    onClick = {
+                                        if (uiState.isCompareSelectionMode) {
+                                            viewModel.toggleCompareSelection(item.id)
+                                        } else {
+                                            onScreenshotClick(item.id)
+                                        }
+                                    },
+                                    onLongClick = {
+                                        viewModel.toggleCompareSelection(item.id)
+                                    }
                                 )
                             }
                         }
+                    }
+                }
+            }
+        }
+
+        AnimatedVisibility(
+            visible = uiState.isCompareSelectionMode,
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .padding(horizontal = 16.dp, vertical = 14.dp)
+        ) {
+            val count = uiState.selectedCompareIds.size
+            Surface(
+                shape = RoundedCornerShape(18.dp),
+                color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.5f)),
+                shadowElevation = 8.dp,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .widthIn(max = 520.dp)
+                    .testTag("vault_compare_bar")
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 12.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        IconButton(
+                            onClick = { viewModel.clearCompareSelection() },
+                            modifier = Modifier.testTag("vault_compare_cancel_button")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Close,
+                                contentDescription = "Cancel multi-select"
+                            )
+                        }
+                        Column {
+                            Text(
+                                text = "$count selected",
+                                style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
+                                color = MaterialTheme.colorScheme.onSurface
+                            )
+                            Text(
+                                text = if (count < 2) "Select 1–2 more to compare" else "Ready to compare side-by-side",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+
+                    Button(
+                        onClick = {
+                            val ids = uiState.selectedCompareIds
+                            viewModel.clearCompareSelection()
+                            onCompareItems(ids)
+                        },
+                        enabled = count in 2..3,
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier.testTag("vault_compare_button")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.CompareArrows,
+                            contentDescription = null,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text("Compare ($count)")
                     }
                 }
             }
@@ -556,36 +650,52 @@ fun VaultScreen(
             hostState = snackbarHostState,
             modifier = Modifier
                 .align(Alignment.BottomCenter)
-                .padding(bottom = 12.dp)
+                .padding(bottom = if (uiState.isCompareSelectionMode) 84.dp else 12.dp)
         )
     }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun ScreenshotMasonryCard(
     item: ScreenshotEntity,
-    onClick: () -> Unit
+    selectionOrder: Int?,
+    inSelectionMode: Boolean,
+    onClick: () -> Unit,
+    onLongClick: () -> Unit
 ) {
     val context = LocalContext.current
     val countdown = remember(item.expirationDateMillis) {
         item.expirationDateMillis?.let { DateFormatters.buildCountdown(it) }
     }
+    val isSelected = selectionOrder != null
 
     Card(
         modifier = Modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(18.dp))
-            .clickable(onClick = onClick)
+            .combinedClickable(
+                onClick = onClick,
+                onLongClick = onLongClick
+            )
             .testTag("screenshot_card_${item.id}"),
         shape = RoundedCornerShape(18.dp),
         colors = CardDefaults.cardColors(
-            containerColor = MaterialTheme.colorScheme.surfaceContainerLow
+            containerColor = if (isSelected) {
+                MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.25f)
+            } else {
+                MaterialTheme.colorScheme.surfaceContainerLow
+            }
         ),
         border = BorderStroke(
-            width = 1.dp,
-            color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.7f)
+            width = if (isSelected) 2.5.dp else 1.dp,
+            color = if (isSelected) {
+                MaterialTheme.colorScheme.primary
+            } else {
+                MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.7f)
+            }
         ),
-        elevation = CardDefaults.cardElevation(defaultElevation = 2.dp)
+        elevation = CardDefaults.cardElevation(defaultElevation = if (isSelected) 6.dp else 2.dp)
     ) {
         Column {
             Box(
@@ -676,7 +786,31 @@ private fun ScreenshotMasonryCard(
                     }
                 }
 
-                if (item.reminderEnabled) {
+                if (inSelectionMode) {
+                    Surface(
+                        shape = CircleShape,
+                        color = if (isSelected) MaterialTheme.colorScheme.primary else Color(0x99070B12),
+                        border = BorderStroke(
+                            width = 1.5.dp,
+                            color = if (isSelected) Color.White else Color.White.copy(alpha = 0.7f)
+                        ),
+                        modifier = Modifier
+                            .align(Alignment.TopEnd)
+                            .padding(8.dp)
+                            .size(28.dp)
+                            .testTag("compare_select_badge_${item.id}")
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            if (selectionOrder != null) {
+                                Text(
+                                    text = selectionOrder.toString(),
+                                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                                    color = MaterialTheme.colorScheme.onPrimary
+                                )
+                            }
+                        }
+                    }
+                } else if (item.reminderEnabled) {
                     Surface(
                         shape = CircleShape,
                         color = MaterialTheme.colorScheme.primary,

@@ -46,6 +46,7 @@ import androidx.navigation.compose.rememberNavController
 import androidx.navigation.toRoute
 import com.example.AppContainer
 import com.example.ui.screens.CleanupQueueScreen
+import com.example.ui.screens.CompareScreen
 import com.example.ui.screens.DetailScreen
 import com.example.ui.screens.ExpiringScreen
 import com.example.ui.screens.LockboxScreen
@@ -54,6 +55,7 @@ import com.example.ui.screens.RedactionEditorScreen
 import com.example.ui.screens.SettingsScreen
 import com.example.ui.screens.VaultScreen
 import com.example.ui.viewmodel.CleanupQueueViewModel
+import com.example.ui.viewmodel.CompareViewModel
 import com.example.ui.viewmodel.DetailViewModel
 import com.example.ui.viewmodel.ExpiringViewModel
 import com.example.ui.viewmodel.LockboxViewModel
@@ -86,6 +88,9 @@ data class RedactionRoute(val screenshotId: Long)
 
 @Serializable
 data object CleanupQueueRoute
+
+@Serializable
+data class CompareRoute(val idsCsv: String)
 
 private data class TopLevelDestination(
     val label: String,
@@ -253,6 +258,11 @@ fun VaultShotApp(
                             },
                             onOpenModelManager = {
                                 navController.navigate(ModelsRoute)
+                            },
+                            onCompareItems = { ids ->
+                                if (ids.size >= 2) {
+                                    navController.navigate(CompareRoute(ids.joinToString(",")))
+                                }
                             }
                         )
                     }
@@ -326,15 +336,42 @@ fun VaultShotApp(
 
                     composable<DetailRoute> { entry ->
                         val route = entry.toRoute<DetailRoute>()
+                        val appContext = LocalContext.current.applicationContext
                         val vm: DetailViewModel = viewModel(
                             key = "detail_${route.screenshotId}",
-                            factory = DetailViewModel.Factory(route.screenshotId, container.repository)
+                            factory = DetailViewModel.Factory(
+                                appContext = appContext,
+                                screenshotId = route.screenshotId,
+                                repository = container.repository
+                            )
                         )
                         DetailScreen(
                             viewModel = vm,
                             onNavigateBack = { navController.popBackStack() },
                             onShareSafe = {
                                 navController.navigate(RedactionRoute(route.screenshotId))
+                            }
+                        )
+                    }
+
+                    composable<CompareRoute> { entry ->
+                        val route = entry.toRoute<CompareRoute>()
+                        val ids = route.idsCsv.split(",").mapNotNull { it.trim().toLongOrNull() }
+                        val vm: CompareViewModel = viewModel(
+                            key = "compare_${route.idsCsv}",
+                            factory = CompareViewModel.Factory(
+                                itemIds = ids,
+                                repository = container.repository
+                            )
+                        )
+                        CompareScreen(
+                            viewModel = vm,
+                            onNavigateBack = { navController.popBackStack() },
+                            onOpenItem = { id ->
+                                navController.navigate(DetailRoute(id))
+                            },
+                            onOpenModelManager = {
+                                navController.navigate(ModelsRoute)
                             }
                         )
                     }

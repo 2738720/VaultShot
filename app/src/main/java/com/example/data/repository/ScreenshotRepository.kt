@@ -130,6 +130,17 @@ class ScreenshotRepository(
 
     fun observeById(id: Long): Flow<ScreenshotEntity?> = dao.observeById(id)
 
+    suspend fun getScreenshotsByIds(ids: List<Long>): List<ScreenshotEntity> = withContext(Dispatchers.IO) {
+        if (ids.isEmpty()) return@withContext emptyList()
+        val fetched = dao.getByIds(ids).associateBy { it.id }
+        ids.mapNotNull { fetched[it] }
+    }
+
+    suspend fun updateCheckedLines(id: Long, checkedIndices: Set<Int>) = withContext(Dispatchers.IO) {
+        val serialized = checkedIndices.sorted().joinToString(",")
+        dao.updateCheckedLines(id, serialized)
+    }
+
     fun hasMediaPermission(): Boolean = mediaScanner.hasMediaPermission()
 
     fun hasVideoPermission(): Boolean = mediaScanner.hasVideoPermission()

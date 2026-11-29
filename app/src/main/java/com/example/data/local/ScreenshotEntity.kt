@@ -63,13 +63,21 @@ data class ScreenshotEntity(
     @ColumnInfo(name = "self_destruct_at_millis")
     val selfDestructAtMillis: Long? = null,
     @ColumnInfo(name = "file_size_bytes")
-    val fileSizeBytes: Long = 0L
+    val fileSizeBytes: Long = 0L,
+    @ColumnInfo(name = "checked_line_indices")
+    val checkedLineIndices: String = ""
 ) {
     val categoryEnum: ScreenshotCategory
         get() = ScreenshotCategory.fromStored(category)
 
     val lifespanEnum: ItemLifespan
         get() = ItemLifespan.fromStored(lifespanType)
+
+    val checkedIndexSet: Set<Int>
+        get() = checkedLineIndices
+            .split(",")
+            .mapNotNull { it.trim().toIntOrNull() }
+            .toSet()
 
     val effectiveCleanupAtMillis: Long?
         get() = if (lifespanEnum == ItemLifespan.PERMANENT) null else selfDestructAtMillis

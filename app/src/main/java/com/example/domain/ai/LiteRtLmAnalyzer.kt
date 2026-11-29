@@ -179,6 +179,39 @@ class LiteRtLmAnalyzer(
         }
     }
 
+    override suspend fun generateText(
+        systemInstruction: String,
+        prompt: String
+    ): String? = withContext(Dispatchers.IO) {
+        return@withContext mutex.withLock {
+            val modelFile = configuredModelFile
+            if (modelFile == null || !modelFile.exists() || _modelStatus.value != ModelStatus.READY) {
+                return@withLock null
+            }
+            try {
+                val activeEngine = ensureEngineLoadedLocked(modelFile)
+                val conversationConfig = ConversationConfig(
+                    systemInstruction = Contents.of(systemInstruction),
+                    samplerConfig = SamplerConfig(
+                        topK = 24,
+                        topP = 0.9,
+                        temperature = 0.25
+                    )
+                )
+                val rawOutput = activeEngine.createConversation(conversationConfig).use { conv ->
+                    conv.sendMessage(
+                        contents = Contents.of(prompt),
+                        extraContext = QWEN3_NO_THINKING_CONTEXT
+                    ).toString()
+                }
+                THINK_BLOCK_REGEX.replace(rawOutput, "").trim().takeIf { it.isNotEmpty() }
+            } catch (e: Throwable) {
+                Log.w(TAG, "LiteRT-LM text generation failed: ${e.message}")
+                null
+            }
+        }
+    }
+
     private fun ensureEngineLoadedLocked(modelFile: File): Engine {
         engine?.let { return it }
         _statusMessage.value = "Running on CPU backend (Qwen3 no-think)…"
