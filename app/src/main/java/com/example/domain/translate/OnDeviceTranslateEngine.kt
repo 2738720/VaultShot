@@ -84,10 +84,58 @@ object OnDeviceTranslateEngine {
         }
     }
 
+    suspend fun downloadLanguageModel(
+        languageCode: String,
+        requireWifi: Boolean
+    ): Result<Unit> = withContext(Dispatchers.IO) {
+        val manager = RemoteModelManager.getInstance()
+        val model = TranslateRemoteModel.Builder(languageCode).build()
+        val conditionsBuilder = DownloadConditions.Builder()
+        if (requireWifi) {
+            conditionsBuilder.requireWifi()
+        }
+        val conditions = conditionsBuilder.build()
+
+        suspendCancellableCoroutine { continuation ->
+            manager.download(model, conditions)
+                .addOnSuccessListener {
+                    if (continuation.isActive) {
+                        continuation.resume(Result.success(Unit))
+                    }
+                }
+                .addOnFailureListener { error ->
+                    Log.w(TAG, "Failed downloading language pack '$languageCode': ${error.message}")
+                    if (continuation.isActive) {
+                        continuation.resume(Result.failure(error))
+                    }
+                }
+        }
+    }
+
+    suspend fun deleteLanguageModel(languageCode: String): Result<Unit> = withContext(Dispatchers.IO) {
+        val manager = RemoteModelManager.getInstance()
+        val model = TranslateRemoteModel.Builder(languageCode).build()
+        suspendCancellableCoroutine { continuation ->
+            manager.deleteDownloadedModel(model)
+                .addOnSuccessListener {
+                    if (continuation.isActive) {
+                        continuation.resume(Result.success(Unit))
+                    }
+                }
+                .addOnFailureListener { error ->
+                    Log.w(TAG, "Failed deleting language pack '$languageCode': ${error.message}")
+                    if (continuation.isActive) {
+                        continuation.resume(Result.failure(error))
+                    }
+                }
+        }
+    }
+
     suspend fun translateBlocks(
         blocks: List<DetectedOcrBlock>,
         sourceLang: String,
         targetLang: String,
+        requireWifi: Boolean = false,
         onDownloadStateChange: (isDownloading: Boolean, statusLabel: String) -> Unit
     ): Result<List<TranslatedBlock>> = withContext(Dispatchers.IO) {
         if (blocks.isEmpty()) {
@@ -130,7 +178,7 @@ object OnDeviceTranslateEngine {
                     "Downloading $missingNames offline pack (~30 MB)…"
                 )
 
-                val downloadResult = downloadModelIfNeeded(translator)
+                val downloadResult = downloadModelIfNeeded(translator, requireWifi)
                 if (downloadResult.isFailure) {
                     return@withContext Result.failure(
                         downloadResult.exceptionOrNull()
@@ -170,8 +218,15 @@ object OnDeviceTranslateEngine {
         }
     }
 
-    private suspend fun downloadModelIfNeeded(translator: Translator): Result<Unit> {
-        val conditions = DownloadConditions.Builder().build()
+    private suspend fun downloadModelIfNeeded(
+        translator: Translator,
+        requireWifi: Boolean
+    ): Result<Unit> {
+        val conditionsBuilder = DownloadConditions.Builder()
+        if (requireWifi) {
+            conditionsBuilder.requireWifi()
+        }
+        val conditions = conditionsBuilder.build()
         return suspendCancellableCoroutine { continuation ->
             translator.downloadModelIfNeeded(conditions)
                 .addOnSuccessListener {

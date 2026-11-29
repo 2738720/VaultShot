@@ -234,10 +234,12 @@ class SmartTranslateViewModel(
                 )
             }
 
+            val wifiOnly = repository.settings.firstOrNull()?.translateWifiOnly ?: true
             val result = OnDeviceTranslateEngine.translateBlocks(
                 blocks = blocks,
                 sourceLang = sourceLang,
                 targetLang = targetLang,
+                requireWifi = wifiOnly,
                 onDownloadStateChange = { downloading, label ->
                     _uiState.update {
                         it.copy(

@@ -9,6 +9,7 @@ import com.example.data.preferences.VaultSettingsState
 import com.example.data.repository.IndexingProgress
 import com.example.data.repository.ScreenshotRepository
 import com.example.domain.ai.ModelStatus
+import com.example.domain.translate.OnDeviceTranslateEngine
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -27,6 +28,7 @@ data class SettingsUiState(
     val archivedCount: Int = 0,
     val hasMediaPermission: Boolean = false,
     val hasVideoPermission: Boolean = false,
+    val installedTranslateLanguagesCount: Int = 0,
     val snackbarMessage: String? = null
 )
 
@@ -37,6 +39,11 @@ class SettingsViewModel(
     private val isImportingModel = MutableStateFlow(false)
     private val snackbarMessage = MutableStateFlow<String?>(null)
     private val permissionRefreshTrigger = MutableStateFlow(0)
+    private val installedTranslateLanguagesCount = MutableStateFlow(0)
+
+    init {
+        refreshInstalledTranslateLanguages()
+    }
 
     val uiState: StateFlow<SettingsUiState> = combine(
         repository.settings,
@@ -48,6 +55,7 @@ class SettingsViewModel(
         repository.activeScreenshots,
         repository.archivedScreenshots,
         permissionRefreshTrigger,
+        installedTranslateLanguagesCount,
         snackbarMessage
     ) { values ->
         val settings = values[0] as VaultSettingsState
@@ -60,7 +68,8 @@ class SettingsViewModel(
         val active = values[6] as List<*>
         @Suppress("UNCHECKED_CAST")
         val archived = values[7] as List<*>
-        val message = values[9] as String?
+        val translatePackCount = values[9] as Int
+        val message = values[10] as String?
 
         SettingsUiState(
             settings = settings,
@@ -73,6 +82,7 @@ class SettingsViewModel(
             archivedCount = archived.size,
             hasMediaPermission = repository.hasPermissionForEnabledSources(settings),
             hasVideoPermission = repository.hasVideoPermission(),
+            installedTranslateLanguagesCount = translatePackCount,
             snackbarMessage = message
         )
     }.stateIn(
@@ -83,6 +93,13 @@ class SettingsViewModel(
 
     fun refreshPermissionState() {
         permissionRefreshTrigger.value++
+    }
+
+    fun refreshInstalledTranslateLanguages() {
+        viewModelScope.launch {
+            installedTranslateLanguagesCount.value =
+                OnDeviceTranslateEngine.getDownloadedLanguageCodes().size
+        }
     }
 
     fun setIndexScreenshots(enabled: Boolean) {

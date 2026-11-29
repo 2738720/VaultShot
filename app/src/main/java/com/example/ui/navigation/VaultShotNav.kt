@@ -60,6 +60,7 @@ import com.example.ui.screens.RedactionEditorScreen
 import com.example.ui.screens.SettingsScreen
 import com.example.ui.screens.SmartCropScreen
 import com.example.ui.screens.SmartTranslateScreen
+import com.example.ui.screens.TranslationLanguagesScreen
 import com.example.ui.screens.VaultScreen
 import com.example.ui.viewmodel.CleanupQueueViewModel
 import com.example.ui.viewmodel.CompareViewModel
@@ -73,6 +74,7 @@ import com.example.ui.viewmodel.SettingsViewModel
 import com.example.domain.media.MediaClipboardHelper
 import com.example.ui.viewmodel.SmartCropViewModel
 import com.example.ui.viewmodel.SmartTranslateViewModel
+import com.example.ui.viewmodel.TranslationLanguagesViewModel
 import com.example.ui.viewmodel.VaultViewModel
 import com.example.widget.WidgetDeepLinkRequest
 import com.example.widget.WidgetDeepLinkTarget
@@ -92,6 +94,9 @@ data object SettingsRoute
 
 @Serializable
 data object ModelsRoute
+
+@Serializable
+data object TranslationLanguagesRoute
 
 @Serializable
 data class DetailRoute(val screenshotId: Long)
@@ -409,7 +414,20 @@ fun VaultShotApp(
                             viewModel = vm,
                             onOpenModelManager = {
                                 navController.navigate(ModelsRoute)
+                            },
+                            onOpenTranslationLanguages = {
+                                navController.navigate(TranslationLanguagesRoute)
                             }
+                        )
+                    }
+
+                    composable<TranslationLanguagesRoute> {
+                        val vm: TranslationLanguagesViewModel = viewModel(
+                            factory = TranslationLanguagesViewModel.Factory(container.repository)
+                        )
+                        TranslationLanguagesScreen(
+                            viewModel = vm,
+                            onNavigateBack = { navController.popBackStack() }
                         )
                     }
 

@@ -46,7 +46,8 @@ data class VaultSettingsState(
     val dynamicColorEnabled: Boolean = false,
     val installedModelPath: String? = null,
     val installedModelName: String? = null,
-    val lastScanMillis: Long = 0L
+    val lastScanMillis: Long = 0L,
+    val translateWifiOnly: Boolean = true
 )
 
 class VaultPreferences(private val context: Context) {
@@ -66,6 +67,7 @@ class VaultPreferences(private val context: Context) {
         val MODEL_PATH = stringPreferencesKey("installed_model_path")
         val MODEL_NAME = stringPreferencesKey("installed_model_name")
         val LAST_SCAN_MILLIS = longPreferencesKey("last_scan_millis")
+        val TRANSLATE_WIFI_ONLY = booleanPreferencesKey("translate_wifi_only")
     }
 
     val settingsFlow: Flow<VaultSettingsState> = context.vaultDataStore.data.map { prefs ->
@@ -89,7 +91,8 @@ class VaultPreferences(private val context: Context) {
             dynamicColorEnabled = prefs[Keys.DYNAMIC_COLOR] ?: false,
             installedModelPath = prefs[Keys.MODEL_PATH],
             installedModelName = prefs[Keys.MODEL_NAME],
-            lastScanMillis = prefs[Keys.LAST_SCAN_MILLIS] ?: 0L
+            lastScanMillis = prefs[Keys.LAST_SCAN_MILLIS] ?: 0L,
+            translateWifiOnly = prefs[Keys.TRANSLATE_WIFI_ONLY] ?: true
         )
     }
 
@@ -151,5 +154,9 @@ class VaultPreferences(private val context: Context) {
 
     suspend fun setLastScanMillis(millis: Long) {
         context.vaultDataStore.edit { it[Keys.LAST_SCAN_MILLIS] = millis }
+    }
+
+    suspend fun setTranslateWifiOnly(enabled: Boolean) {
+        context.vaultDataStore.edit { it[Keys.TRANSLATE_WIFI_ONLY] = enabled }
     }
 }

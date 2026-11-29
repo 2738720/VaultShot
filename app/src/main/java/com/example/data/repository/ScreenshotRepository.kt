@@ -802,6 +802,10 @@ class ScreenshotRepository(
         preferences.setDynamicColorEnabled(enabled)
     }
 
+    suspend fun updateTranslateWifiOnly(enabled: Boolean) {
+        preferences.setTranslateWifiOnly(enabled)
+    }
+
     private fun resolveDisplayName(uri: Uri): String? {
         return runCatching {
             context.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)
