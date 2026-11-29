@@ -227,7 +227,6 @@ fun DetailScreen(
                     .padding(horizontal = 20.dp, vertical = 4.dp),
                 verticalArrangement = Arrangement.spacedBy(16.dp)
             ) {
-                // Header: Editable Category Chip + AI Engine Tag + Re-analyze button
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween,
@@ -316,7 +315,6 @@ fun DetailScreen(
                     }
                 }
 
-                // Inline Category Picker
                 AnimatedVisibility(visible = showCategoryPicker) {
                     FlowRow(
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -342,7 +340,6 @@ fun DetailScreen(
                     }
                 }
 
-                // AI Summary
                 Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
@@ -368,7 +365,6 @@ fun DetailScreen(
                     )
                 }
 
-                // Tappable Quick Actions (Wi-Fi password, Tracking #, URL, Phone, Code)
                 if (uiState.quickActions.isNotEmpty()) {
                     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         Text(
@@ -417,7 +413,6 @@ fun DetailScreen(
                     }
                 }
 
-                // Detected Deadline + Remind Me Toggle
                 screenshot.expirationDateMillis?.let { expiryMillis ->
                     val countdown = remember(expiryMillis) { DateFormatters.buildCountdown(expiryMillis) }
                     Surface(
@@ -499,7 +494,6 @@ fun DetailScreen(
                     }
                 }
 
-                // Extracted OCR Text with one-tap Copy All
                 Surface(
                     shape = RoundedCornerShape(16.dp),
                     color = MaterialTheme.colorScheme.surfaceContainerLowest,
@@ -550,7 +544,6 @@ fun DetailScreen(
                     }
                 }
 
-                // Smart Tags
                 if (screenshot.tagList.isNotEmpty()) {
                     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                         Text(
@@ -579,7 +572,6 @@ fun DetailScreen(
                     }
                 }
 
-                // Archive & Delete Actions
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(10.dp)
@@ -627,7 +619,6 @@ fun DetailScreen(
             }
         }
     ) { innerPadding ->
-        // Full-Screen Zoomable Screenshot Canvas
         Box(
             modifier = Modifier
                 .fillMaxSize()
@@ -678,7 +669,6 @@ fun DetailScreen(
                     )
             )
 
-            // Floating Top Controls
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -743,7 +733,6 @@ fun DetailScreen(
         }
     }
 
-    // Edit Summary Dialog
     if (showSummaryDialog) {
         var draft by remember(screenshot.aiSummary) { mutableStateOf(screenshot.aiSummary) }
         AlertDialog(
@@ -777,7 +766,6 @@ fun DetailScreen(
         )
     }
 
-    // Delete Confirmation Dialog
     if (showDeleteConfirm) {
         AlertDialog(
             onDismissRequest = { showDeleteConfirm = false },

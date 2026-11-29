@@ -82,7 +82,6 @@ class ModelManagerViewModel(
         viewModelScope.launch {
             repository.refreshDownloadedModels()
         }
-        // Refresh disk list whenever a background WorkManager download finishes
         viewModelScope.launch {
             var previousStates: Map<String, WorkInfo.State> = emptyMap()
             downloadsFlow.collect { map ->
@@ -202,7 +201,6 @@ class ModelManagerViewModel(
         val report = capabilityDetector.detect()
         capabilityReport.value = report
 
-        // Check free storage first
         val safetyBuffer = 100L * 1024L * 1024L
         if (report.freeStorageBytes > 0L && report.freeStorageBytes < model.expectedBytes + safetyBuffer) {
             snackbarMessage.value =
@@ -210,7 +208,6 @@ class ModelManagerViewModel(
             return
         }
 
-        // Warn if model exceeds phone's RAM tier
         if (capabilityDetector.exceedsDeviceRam(model, report.detectedRamGb)) {
             lowRamWarningTarget.value = model
         } else {

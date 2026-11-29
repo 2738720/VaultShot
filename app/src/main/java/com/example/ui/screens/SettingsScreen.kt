@@ -131,7 +131,6 @@ fun SettingsScreen(
                 modifier = Modifier.widthIn(max = 600.dp),
                 verticalArrangement = Arrangement.spacedBy(16.dp)
             ) {
-                // Header
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween,
@@ -145,7 +144,6 @@ fun SettingsScreen(
                     PrivacyBadgePill(compact = true)
                 }
 
-                // Privacy Architecture Card
                 Surface(
                     shape = RoundedCornerShape(20.dp),
                     color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.4f),
@@ -187,7 +185,6 @@ fun SettingsScreen(
 
                 IndexingBanner(progress = uiState.indexingProgress)
 
-                // 1. Background Indexing Section
                 SettingsSectionCard(
                     title = "Automatic Screenshot Indexing",
                     icon = Icons.Rounded.DocumentScanner
@@ -234,7 +231,6 @@ fun SettingsScreen(
                     }
                 }
 
-                // 2. Local AI Model (LiteRT-LM) Section
                 SettingsSectionCard(
                     title = "Local AI Model (LiteRT-LM)",
                     icon = Icons.Rounded.Memory
@@ -375,7 +371,6 @@ fun SettingsScreen(
                     }
                 }
 
-                // 3. Expiration & Reminder Policy
                 SettingsSectionCard(
                     title = "Deadlines & Expired Items",
                     icon = Icons.Rounded.DeleteSweep
@@ -431,7 +426,6 @@ fun SettingsScreen(
                     }
                 }
 
-                // 4. Appearance Section
                 SettingsSectionCard(
                     title = "Appearance",
                     icon = Icons.Rounded.Palette

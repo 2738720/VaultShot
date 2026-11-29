@@ -188,7 +188,6 @@ fun VaultScreen(
                 .fillMaxSize()
                 .statusBarsPadding()
         ) {
-            // Top Header
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -237,7 +236,6 @@ fun VaultScreen(
                 }
             }
 
-            // Prominent Material 3 SearchBar
             SearchBar(
                 inputField = {
                     SearchBarDefaults.InputField(
@@ -378,7 +376,6 @@ fun VaultScreen(
 
             Spacer(modifier = Modifier.height(10.dp))
 
-            // Horizontal Smart Category Filter Chips
             LazyRow(
                 contentPadding = PaddingValues(horizontal = 16.dp),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -423,10 +420,8 @@ fun VaultScreen(
                 }
             }
 
-            // Indexing Progress Banner
             IndexingBanner(progress = uiState.indexingProgress)
 
-            // Quick Local AI Setup Card when no .litertlm model is installed yet
             AnimatedVisibility(
                 visible = uiState.modelStatus == ModelStatus.NOT_INSTALLED && !dismissedModelBanner
             ) {
@@ -497,7 +492,6 @@ fun VaultScreen(
 
             Spacer(modifier = Modifier.height(6.dp))
 
-            // Main Content: Empty State vs Staggered Masonry Grid
             when {
                 uiState.totalVaultCount == 0 && !uiState.indexingProgress.isRunning -> {
                     EmptyVaultState(
@@ -602,7 +596,6 @@ private fun ScreenshotMasonryCard(
                     modifier = Modifier.fillMaxSize()
                 )
 
-                // Top dark gradient scrim for badge readability
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -615,7 +608,6 @@ private fun ScreenshotMasonryCard(
                         )
                 )
 
-                // Bottom subtle scrim
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -628,7 +620,6 @@ private fun ScreenshotMasonryCard(
                         )
                 )
 
-                // Category badge
                 CategoryBadgePill(
                     category = item.categoryEnum,
                     onDarkOverlay = true,
@@ -637,7 +628,6 @@ private fun ScreenshotMasonryCard(
                         .padding(8.dp)
                 )
 
-                // Countdown pill if expiring date was detected
                 if (countdown != null) {
                     CountdownPill(
                         badge = countdown,
@@ -648,7 +638,6 @@ private fun ScreenshotMasonryCard(
                     )
                 }
 
-                // Active reminder indicator
                 if (item.reminderEnabled) {
                     Surface(
                         shape = CircleShape,

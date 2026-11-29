@@ -98,7 +98,6 @@ fun ModelManagerScreen(
     val notificationPermissionLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestPermission()
     ) {
-        // Start download whether notifications were granted or declined
         val target = pendingDownloadAfterPermission
         pendingDownloadAfterPermission = null
         if (target != null) {
@@ -146,7 +145,6 @@ fun ModelManagerScreen(
                 .fillMaxSize()
                 .statusBarsPadding()
         ) {
-            // Top App Bar
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -187,7 +185,6 @@ fun ModelManagerScreen(
                     .navigationBarsPadding()
                     .testTag("model_catalog_list")
             ) {
-                // 1. Storage Used by AI Models Summary Card
                 item(key = "storage_summary") {
                     Surface(
                         modifier = Modifier
@@ -276,7 +273,6 @@ fun ModelManagerScreen(
                     }
                 }
 
-                // 2. Prominent Auto-Detect Best Model Button + Result Banner
                 item(key = "auto_detect_block") {
                     Column(
                         modifier = Modifier
@@ -415,7 +411,6 @@ fun ModelManagerScreen(
                     }
                 }
 
-                // 3. Built-in Qwen3 Model Catalog Header
                 item(key = "catalog_header") {
                     Text(
                         text = "BUILT-IN QWEN3 CATALOG",
@@ -451,7 +446,6 @@ fun ModelManagerScreen(
                     )
                 }
 
-                // 4. Custom Sideloaded Models (if any) + Import Option
                 if (uiState.customModels.isNotEmpty()) {
                     item(key = "custom_header") {
                         Text(
@@ -548,7 +542,6 @@ fun ModelManagerScreen(
         )
     }
 
-    // Low-RAM Warning Dialog
     uiState.lowRamWarningTarget?.let { targetModel ->
         val detectedGb = uiState.capabilityReport?.detectedRamGb ?: 4
         AlertDialog(
@@ -588,7 +581,6 @@ fun ModelManagerScreen(
         )
     }
 
-    // Delete Confirmation Dialog showing exact storage freed
     uiState.pendingDeleteTarget?.let { (fileName, sizeBytes) ->
         val label = ModelCatalog.findByFileName(fileName)?.displayName ?: fileName
         val freedLabel = ModelCatalog.formatBytes(sizeBytes)
@@ -665,7 +657,6 @@ private fun CatalogModelCard(
                 .padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
-            // Top badges row: Tier + Recommended + Status
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
@@ -697,7 +688,6 @@ private fun CatalogModelCard(
                 ModelPillBadge(text = statusLabel, color = statusColor)
             }
 
-            // Title & Description
             Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 Text(
                     text = spec.displayName,
@@ -711,7 +701,6 @@ private fun CatalogModelCard(
                 )
             }
 
-            // Specs Row: Size + RAM Requirement
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(12.dp),
@@ -754,7 +743,6 @@ private fun CatalogModelCard(
                 }
             }
 
-            // Action Area based on Card Status
             when (item.status) {
                 CatalogModelCardStatus.NOT_DOWNLOADED -> {
                     Button(

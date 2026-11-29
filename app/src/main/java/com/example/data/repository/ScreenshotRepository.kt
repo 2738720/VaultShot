@@ -66,7 +66,6 @@ class ScreenshotRepository(
         refreshDownloadedModels()
         val currentSettings = preferences.settingsFlow.first()
         if (currentSettings.installedModelPath == null && file.exists()) {
-            // Auto-activate the first downloaded model without pinning RAM
             aiAnalyzer.registerInstalledModel(file)
             preferences.setInstalledModel(file.absolutePath, file.name)
         }
@@ -83,7 +82,6 @@ class ScreenshotRepository(
             preferences.setInstalledModel(file.absolutePath, file.name)
             Result.success(file.name)
         } else {
-            // Keep registered so the user sees the clear status/fallback without breaking selection
             aiAnalyzer.registerInstalledModel(file)
             preferences.setInstalledModel(file.absolutePath, file.name)
             Result.failure(
@@ -314,7 +312,6 @@ class ScreenshotRepository(
         val path = currentSettings.installedModelPath ?: return@withContext
         val file = File(path)
         if (file.exists()) {
-            // Register on startup without loading weights into RAM until indexing runs.
             aiAnalyzer.registerInstalledModel(file)
         } else {
             preferences.setInstalledModel(null, null)

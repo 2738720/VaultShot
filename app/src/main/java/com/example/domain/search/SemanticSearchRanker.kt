@@ -76,7 +76,6 @@ object SemanticSearchRanker {
         }.orEmpty()
         val expLabel = entity.expirationLabel.orEmpty().lowercase(Locale.US)
 
-        // Exact phrase boosts
         if (summary.contains(lowerQuery)) score += 60
         if (ocr.contains(lowerQuery)) score += 50
         if (tags.contains(lowerQuery)) score += 45
@@ -94,12 +93,10 @@ object SemanticSearchRanker {
             if (hit) directTokenHits++
         }
 
-        // Bonus when ALL user query terms match directly
         if (directTokenHits == tokens.size && tokens.size > 1) {
             score += 40
         }
 
-        // Semantic synonym matching
         for (syn in expandedTokens) {
             if (syn !in tokens) {
                 if (tags.contains(syn)) score += 10

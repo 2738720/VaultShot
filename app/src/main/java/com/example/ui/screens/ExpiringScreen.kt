@@ -130,7 +130,6 @@ fun ExpiringScreen(
                 .fillMaxSize()
                 .statusBarsPadding()
         ) {
-            // Header
             Row(
                 modifier = Modifier
                     .fillMaxWidth()

@@ -137,7 +137,6 @@ object ModelDownloadManager {
                         percent = percent,
                         errorMessage = error
                     )
-                    // Prefer active/running work info over older finished entries
                     if (existing == null || current.isActive || !existing.isActive) {
                         result[modelId] = current
                     }
@@ -178,7 +177,6 @@ class ModelDownloadWorker(
             partFile.delete()
         }
 
-        // Promote to foreground worker so download survives backgrounding & screen lock
         runCatching {
             setForeground(
                 createForegroundInfo(
@@ -250,7 +248,6 @@ class ModelDownloadWorker(
                     }
                 }
 
-                // Atomically rename .part -> .litertlm only after complete download
                 if (finalFile.exists()) {
                     finalFile.delete()
                 }
@@ -261,7 +258,6 @@ class ModelDownloadWorker(
 
                 publishProgress(notificationId, model, finalFile.length(), finalFile.length(), 100)
 
-                // Notify repository & auto-activate if no model is active yet
                 val app = applicationContext as? VaultShotApplication
                 app?.container?.repository?.onCatalogModelDownloaded(finalFile)
 

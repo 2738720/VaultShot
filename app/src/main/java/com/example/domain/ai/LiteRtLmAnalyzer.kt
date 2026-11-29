@@ -21,13 +21,6 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 
-/**
- * On-device LiteRT-LM analyzer tuned for 4GB RAM budget Android devices:
- * - Forces Backend.CPU() (no GPU/OpenCL memory overhead).
- * - Uses a compact KV-cache ceiling (maxNumTokens = 1024) for single-shot OCR classification.
- * - Disables Qwen3 thinking mode via extraContext = mapOf("enable_thinking" to false).
- * - Loads lazily on demand and closes the native Engine immediately after indexing via [releaseEngine].
- */
 class LiteRtLmAnalyzer(
     private val context: Context,
     private val fallback: HeuristicScreenshotAnalyzer = HeuristicScreenshotAnalyzer()
@@ -67,8 +60,7 @@ class LiteRtLmAnalyzer(
 
             return@withLock try {
                 closeEngineLocked()
-                // Validate that the model initializes cleanly with the forced CPU backend,
-                // then immediately close it so 4GB devices don't keep weights pinned in RAM while idle.
+                // Probe on CPU and close immediately to avoid pinning weights in RAM while idle.
                 val probeEngine = createAndInitializeCpuEngine(modelFile)
                 probeEngine.close()
 
@@ -173,7 +165,6 @@ class LiteRtLmAnalyzer(
                 )
 
                 val rawOutput = activeEngine.createConversation(conversationConfig).use { conv ->
-                    // Explicitly disable Qwen3 thinking mode to cut latency & token RAM usage.
                     conv.sendMessage(
                         contents = Contents.of(prompt),
                         extraContext = QWEN3_NO_THINKING_CONTEXT
@@ -200,7 +191,7 @@ class LiteRtLmAnalyzer(
     private fun createAndInitializeCpuEngine(modelFile: File): Engine {
         val config = EngineConfig(
             modelPath = modelFile.absolutePath,
-            backend = Backend.CPU(), // Forced CPU backend for 4GB RAM budget devices
+            backend = Backend.CPU(),
             maxNumTokens = LOW_RAM_MAX_TOKENS,
             cacheDir = context.cacheDir.absolutePath
         )
@@ -217,7 +208,6 @@ class LiteRtLmAnalyzer(
         raw: String,
         fallbackResult: AiAnalysisResult
     ): AiAnalysisResult {
-        // Strip any stray <think>...</think> blocks if a custom template emits them.
         val cleaned = THINK_BLOCK_REGEX.replace(raw, "").trim()
 
         fun extractField(prefix: String): String? {

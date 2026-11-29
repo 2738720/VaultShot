@@ -96,7 +96,6 @@ class HeuristicScreenshotAnalyzer {
             weight = 2
         )
 
-        // Strong boost for tracking numbers (can fit Receipts & Returns / Deliveries)
         if (TRACKING_REGEX.containsMatchIn(lower) || lower.contains("tracking")) {
             scores[ScreenshotCategory.RECEIPTS_RETURNS] =
                 (scores[ScreenshotCategory.RECEIPTS_RETURNS] ?: 0) + 4
@@ -112,7 +111,6 @@ class HeuristicScreenshotAnalyzer {
         category: ScreenshotCategory,
         capturedAtMillis: Long
     ): Pair<Long?, String?> {
-        // 1. Check explicit "Expires in X days" / "Return in X days" / "in X days"
         val inDaysMatch = IN_DAYS_REGEX.find(lower)
         if (inDaysMatch != null) {
             val days = inDaysMatch.groupValues[1].toIntOrNull()
@@ -123,7 +121,6 @@ class HeuristicScreenshotAnalyzer {
             }
         }
 
-        // 2. Check explicit formatted dates (prioritize lines with deadline/event keywords)
         val lines = originalText.lines()
         val prioritizedLines = lines.sortedByDescending { line ->
             val l = line.lowercase(Locale.US)
@@ -142,7 +139,6 @@ class HeuristicScreenshotAnalyzer {
             val parsed = parseExplicitDate(line)
             if (parsed != null) {
                 val lineLower = line.lowercase(Locale.US)
-                // Avoid picking a receipt purchase date when a return window is also mentioned
                 val isPurchaseDate = lineLower.contains("purchased") ||
                     lineLower.contains("date:") && lower.contains("return") &&
                     !lineLower.contains("return") && !lineLower.contains("expires")
@@ -153,7 +149,6 @@ class HeuristicScreenshotAnalyzer {
             }
         }
 
-        // 3. Relative return window like "30-day return" or "14 day return policy"
         val returnDaysMatch = RETURN_WINDOW_REGEX.find(lower)
         if (returnDaysMatch != null) {
             val days = returnDaysMatch.groupValues[1].toIntOrNull()
@@ -167,7 +162,6 @@ class HeuristicScreenshotAnalyzer {
     }
 
     private fun parseExplicitDate(line: String): Long? {
-        // Match Month DD, YYYY or Month DD YYYY (e.g. "Dec 15, 2026" or "December 5, 2026")
         MONTH_DAY_YEAR_REGEX.find(line)?.let { match ->
             val monthStr = match.groupValues[1]
             val day = match.groupValues[2].toIntOrNull() ?: return@let
@@ -178,7 +172,6 @@ class HeuristicScreenshotAnalyzer {
             }
         }
 
-        // Match ISO YYYY-MM-DD
         ISO_DATE_REGEX.find(line)?.let { match ->
             val year = match.groupValues[1].toIntOrNull() ?: return@let
             val month = match.groupValues[2].toIntOrNull() ?: return@let
@@ -188,7 +181,6 @@ class HeuristicScreenshotAnalyzer {
             }
         }
 
-        // Match MM/DD/YYYY or MM/DD/YY
         SLASH_DATE_REGEX.find(line)?.let { match ->
             val month = match.groupValues[1].toIntOrNull() ?: return@let
             val day = match.groupValues[2].toIntOrNull() ?: return@let
@@ -199,7 +191,6 @@ class HeuristicScreenshotAnalyzer {
             }
         }
 
-        // Match Month DD without year (e.g. "Dec 12")
         MONTH_DAY_ONLY_REGEX.find(line)?.let { match ->
             val monthStr = match.groupValues[1]
             val day = match.groupValues[2].toIntOrNull() ?: return@let
@@ -208,7 +199,6 @@ class HeuristicScreenshotAnalyzer {
                 val cal = Calendar.getInstance()
                 val year = cal.get(Calendar.YEAR)
                 val candidate = buildDateMillis(year, monthIndex, day)
-                // If date is more than 60 days in the past, roll to next year
                 val sixtyDaysMs = 60L * 24 * 60 * 60 * 1000
                 return if (candidate < System.currentTimeMillis() - sixtyDaysMs) {
                     buildDateMillis(year + 1, monthIndex, day)
@@ -368,7 +358,6 @@ class HeuristicScreenshotAnalyzer {
             }
         }
 
-        // Add detected level/code tokens
         PARKING_LEVEL_REGEX.find(originalText)?.value?.lowercase(Locale.US)?.let { tags.add(it) }
         return tags.take(8)
     }
