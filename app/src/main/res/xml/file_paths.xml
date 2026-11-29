@@ -6,6 +6,9 @@
     <cache-path
         name="smart_crops"
         path="smart_crops/" />
+    <cache-path
+        name="translated_images"
+        path="translated_images/" />
     <files-path
         name="lockbox"
         path="lockbox/" />

@@ -61,6 +61,7 @@ import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.QrCode2
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Shield
+import androidx.compose.material.icons.rounded.Translate
 import androidx.compose.material.icons.rounded.Unarchive
 import androidx.compose.material.icons.rounded.Videocam
 import androidx.compose.material.icons.rounded.ZoomOutMap
@@ -137,6 +138,7 @@ fun DetailScreen(
     onNavigateBack: () -> Unit,
     onShareSafe: () -> Unit,
     onSmartCrop: () -> Unit,
+    onSmartTranslate: () -> Unit,
     onOpenModelManager: () -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -653,32 +655,61 @@ fun DetailScreen(
                         }
                     }
 
-                    OutlinedButton(
-                        onClick = {
-                            val copied = MediaClipboardHelper.copyMediaToClipboard(
-                                context,
-                                listOf(screenshot)
-                            )
-                            viewModel.showMessage(
-                                if (copied > 0) "Copied to clipboard" else "Unable to copy media"
-                            )
-                        },
-                        shape = RoundedCornerShape(14.dp),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(48.dp)
-                            .testTag("detail_copy_media_button")
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
-                        Icon(
-                            imageVector = Icons.Rounded.ContentCopy,
-                            contentDescription = null,
-                            modifier = Modifier.size(18.dp)
-                        )
-                        Spacer(modifier = Modifier.width(6.dp))
-                        Text(
-                            text = "Copy",
-                            style = MaterialTheme.typography.labelLarge
-                        )
+                        FilledTonalButton(
+                            onClick = onSmartTranslate,
+                            shape = RoundedCornerShape(14.dp),
+                            colors = ButtonDefaults.filledTonalButtonColors(
+                                containerColor = MaterialTheme.colorScheme.secondaryContainer,
+                                contentColor = MaterialTheme.colorScheme.onSecondaryContainer
+                            ),
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(48.dp)
+                                .testTag("detail_translate_button")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Translate,
+                                contentDescription = null,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text(
+                                text = "Translate",
+                                style = MaterialTheme.typography.labelLarge
+                            )
+                        }
+
+                        OutlinedButton(
+                            onClick = {
+                                val copied = MediaClipboardHelper.copyMediaToClipboard(
+                                    context,
+                                    listOf(screenshot)
+                                )
+                                viewModel.showMessage(
+                                    if (copied > 0) "Copied to clipboard" else "Unable to copy media"
+                                )
+                            },
+                            shape = RoundedCornerShape(14.dp),
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(48.dp)
+                                .testTag("detail_copy_media_button")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.ContentCopy,
+                                contentDescription = null,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text(
+                                text = "Copy",
+                                style = MaterialTheme.typography.labelLarge
+                            )
+                        }
                     }
                 } else {
                     FilledTonalButton(
@@ -1373,6 +1404,25 @@ fun DetailScreen(
                             }
                         }
                         if (!screenshot.isVideo) {
+                            Surface(
+                                onClick = onSmartTranslate,
+                                shape = CircleShape,
+                                color = Color(0xBF0A0F18),
+                                border = BorderStroke(1.dp, Color.White.copy(alpha = 0.2f)),
+                                modifier = Modifier.testTag("detail_top_translate_button")
+                            ) {
+                                Box(
+                                    modifier = Modifier.padding(8.dp),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Translate,
+                                        contentDescription = "Translate",
+                                        tint = Color.White,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                }
+                            }
                             Surface(
                                 onClick = onShareSafe,
                                 shape = RoundedCornerShape(999.dp),

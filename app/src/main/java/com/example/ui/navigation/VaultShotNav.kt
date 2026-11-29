@@ -59,6 +59,7 @@ import com.example.ui.screens.ModelManagerScreen
 import com.example.ui.screens.RedactionEditorScreen
 import com.example.ui.screens.SettingsScreen
 import com.example.ui.screens.SmartCropScreen
+import com.example.ui.screens.SmartTranslateScreen
 import com.example.ui.screens.VaultScreen
 import com.example.ui.viewmodel.CleanupQueueViewModel
 import com.example.ui.viewmodel.CompareViewModel
@@ -71,6 +72,7 @@ import com.example.ui.viewmodel.RedactionViewModel
 import com.example.ui.viewmodel.SettingsViewModel
 import com.example.domain.media.MediaClipboardHelper
 import com.example.ui.viewmodel.SmartCropViewModel
+import com.example.ui.viewmodel.SmartTranslateViewModel
 import com.example.ui.viewmodel.VaultViewModel
 import com.example.widget.WidgetDeepLinkRequest
 import com.example.widget.WidgetDeepLinkTarget
@@ -99,6 +101,9 @@ data class RedactionRoute(val screenshotId: Long)
 
 @Serializable
 data class SmartCropRoute(val screenshotId: Long)
+
+@Serializable
+data class SmartTranslateRoute(val screenshotId: Long)
 
 @Serializable
 data object CleanupQueueRoute
@@ -443,6 +448,9 @@ fun VaultShotApp(
                             onSmartCrop = {
                                 navController.navigate(SmartCropRoute(route.screenshotId))
                             },
+                            onSmartTranslate = {
+                                navController.navigate(SmartTranslateRoute(route.screenshotId))
+                            },
                             onOpenModelManager = {
                                 navController.navigate(ModelsRoute)
                             }
@@ -505,6 +513,24 @@ fun VaultShotApp(
                             )
                         )
                         SmartCropScreen(
+                            viewModel = vm,
+                            onNavigateBack = { navController.popBackStack() }
+                        )
+                    }
+
+                    composable<SmartTranslateRoute> { entry ->
+                        val route = entry.toRoute<SmartTranslateRoute>()
+                        val appContext = LocalContext.current.applicationContext
+                        val vm: SmartTranslateViewModel = viewModel(
+                            key = "smart_translate_${route.screenshotId}",
+                            factory = SmartTranslateViewModel.Factory(
+                                appContext = appContext,
+                                screenshotId = route.screenshotId,
+                                repository = container.repository,
+                                ocrEngine = container.ocrEngine
+                            )
+                        )
+                        SmartTranslateScreen(
                             viewModel = vm,
                             onNavigateBack = { navController.popBackStack() }
                         )

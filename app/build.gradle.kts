@@ -119,6 +119,8 @@ dependencies {
   implementation(libs.mlkit.barcode.scanning)
   implementation(libs.mlkit.objectDetection)
   implementation(libs.mlkit.image.labeling)
+  implementation(libs.mlkit.translate)
+  implementation(libs.mlkit.language.id)
   implementation(libs.litertlm.android)
   implementation(libs.kotlinx.serialization.json)
   // implementation(libs.converter.moshi)
