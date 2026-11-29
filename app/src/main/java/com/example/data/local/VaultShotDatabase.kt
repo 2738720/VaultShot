@@ -9,7 +9,7 @@ import androidx.sqlite.db.SupportSQLiteDatabase
 
 @Database(
     entities = [ScreenshotEntity::class, ScreenshotFtsEntity::class],
-    version = 4,
+    version = 5,
     exportSchema = false
 )
 abstract class VaultShotDatabase : RoomDatabase() {
@@ -32,6 +32,22 @@ abstract class VaultShotDatabase : RoomDatabase() {
             }
         }
 
+        private val MIGRATION_4_5 = object : Migration(4, 5) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE screenshots ADD COLUMN lifespan_type TEXT NOT NULL DEFAULT 'PERMANENT'")
+                db.execSQL("ALTER TABLE screenshots ADD COLUMN self_destruct_at_millis INTEGER")
+                db.execSQL("ALTER TABLE screenshots ADD COLUMN file_size_bytes INTEGER NOT NULL DEFAULT 0")
+                db.execSQL(
+                    """
+                    UPDATE screenshots
+                    SET lifespan_type = 'EVENT_BASED',
+                        self_destruct_at_millis = expiration_date_millis + 86400000
+                    WHERE expiration_date_millis IS NOT NULL
+                    """
+                )
+            }
+        }
+
         @Volatile
         private var INSTANCE: VaultShotDatabase? = null
 
@@ -42,7 +58,7 @@ abstract class VaultShotDatabase : RoomDatabase() {
                     VaultShotDatabase::class.java,
                     "vaultshot_offline.db"
                 )
-                    .addMigrations(MIGRATION_2_3, MIGRATION_3_4)
+                    .addMigrations(MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5)
                     .fallbackToDestructiveMigration(dropAllTables = true)
                     .build()
                     .also { INSTANCE = it }

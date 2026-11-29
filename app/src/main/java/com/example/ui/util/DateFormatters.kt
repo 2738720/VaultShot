@@ -115,4 +115,33 @@ object DateFormatters {
             String.format(Locale.US, "%d:%02d", minutes, seconds)
         }
     }
+
+    fun formatStorageMb(bytes: Long): String {
+        val safeBytes = bytes.coerceAtLeast(0L)
+        val mb = safeBytes / (1024.0 * 1024.0)
+        return when {
+            safeBytes == 0L -> "0 MB"
+            mb >= 1024.0 -> String.format(Locale.US, "%.2f GB", mb / 1024.0)
+            mb >= 10.0 -> String.format(Locale.US, "%.1f MB", mb)
+            mb >= 0.1 -> String.format(Locale.US, "%.1f MB", mb)
+            else -> String.format(Locale.US, "%.2f MB", mb)
+        }
+    }
+
+    fun formatSelfDestructCountdown(
+        targetMillis: Long?,
+        nowMillis: Long = System.currentTimeMillis()
+    ): String {
+        if (targetMillis == null) return "Kept permanently"
+        val diff = targetMillis - nowMillis
+        if (diff <= 0L) return "Ready for cleanup"
+        val hours = ceil(diff.toDouble() / (60.0 * 60.0 * 1000.0)).toLong()
+        return when {
+            hours < 24L -> "Clears in ${hours}h"
+            else -> {
+                val days = ceil(diff.toDouble() / DAY_MS.toDouble()).toLong()
+                "Clears in ${days}d"
+            }
+        }
+    }
 }

@@ -28,6 +28,8 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Archive
+import androidx.compose.material.icons.rounded.AutoDelete
+import androidx.compose.material.icons.rounded.CleaningServices
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.EventAvailable
 import androidx.compose.material.icons.rounded.NotificationsActive
@@ -80,6 +82,7 @@ import com.example.ui.viewmodel.ExpiringViewModel
 fun ExpiringScreen(
     viewModel: ExpiringViewModel,
     onScreenshotClick: (Long) -> Unit,
+    onOpenCleanupQueue: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
@@ -154,45 +157,61 @@ fun ExpiringScreen(
             }
 
             if (uiState.upcomingItems.isEmpty() && uiState.expiredItems.isEmpty()) {
-                Box(
+                Column(
                     modifier = Modifier
                         .weight(1f)
-                        .fillMaxWidth(),
-                    contentAlignment = Alignment.Center
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp)
                 ) {
-                    Column(
+                    CleanupQueueCard(
+                        readyCount = uiState.cleanupReadyCount,
+                        readyBytes = uiState.cleanupReadyBytes,
+                        scheduledCount = uiState.cleanupScheduledCount,
+                        scheduledBytes = uiState.cleanupScheduledBytes,
+                        onReviewClick = onOpenCleanupQueue,
+                        modifier = Modifier.padding(top = 4.dp, bottom = 12.dp)
+                    )
+
+                    Box(
                         modifier = Modifier
-                            .widthIn(max = 360.dp)
-                            .padding(32.dp),
-                        horizontalAlignment = Alignment.CenterHorizontally
+                            .weight(1f)
+                            .fillMaxWidth(),
+                        contentAlignment = Alignment.Center
                     ) {
-                        Surface(
-                            shape = CircleShape,
-                            color = MaterialTheme.colorScheme.surfaceContainerHigh,
-                            modifier = Modifier.size(72.dp)
+                        Column(
+                            modifier = Modifier
+                                .widthIn(max = 360.dp)
+                                .padding(24.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally
                         ) {
-                            Box(contentAlignment = Alignment.Center) {
-                                Icon(
-                                    imageVector = Icons.Rounded.EventAvailable,
-                                    contentDescription = null,
-                                    tint = MaterialTheme.colorScheme.primary,
-                                    modifier = Modifier.size(34.dp)
-                                )
+                            Surface(
+                                shape = CircleShape,
+                                color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                                modifier = Modifier.size(72.dp)
+                            ) {
+                                Box(contentAlignment = Alignment.Center) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.EventAvailable,
+                                        contentDescription = null,
+                                        tint = MaterialTheme.colorScheme.primary,
+                                        modifier = Modifier.size(34.dp)
+                                    )
+                                }
                             }
+                            Spacer(modifier = Modifier.height(16.dp))
+                            Text(
+                                text = stringResource(R.string.empty_expiring_title),
+                                style = MaterialTheme.typography.titleLarge,
+                                textAlign = TextAlign.Center
+                            )
+                            Spacer(modifier = Modifier.height(8.dp))
+                            Text(
+                                text = stringResource(R.string.empty_expiring_subtitle),
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                textAlign = TextAlign.Center
+                            )
                         }
-                        Spacer(modifier = Modifier.height(16.dp))
-                        Text(
-                            text = stringResource(R.string.empty_expiring_title),
-                            style = MaterialTheme.typography.titleLarge,
-                            textAlign = TextAlign.Center
-                        )
-                        Spacer(modifier = Modifier.height(8.dp))
-                        Text(
-                            text = stringResource(R.string.empty_expiring_subtitle),
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            textAlign = TextAlign.Center
-                        )
                     }
                 }
             } else {
@@ -204,6 +223,16 @@ fun ExpiringScreen(
                         .fillMaxWidth()
                         .testTag("expiring_list")
                 ) {
+                    item(key = "cleanup_queue_card") {
+                        CleanupQueueCard(
+                            readyCount = uiState.cleanupReadyCount,
+                            readyBytes = uiState.cleanupReadyBytes,
+                            scheduledCount = uiState.cleanupScheduledCount,
+                            scheduledBytes = uiState.cleanupScheduledBytes,
+                            onReviewClick = onOpenCleanupQueue
+                        )
+                    }
+
                     if (uiState.upcomingItems.isNotEmpty()) {
                         item(key = "section_upcoming") {
                             Text(
@@ -289,6 +318,140 @@ fun ExpiringScreen(
                 .align(Alignment.BottomCenter)
                 .padding(bottom = 12.dp)
         )
+    }
+}
+
+@Composable
+private fun CleanupQueueCard(
+    readyCount: Int,
+    readyBytes: Long,
+    scheduledCount: Int,
+    scheduledBytes: Long,
+    onReviewClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val hasReady = readyCount > 0
+    val hasAny = readyCount > 0 || scheduledCount > 0
+    val displayCount = if (hasReady) readyCount else scheduledCount
+    val displayBytes = if (hasReady) readyBytes else scheduledBytes
+    val sizeLabel = DateFormatters.formatStorageMb(displayBytes)
+
+    Card(
+        modifier = modifier
+            .fillMaxWidth()
+            .testTag("cleanup_queue_card"),
+        shape = RoundedCornerShape(20.dp),
+        colors = CardDefaults.cardColors(
+            containerColor = if (hasReady) {
+                MaterialTheme.colorScheme.tertiaryContainer.copy(alpha = 0.45f)
+            } else {
+                MaterialTheme.colorScheme.surfaceContainerLow
+            }
+        ),
+        border = BorderStroke(
+            width = 1.dp,
+            color = if (hasReady) {
+                MaterialTheme.colorScheme.tertiary.copy(alpha = 0.45f)
+            } else {
+                MaterialTheme.colorScheme.outlineVariant
+            }
+        )
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Surface(
+                    shape = RoundedCornerShape(14.dp),
+                    color = if (hasReady) {
+                        MaterialTheme.colorScheme.tertiary.copy(alpha = 0.2f)
+                    } else {
+                        MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.6f)
+                    },
+                    modifier = Modifier.size(46.dp)
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        Icon(
+                            imageVector = if (hasReady) Icons.Rounded.AutoDelete else Icons.Rounded.CleaningServices,
+                            contentDescription = null,
+                            tint = if (hasReady) {
+                                MaterialTheme.colorScheme.tertiary
+                            } else {
+                                MaterialTheme.colorScheme.primary
+                            },
+                            modifier = Modifier.size(24.dp)
+                        )
+                    }
+                }
+
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = "Smart Cleanup Queue",
+                        style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
+                        color = MaterialTheme.colorScheme.onSurface
+                    )
+                    Spacer(modifier = Modifier.height(2.dp))
+                    val detailLine = when {
+                        hasReady -> "$readyCount expired/temporary item${if (readyCount == 1) "" else "s"} ready • Free $sizeLabel"
+                        scheduledCount > 0 -> "$scheduledCount temporary item${if (scheduledCount == 1) "" else "s"} counting down • $sizeLabel"
+                        else -> "0 items ready to clear • 0 MB reclaimable"
+                    }
+                    Text(
+                        text = detailLine,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            }
+
+            if (hasReady && scheduledCount > 0) {
+                Text(
+                    text = "+ $scheduledCount more temporary item${if (scheduledCount == 1) "" else "s"} scheduled (${DateFormatters.formatStorageMb(scheduledBytes)})",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+
+            Button(
+                onClick = onReviewClick,
+                enabled = hasAny,
+                shape = RoundedCornerShape(14.dp),
+                colors = if (hasReady) {
+                    ButtonDefaults.buttonColors(
+                        containerColor = MaterialTheme.colorScheme.tertiary,
+                        contentColor = MaterialTheme.colorScheme.onTertiary
+                    )
+                } else {
+                    ButtonDefaults.buttonColors()
+                },
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(48.dp)
+                    .testTag("review_cleanup_queue_button")
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.AutoDelete,
+                    contentDescription = null,
+                    modifier = Modifier.size(18.dp)
+                )
+                Spacer(modifier = Modifier.width(8.dp))
+                Text(
+                    text = when {
+                        hasReady -> "Review Cleanup Queue ($displayCount • $sizeLabel)"
+                        scheduledCount > 0 -> "Review Temporary Items ($displayCount)"
+                        else -> "Nothing to Clean Up"
+                    },
+                    style = MaterialTheme.typography.labelLarge
+                )
+            }
+        }
     }
 }
 

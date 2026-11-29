@@ -16,10 +16,20 @@ import kotlinx.coroutines.launch
 data class ExpiringUiState(
     val upcomingItems: List<ScreenshotEntity> = emptyList(),
     val expiredItems: List<ScreenshotEntity> = emptyList(),
+    val cleanupReadyCount: Int = 0,
+    val cleanupReadyBytes: Long = 0L,
+    val cleanupScheduledCount: Int = 0,
+    val cleanupScheduledBytes: Long = 0L,
     val defaultLeadHours: Int = 24,
     val expiredHandlingMode: ExpiredHandlingMode = ExpiredHandlingMode.KEEP,
     val snackbarMessage: String? = null
-)
+) {
+    val totalCleanupCandidateCount: Int
+        get() = cleanupReadyCount + cleanupScheduledCount
+
+    val totalCleanupCandidateBytes: Long
+        get() = cleanupReadyBytes + cleanupScheduledBytes
+}
 
 class ExpiringViewModel(
     private val repository: ScreenshotRepository
@@ -27,11 +37,22 @@ class ExpiringViewModel(
 
     private val snackbarMessage = MutableStateFlow<String?>(null)
 
+    init {
+        viewModelScope.launch {
+            repository.cleanupCandidates.collect { candidates ->
+                if (candidates.any { it.fileSizeBytes <= 0L }) {
+                    repository.backfillMissingFileSizes(candidates)
+                }
+            }
+        }
+    }
+
     val uiState: StateFlow<ExpiringUiState> = combine(
         repository.expiringScreenshots,
+        repository.cleanupCandidates,
         repository.settings,
         snackbarMessage
-    ) { expiring, settings, message ->
+    ) { expiring, cleanupCandidates, settings, message ->
         val now = System.currentTimeMillis()
         val upcoming = expiring
             .filter { (it.expirationDateMillis ?: 0L) >= now }
@@ -40,9 +61,16 @@ class ExpiringViewModel(
             .filter { (it.expirationDateMillis ?: Long.MAX_VALUE) < now }
             .sortedByDescending { it.expirationDateMillis }
 
+        val readyForCleanup = cleanupCandidates.filter { it.isReadyForCleanup(now) }
+        val scheduledTemporary = cleanupCandidates.filter { !it.isReadyForCleanup(now) }
+
         ExpiringUiState(
             upcomingItems = upcoming,
             expiredItems = expired,
+            cleanupReadyCount = readyForCleanup.size,
+            cleanupReadyBytes = readyForCleanup.sumOf { it.fileSizeBytes.coerceAtLeast(0L) },
+            cleanupScheduledCount = scheduledTemporary.size,
+            cleanupScheduledBytes = scheduledTemporary.sumOf { it.fileSizeBytes.coerceAtLeast(0L) },
             defaultLeadHours = settings.defaultReminderLeadHours,
             expiredHandlingMode = settings.expiredHandlingMode,
             snackbarMessage = message

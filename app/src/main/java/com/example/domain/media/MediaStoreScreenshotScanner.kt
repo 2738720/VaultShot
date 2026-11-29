@@ -18,7 +18,8 @@ data class MediaScreenshotItem(
     val width: Int,
     val height: Int,
     val isVideo: Boolean = false,
-    val durationMillis: Long? = null
+    val durationMillis: Long? = null,
+    val fileSizeBytes: Long = 0L
 )
 
 class MediaStoreScreenshotScanner(private val context: Context) {
@@ -87,7 +88,8 @@ class MediaStoreScreenshotScanner(private val context: Context) {
             MediaStore.Images.Media.DISPLAY_NAME,
             MediaStore.Images.Media.DATE_ADDED,
             MediaStore.Images.Media.WIDTH,
-            MediaStore.Images.Media.HEIGHT
+            MediaStore.Images.Media.HEIGHT,
+            MediaStore.Images.Media.SIZE
         ).apply {
             if (!includeAllPhotos) {
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
@@ -128,6 +130,7 @@ class MediaStoreScreenshotScanner(private val context: Context) {
                 val dateCol = cursor.getColumnIndexOrThrow(MediaStore.Images.Media.DATE_ADDED)
                 val widthCol = cursor.getColumnIndexOrThrow(MediaStore.Images.Media.WIDTH)
                 val heightCol = cursor.getColumnIndexOrThrow(MediaStore.Images.Media.HEIGHT)
+                val sizeCol = cursor.getColumnIndex(MediaStore.Images.Media.SIZE)
 
                 while (cursor.moveToNext() && results.size < limit) {
                     val id = cursor.getLong(idCol)
@@ -139,6 +142,7 @@ class MediaStoreScreenshotScanner(private val context: Context) {
                     val capturedMillis = if (dateAddedSec > 0L) dateAddedSec * 1000L else System.currentTimeMillis()
                     val width = cursor.getInt(widthCol).takeIf { it > 0 } ?: 1080
                     val height = cursor.getInt(heightCol).takeIf { it > 0 } ?: 1920
+                    val sizeBytes = if (sizeCol >= 0 && !cursor.isNull(sizeCol)) cursor.getLong(sizeCol).coerceAtLeast(0L) else 0L
 
                     results.add(
                         MediaScreenshotItem(
@@ -148,7 +152,8 @@ class MediaStoreScreenshotScanner(private val context: Context) {
                             width = width,
                             height = height,
                             isVideo = false,
-                            durationMillis = null
+                            durationMillis = null,
+                            fileSizeBytes = sizeBytes
                         )
                     )
                 }
@@ -171,7 +176,8 @@ class MediaStoreScreenshotScanner(private val context: Context) {
             MediaStore.Video.Media.DATE_ADDED,
             MediaStore.Video.Media.DURATION,
             MediaStore.Video.Media.WIDTH,
-            MediaStore.Video.Media.HEIGHT
+            MediaStore.Video.Media.HEIGHT,
+            MediaStore.Video.Media.SIZE
         )
 
         val sortOrder = "${MediaStore.Video.Media.DATE_ADDED} DESC"
@@ -190,6 +196,7 @@ class MediaStoreScreenshotScanner(private val context: Context) {
                 val durationCol = cursor.getColumnIndexOrThrow(MediaStore.Video.Media.DURATION)
                 val widthCol = cursor.getColumnIndexOrThrow(MediaStore.Video.Media.WIDTH)
                 val heightCol = cursor.getColumnIndexOrThrow(MediaStore.Video.Media.HEIGHT)
+                val sizeCol = cursor.getColumnIndex(MediaStore.Video.Media.SIZE)
 
                 while (cursor.moveToNext() && results.size < limit) {
                     val id = cursor.getLong(idCol)
@@ -202,6 +209,7 @@ class MediaStoreScreenshotScanner(private val context: Context) {
                     val durationMs = cursor.getLong(durationCol).coerceAtLeast(0L)
                     val width = cursor.getInt(widthCol).takeIf { it > 0 } ?: 1280
                     val height = cursor.getInt(heightCol).takeIf { it > 0 } ?: 720
+                    val sizeBytes = if (sizeCol >= 0 && !cursor.isNull(sizeCol)) cursor.getLong(sizeCol).coerceAtLeast(0L) else 0L
 
                     results.add(
                         MediaScreenshotItem(
@@ -211,7 +219,8 @@ class MediaStoreScreenshotScanner(private val context: Context) {
                             width = width,
                             height = height,
                             isVideo = true,
-                            durationMillis = durationMs
+                            durationMillis = durationMs,
+                            fileSizeBytes = sizeBytes
                         )
                     )
                 }

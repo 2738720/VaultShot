@@ -11,6 +11,7 @@ import com.example.data.preferences.VaultSettingsState
 import com.example.data.repository.ScreenshotRepository
 import com.example.domain.ai.ModelStatus
 import com.example.domain.ai.QuickActionExtractor
+import com.example.domain.cleanup.SelfDestructPreset
 import com.example.domain.lockbox.SensitiveContentClassifier
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -105,6 +106,16 @@ class DetailViewModel(
                 "Offline reminder scheduled (${hours}h before)"
             } else {
                 "Reminder cancelled"
+            }
+        }
+    }
+
+    fun setSelfDestructPreset(preset: SelfDestructPreset) {
+        viewModelScope.launch {
+            repository.setSelfDestructPreset(screenshotId, preset)
+            snackbarMessage.value = when (preset) {
+                SelfDestructPreset.NEVER -> "Marked as Permanent (no self-destruct)"
+                else -> "Self-destruct timer set to ${preset.label}"
             }
         }
     }

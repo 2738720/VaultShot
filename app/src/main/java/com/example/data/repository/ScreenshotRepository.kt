@@ -11,6 +11,11 @@ import com.example.data.preferences.VaultPreferences
 import com.example.data.preferences.VaultSettingsState
 import android.content.IntentSender
 import com.example.domain.ai.LocalAiAnalyzer
+import com.example.domain.cleanup.BatchDeletePreparation
+import com.example.domain.cleanup.ItemLifespan
+import com.example.domain.cleanup.LifespanClassifier
+import com.example.domain.cleanup.MediaCleanupManager
+import com.example.domain.cleanup.SelfDestructPreset
 import com.example.domain.lockbox.LockboxStorageManager
 import com.example.domain.lockbox.SensitiveContentClassifier
 import com.example.domain.media.MediaStoreScreenshotScanner
@@ -49,9 +54,11 @@ class ScreenshotRepository(
     val lockedScreenshots: Flow<List<ScreenshotEntity>> = dao.observeLockedScreenshots()
     val lockedCount: Flow<Int> = dao.observeLockedCount()
     val expiringScreenshots: Flow<List<ScreenshotEntity>> = dao.observeExpiringScreenshots()
+    val cleanupCandidates: Flow<List<ScreenshotEntity>> = dao.observeCleanupCandidates()
     val settings: Flow<VaultSettingsState> = preferences.settingsFlow
 
     private val lockboxStorage = LockboxStorageManager(context)
+    private val cleanupManager = MediaCleanupManager(context)
 
     private val _indexingProgress = MutableStateFlow(IndexingProgress())
     val indexingProgress: StateFlow<IndexingProgress> = _indexingProgress.asStateFlow()
@@ -235,6 +242,15 @@ class ScreenshotRepository(
                         summary = summary
                     ).isSensitive
 
+                    val lifespan = LifespanClassifier.classify(
+                        ocrText = ocrText,
+                        displayName = item.displayName,
+                        summary = summary,
+                        category = analysis.category,
+                        detectedExpirationMillis = analysis.expirationDateMillis,
+                        capturedAtMillis = item.capturedAtMillis
+                    )
+
                     val entity = ScreenshotEntity(
                         contentUri = item.contentUri,
                         displayName = item.displayName,
@@ -255,7 +271,10 @@ class ScreenshotRepository(
                         mediaType = ScreenshotEntity.MEDIA_TYPE_VIDEO,
                         durationMillis = resolvedDuration,
                         thumbnailUri = keyframe?.thumbnailUri,
-                        isSensitive = sensitive
+                        isSensitive = sensitive,
+                        lifespanType = lifespan.lifespan.name,
+                        selfDestructAtMillis = lifespan.selfDestructAtMillis,
+                        fileSizeBytes = item.fileSizeBytes
                     )
                     dao.upsert(entity)
                 } else {
@@ -266,6 +285,14 @@ class ScreenshotRepository(
                         displayName = item.displayName,
                         summary = analysis.summary
                     ).isSensitive
+                    val lifespan = LifespanClassifier.classify(
+                        ocrText = ocrText,
+                        displayName = item.displayName,
+                        summary = analysis.summary,
+                        category = analysis.category,
+                        detectedExpirationMillis = analysis.expirationDateMillis,
+                        capturedAtMillis = item.capturedAtMillis
+                    )
                     val entity = ScreenshotEntity(
                         contentUri = item.contentUri,
                         displayName = item.displayName,
@@ -286,7 +313,10 @@ class ScreenshotRepository(
                         mediaType = ScreenshotEntity.MEDIA_TYPE_IMAGE,
                         durationMillis = null,
                         thumbnailUri = null,
-                        isSensitive = sensitive
+                        isSensitive = sensitive,
+                        lifespanType = lifespan.lifespan.name,
+                        selfDestructAtMillis = lifespan.selfDestructAtMillis,
+                        fileSizeBytes = item.fileSizeBytes
                     )
                     dao.upsert(entity)
                 }
@@ -324,21 +354,92 @@ class ScreenshotRepository(
                 displayName = current.displayName,
                 summary = analysis.summary
             ).isSensitive
+            val resolvedExpiry = analysis.expirationDateMillis ?: current.expirationDateMillis
+            val lifespan = LifespanClassifier.classify(
+                ocrText = current.ocrText,
+                displayName = current.displayName,
+                summary = analysis.summary,
+                category = analysis.category,
+                detectedExpirationMillis = resolvedExpiry,
+                capturedAtMillis = current.capturedAtMillis
+            )
             dao.update(
                 current.copy(
                     aiSummary = analysis.summary,
                     category = analysis.category.name,
                     tags = analysis.tags.joinToString(", "),
-                    expirationDateMillis = analysis.expirationDateMillis ?: current.expirationDateMillis,
+                    expirationDateMillis = resolvedExpiry,
                     expirationLabel = analysis.expirationLabel ?: current.expirationLabel,
                     analyzedByLlm = analysis.analyzedByLlm,
-                    isSensitive = sensitive || current.isSensitive
+                    isSensitive = sensitive || current.isSensitive,
+                    lifespanType = lifespan.lifespan.name,
+                    selfDestructAtMillis = lifespan.selfDestructAtMillis
                 )
             )
             true
         } finally {
             aiAnalyzer.releaseEngine()
         }
+    }
+
+    suspend fun setSelfDestructPreset(id: Long, preset: SelfDestructPreset) = withContext(Dispatchers.IO) {
+        val current = dao.getById(id) ?: return@withContext
+        val targetMillis = preset.durationMillis?.let { System.currentTimeMillis() + it }
+        dao.update(
+            current.copy(
+                lifespanType = preset.lifespan.name,
+                selfDestructAtMillis = targetMillis
+            )
+        )
+    }
+
+    suspend fun markAsPermanent(id: Long) = withContext(Dispatchers.IO) {
+        val current = dao.getById(id) ?: return@withContext
+        dao.update(
+            current.copy(
+                lifespanType = ItemLifespan.PERMANENT.name,
+                selfDestructAtMillis = null
+            )
+        )
+    }
+
+    suspend fun restoreLifespan(
+        id: Long,
+        lifespanType: String,
+        selfDestructAtMillis: Long?
+    ) = withContext(Dispatchers.IO) {
+        val current = dao.getById(id) ?: return@withContext
+        dao.update(
+            current.copy(
+                lifespanType = lifespanType,
+                selfDestructAtMillis = selfDestructAtMillis
+            )
+        )
+    }
+
+    suspend fun backfillMissingFileSizes(items: List<ScreenshotEntity>) = withContext(Dispatchers.IO) {
+        items.filter { it.fileSizeBytes <= 0L }.forEach { item ->
+            val size = cleanupManager.resolveFileSizeBytes(item)
+            if (size > 0L) {
+                dao.updateFileSize(item.id, size)
+            }
+        }
+    }
+
+    suspend fun prepareBatchMediaDelete(items: List<ScreenshotEntity>): BatchDeletePreparation {
+        return cleanupManager.prepareBatchDelete(items)
+    }
+
+    suspend fun finalizeBatchDelete(ids: List<Long>) = withContext(Dispatchers.IO) {
+        if (ids.isEmpty()) return@withContext
+        val keyframeExtractor = VideoKeyframeExtractor(context)
+        ids.forEach { id ->
+            val entity = dao.getById(id)
+            ReminderScheduler.cancelReminder(context, id)
+            keyframeExtractor.deleteCachedThumbnail(entity?.thumbnailUri)
+            lockboxStorage.deleteLockboxFile(entity?.lockboxPath)
+        }
+        dao.deleteByIds(ids)
     }
 
     suspend fun releaseAiEngine() {

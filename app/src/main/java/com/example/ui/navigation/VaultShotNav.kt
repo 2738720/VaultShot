@@ -45,6 +45,7 @@ import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import androidx.navigation.toRoute
 import com.example.AppContainer
+import com.example.ui.screens.CleanupQueueScreen
 import com.example.ui.screens.DetailScreen
 import com.example.ui.screens.ExpiringScreen
 import com.example.ui.screens.LockboxScreen
@@ -52,6 +53,7 @@ import com.example.ui.screens.ModelManagerScreen
 import com.example.ui.screens.RedactionEditorScreen
 import com.example.ui.screens.SettingsScreen
 import com.example.ui.screens.VaultScreen
+import com.example.ui.viewmodel.CleanupQueueViewModel
 import com.example.ui.viewmodel.DetailViewModel
 import com.example.ui.viewmodel.ExpiringViewModel
 import com.example.ui.viewmodel.LockboxViewModel
@@ -81,6 +83,9 @@ data class DetailRoute(val screenshotId: Long)
 
 @Serializable
 data class RedactionRoute(val screenshotId: Long)
+
+@Serializable
+data object CleanupQueueRoute
 
 private data class TopLevelDestination(
     val label: String,
@@ -132,7 +137,11 @@ fun VaultShotApp(
 
     val expiringItems by container.repository.expiringScreenshots
         .collectAsStateWithLifecycle(initialValue = emptyList())
-    val upcomingCount = expiringItems.count { (it.expirationDateMillis ?: 0L) >= System.currentTimeMillis() }
+    val cleanupItems by container.repository.cleanupCandidates
+        .collectAsStateWithLifecycle(initialValue = emptyList())
+    val nowMillis = System.currentTimeMillis()
+    val upcomingCount = expiringItems.count { (it.expirationDateMillis ?: 0L) >= nowMillis } +
+        cleanupItems.count { it.isReadyForCleanup(nowMillis) }
 
     val showChrome = currentDestination == null ||
         currentDestination.hasRoute<VaultRoute>() ||
@@ -256,7 +265,20 @@ fun VaultShotApp(
                             viewModel = vm,
                             onScreenshotClick = { id ->
                                 navController.navigate(DetailRoute(id))
+                            },
+                            onOpenCleanupQueue = {
+                                navController.navigate(CleanupQueueRoute)
                             }
+                        )
+                    }
+
+                    composable<CleanupQueueRoute> {
+                        val vm: CleanupQueueViewModel = viewModel(
+                            factory = CleanupQueueViewModel.Factory(container.repository)
+                        )
+                        CleanupQueueScreen(
+                            viewModel = vm,
+                            onNavigateBack = { navController.popBackStack() }
                         )
                     }
 

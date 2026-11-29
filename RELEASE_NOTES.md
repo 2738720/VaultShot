@@ -1,6 +1,6 @@
 ## What's New
 
-- **Biometric Lockbox:** Added a new Lockbox tab protected by Fingerprint, Face unlock, or your device PIN (`BiometricPrompt`) so private screenshots stay out of your main Vault grid and search results.
-- **Sensitive Content Detection:** Indexing now flags screenshots containing passwords, 2FA/recovery/backup codes, bank or routing numbers, SIN/SSN, passport info, or card numbers, showing a quick banner (plus an optional prompt toggle in Settings) to move them straight into the Lockbox.
-- **Private Storage & Gallery Cleanup:** Moving an item to the Lockbox copies it into private app storage and prompts Android's delete confirmation (`MediaStore.createDeleteRequest`) to clean up the public gallery copy.
-- **Lockbox Actions:** Inside the unlocked Lockbox, you can view items, run Share Safe redaction, export them back to your gallery, or delete them permanently.
+- **Auto Self-Destruct Lifespans:** Indexing now classifies screenshots into Temporary (24h for 2FA/OTP codes and parking spots), Short-Term (7d for tracking numbers, memes, and quick notes), Event-Based (24h after ticket, coupon, or return dates), or Permanent (recipes, IDs, and everything else).
+- **Custom Self-Destruct Timers:** Pick or change any item's timer (`24h`, `7d`, `30d`, or `Never`) right from the Detail screen.
+- **Smart Cleanup Queue:** Added a Cleanup Queue card on the Expiring tab showing how many expired/temporary items are ready to clear and how much storage you can free.
+- **Fast Swipe Review & Batch Delete:** Swipe left (or tap Trash) to queue items for a single batch delete via Android's system delete prompt, or swipe right (or tap Keep) to mark them Permanent.

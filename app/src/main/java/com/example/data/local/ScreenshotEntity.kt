@@ -5,6 +5,7 @@ import androidx.room.Entity
 import androidx.room.Index
 import androidx.room.PrimaryKey
 import com.example.data.model.ScreenshotCategory
+import com.example.domain.cleanup.ItemLifespan
 
 @Entity(
     tableName = "screenshots",
@@ -56,10 +57,27 @@ data class ScreenshotEntity(
     @ColumnInfo(name = "is_locked")
     val isLocked: Boolean = false,
     @ColumnInfo(name = "lockbox_path")
-    val lockboxPath: String? = null
+    val lockboxPath: String? = null,
+    @ColumnInfo(name = "lifespan_type")
+    val lifespanType: String = ItemLifespan.PERMANENT.name,
+    @ColumnInfo(name = "self_destruct_at_millis")
+    val selfDestructAtMillis: Long? = null,
+    @ColumnInfo(name = "file_size_bytes")
+    val fileSizeBytes: Long = 0L
 ) {
     val categoryEnum: ScreenshotCategory
         get() = ScreenshotCategory.fromStored(category)
+
+    val lifespanEnum: ItemLifespan
+        get() = ItemLifespan.fromStored(lifespanType)
+
+    val effectiveCleanupAtMillis: Long?
+        get() = if (lifespanEnum == ItemLifespan.PERMANENT) null else selfDestructAtMillis
+
+    fun isReadyForCleanup(nowMillis: Long = System.currentTimeMillis()): Boolean {
+        val target = effectiveCleanupAtMillis ?: return false
+        return target <= nowMillis
+    }
 
     val tagList: List<String>
         get() = tags.split(",").map { it.trim() }.filter { it.isNotEmpty() }

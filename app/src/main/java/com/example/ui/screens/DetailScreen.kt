@@ -43,6 +43,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.Archive
 import androidx.compose.material.icons.rounded.AutoAwesome
+import androidx.compose.material.icons.rounded.AutoDelete
 import androidx.compose.material.icons.rounded.Call
 import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.DeleteOutline
@@ -114,6 +115,8 @@ import com.example.R
 import com.example.data.model.QuickAction
 import com.example.data.model.QuickActionType
 import com.example.data.model.ScreenshotCategory
+import com.example.domain.cleanup.ItemLifespan
+import com.example.domain.cleanup.SelfDestructPreset
 import com.example.ui.components.CategoryBadgePill
 import com.example.ui.components.CountdownPill
 import com.example.ui.theme.JetBrainsMonoFontFamily
@@ -694,6 +697,97 @@ fun DetailScreen(
                                             )
                                         },
                                         label = { Text("${hours}h before") }
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+
+                if (!screenshot.isLocked) {
+                    val lifespan = screenshot.lifespanEnum
+                    val countdownLabel = remember(screenshot.selfDestructAtMillis, lifespan) {
+                        DateFormatters.formatSelfDestructCountdown(screenshot.effectiveCleanupAtMillis)
+                    }
+                    val isReady = remember(screenshot.selfDestructAtMillis, lifespan) {
+                        screenshot.isReadyForCleanup()
+                    }
+                    Surface(
+                        shape = RoundedCornerShape(16.dp),
+                        color = MaterialTheme.colorScheme.surfaceContainer,
+                        border = BorderStroke(
+                            1.dp,
+                            if (isReady) {
+                                MaterialTheme.colorScheme.error.copy(alpha = 0.45f)
+                            } else {
+                                MaterialTheme.colorScheme.outlineVariant
+                            }
+                        )
+                    ) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(14.dp),
+                            verticalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Row(
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    modifier = Modifier.weight(1f)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.AutoDelete,
+                                        contentDescription = null,
+                                        tint = if (isReady) {
+                                            MaterialTheme.colorScheme.error
+                                        } else if (lifespan == ItemLifespan.PERMANENT) {
+                                            MaterialTheme.colorScheme.onSurfaceVariant
+                                        } else {
+                                            MaterialTheme.colorScheme.primary
+                                        },
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                    Column {
+                                        Text(
+                                            text = "Self-Destruct Timer",
+                                            style = MaterialTheme.typography.titleSmall
+                                        )
+                                        Text(
+                                            text = "${lifespan.label} • $countdownLabel",
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = if (isReady) {
+                                                MaterialTheme.colorScheme.error
+                                            } else {
+                                                MaterialTheme.colorScheme.onSurfaceVariant
+                                            }
+                                        )
+                                    }
+                                }
+                            }
+
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                SelfDestructPreset.entries.forEach { preset ->
+                                    val selected = lifespan == preset.lifespan
+                                    FilterChip(
+                                        selected = selected,
+                                        onClick = { viewModel.setSelfDestructPreset(preset) },
+                                        label = {
+                                            Text(
+                                                text = preset.label,
+                                                style = MaterialTheme.typography.labelMedium
+                                            )
+                                        },
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .testTag("timer_chip_${preset.label.lowercase()}")
                                     )
                                 }
                             }

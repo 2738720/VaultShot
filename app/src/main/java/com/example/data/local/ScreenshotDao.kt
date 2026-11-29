@@ -31,6 +31,15 @@ interface ScreenshotDao {
     )
     fun observeExpiringScreenshots(): Flow<List<ScreenshotEntity>>
 
+    @Query(
+        """
+        SELECT * FROM screenshots
+        WHERE is_archived = 0 AND is_locked = 0 AND self_destruct_at_millis IS NOT NULL
+        ORDER BY self_destruct_at_millis ASC
+        """
+    )
+    fun observeCleanupCandidates(): Flow<List<ScreenshotEntity>>
+
     @Query("SELECT * FROM screenshots WHERE id = :id LIMIT 1")
     fun observeById(id: Long): Flow<ScreenshotEntity?>
 
@@ -59,8 +68,14 @@ interface ScreenshotDao {
     @Update
     suspend fun update(entity: ScreenshotEntity)
 
+    @Query("UPDATE screenshots SET file_size_bytes = :sizeBytes WHERE id = :id")
+    suspend fun updateFileSize(id: Long, sizeBytes: Long)
+
     @Query("DELETE FROM screenshots WHERE id = :id")
     suspend fun deleteById(id: Long)
+
+    @Query("DELETE FROM screenshots WHERE id IN (:ids)")
+    suspend fun deleteByIds(ids: List<Long>)
 
     @Query(
         """
