@@ -26,6 +26,7 @@ data class VaultUiState(
     val totalVaultCount: Int = 0,
     val indexingProgress: IndexingProgress = IndexingProgress(),
     val modelStatus: ModelStatus = ModelStatus.NOT_INSTALLED,
+    val hasMediaPermission: Boolean = false,
     val snackbarMessage: String? = null
 )
 
@@ -36,6 +37,7 @@ class VaultViewModel(
 
     private val searchQuery = MutableStateFlow("")
     private val selectedFilter = MutableStateFlow(VaultFilter.ALL)
+    private val permissionRefreshTrigger = MutableStateFlow(0)
     private val snackbarMessage = MutableStateFlow<String?>(null)
 
     private val searchResultsFlow = combine(
@@ -60,6 +62,7 @@ class VaultViewModel(
         repository.activeScreenshots,
         repository.indexingProgress,
         repository.aiAnalyzer.modelStatus,
+        permissionRefreshTrigger,
         snackbarMessage
     ) { values ->
         val query = values[0] as String
@@ -70,7 +73,7 @@ class VaultViewModel(
         val allActive = values[3] as List<ScreenshotEntity>
         val progress = values[4] as IndexingProgress
         val modelStatus = values[5] as ModelStatus
-        val message = values[6] as String?
+        val message = values[7] as String?
 
         val filtered = when (filter) {
             VaultFilter.ALL -> searched
@@ -90,12 +93,13 @@ class VaultViewModel(
             totalVaultCount = allActive.size,
             indexingProgress = progress,
             modelStatus = modelStatus,
+            hasMediaPermission = repository.hasMediaPermission(),
             snackbarMessage = message
         )
     }.stateIn(
         scope = viewModelScope,
         started = SharingStarted.WhileSubscribed(5000),
-        initialValue = VaultUiState()
+        initialValue = VaultUiState(hasMediaPermission = repository.hasMediaPermission())
     )
 
     fun onSearchQueryChange(newQuery: String) {
@@ -106,19 +110,17 @@ class VaultViewModel(
         selectedFilter.value = filter
     }
 
+    fun refreshMediaPermission() {
+        permissionRefreshTrigger.value++
+    }
+
     fun clearSnackbar() {
         snackbarMessage.value = null
     }
 
-    fun loadDemoScreenshots() {
-        viewModelScope.launch {
-            val count = repository.loadDemoScreenshots()
-            snackbarMessage.value = "Indexed $count demo screenshots locally with ML Kit OCR"
-        }
-    }
-
     fun scanDeviceScreenshots() {
         viewModelScope.launch {
+            permissionRefreshTrigger.value++
             if (!repository.hasMediaPermission()) {
                 snackbarMessage.value = "Media permission needed to scan your Screenshots folder"
                 return@launch

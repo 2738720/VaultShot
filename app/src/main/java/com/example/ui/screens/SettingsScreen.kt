@@ -10,7 +10,6 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
-import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -25,7 +24,6 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.BatteryChargingFull
 import androidx.compose.material.icons.rounded.DarkMode
 import androidx.compose.material.icons.rounded.DeleteSweep
@@ -455,45 +453,6 @@ fun SettingsScreen(
                             onCheckedChange = { viewModel.setDynamicColor(it) },
                             testTag = "switch_dynamic_color"
                         )
-                    }
-                }
-
-                // 5. Demo Data Loader Section
-                SettingsSectionCard(
-                    title = "Demo Data & Testing",
-                    icon = Icons.Rounded.AutoAwesome
-                ) {
-                    Text(
-                        text = "Generate 6 realistic local screenshot bitmaps (Wi-Fi card, P3 - Blue parking, 30-day receipt, concert ticket, lemon pasta recipe, tracking number) and run the real on-device ML Kit OCR + AI pipeline.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                    Spacer(modifier = Modifier.height(12.dp))
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(10.dp)
-                    ) {
-                        Button(
-                            onClick = { viewModel.loadDemoScreenshots() },
-                            enabled = !uiState.indexingProgress.isRunning,
-                            shape = RoundedCornerShape(14.dp),
-                            modifier = Modifier
-                                .weight(1f)
-                                .height(48.dp)
-                                .testTag("settings_load_demo_button")
-                        ) {
-                            Text("Load 6 Demo Shots")
-                        }
-                        OutlinedButton(
-                            onClick = { viewModel.clearDemoScreenshots() },
-                            shape = RoundedCornerShape(14.dp),
-                            contentPadding = PaddingValues(horizontal = 14.dp),
-                            modifier = Modifier
-                                .height(48.dp)
-                                .testTag("settings_clear_demo_button")
-                        ) {
-                            Text("Clear Demo")
-                        }
                     }
                 }
 

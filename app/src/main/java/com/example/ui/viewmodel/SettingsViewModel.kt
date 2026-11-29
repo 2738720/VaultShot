@@ -144,20 +144,6 @@ class SettingsViewModel(
         }
     }
 
-    fun loadDemoScreenshots() {
-        viewModelScope.launch {
-            val count = repository.loadDemoScreenshots()
-            snackbarMessage.value = "Loaded & indexed $count demo screenshots locally"
-        }
-    }
-
-    fun clearDemoScreenshots() {
-        viewModelScope.launch {
-            repository.clearDemoScreenshots()
-            snackbarMessage.value = "Cleared demo screenshots"
-        }
-    }
-
     fun scanNow() {
         viewModelScope.launch {
             if (!repository.hasMediaPermission()) {

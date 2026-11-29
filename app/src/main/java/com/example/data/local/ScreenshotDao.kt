@@ -47,9 +47,6 @@ interface ScreenshotDao {
     @Query("SELECT content_uri FROM screenshots")
     suspend fun getAllContentUris(): List<String>
 
-    @Query("SELECT COUNT(*) FROM screenshots WHERE is_demo = 1")
-    suspend fun countDemoScreenshots(): Int
-
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsert(entity: ScreenshotEntity): Long
 
@@ -58,9 +55,6 @@ interface ScreenshotDao {
 
     @Query("DELETE FROM screenshots WHERE id = :id")
     suspend fun deleteById(id: Long)
-
-    @Query("DELETE FROM screenshots WHERE is_demo = 1")
-    suspend fun deleteAllDemo()
 
     @Query(
         """

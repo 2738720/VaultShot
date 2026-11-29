@@ -10,7 +10,6 @@ import com.example.data.preferences.ExpiredHandlingMode
 import com.example.data.preferences.VaultPreferences
 import com.example.data.preferences.VaultSettingsState
 import com.example.domain.ai.LocalAiAnalyzer
-import com.example.domain.demo.DemoScreenshotGenerator
 import com.example.domain.media.MediaStoreScreenshotScanner
 import com.example.domain.ocr.MlKitOcrEngine
 import com.example.domain.search.SemanticSearchRanker
@@ -39,8 +38,7 @@ class ScreenshotRepository(
     private val preferences: VaultPreferences,
     private val ocrEngine: MlKitOcrEngine,
     val aiAnalyzer: LocalAiAnalyzer,
-    private val mediaScanner: MediaStoreScreenshotScanner,
-    private val demoGenerator: DemoScreenshotGenerator
+    private val mediaScanner: MediaStoreScreenshotScanner
 ) {
     val activeScreenshots: Flow<List<ScreenshotEntity>> = dao.observeActiveScreenshots()
     val archivedScreenshots: Flow<List<ScreenshotEntity>> = dao.observeArchivedScreenshots()
@@ -135,60 +133,6 @@ class ScreenshotRepository(
         SemanticSearchRanker.rank(trimmed, ftsCandidates, allActive)
     }
 
-    suspend fun loadDemoScreenshots(): Int = withContext(Dispatchers.IO) {
-        _indexingProgress.value = IndexingProgress(
-            isRunning = true,
-            label = "Generating 6 demo screenshots…",
-            processed = 0,
-            total = 6
-        )
-        try {
-            val generated = demoGenerator.generateAll()
-            var count = 0
-            generated.forEachIndexed { index, item ->
-                _indexingProgress.value = IndexingProgress(
-                    isRunning = true,
-                    label = "Running on-device OCR (${index + 1}/${generated.size})…",
-                    processed = index,
-                    total = generated.size
-                )
-                val ocrText = ocrEngine.extractText(item.contentUri).ifBlank { item.fallbackOcrText }
-                val analysis = aiAnalyzer.analyze(ocrText, item.displayName, item.capturedAtMillis)
-                val entity = ScreenshotEntity(
-                    contentUri = item.contentUri,
-                    displayName = item.displayName,
-                    capturedAtMillis = item.capturedAtMillis,
-                    indexedAtMillis = System.currentTimeMillis(),
-                    ocrText = ocrText,
-                    aiSummary = analysis.summary,
-                    category = analysis.category.name,
-                    tags = analysis.tags.joinToString(", "),
-                    expirationDateMillis = analysis.expirationDateMillis,
-                    expirationLabel = analysis.expirationLabel,
-                    reminderEnabled = false,
-                    reminderLeadHours = preferences.settingsFlow.first().defaultReminderLeadHours,
-                    isArchived = false,
-                    isDemo = true,
-                    analyzedByLlm = analysis.analyzedByLlm,
-                    width = item.width,
-                    height = item.height
-                )
-                dao.upsert(entity)
-                count++
-            }
-            preferences.setLastScanMillis(System.currentTimeMillis())
-            count
-        } finally {
-            aiAnalyzer.releaseEngine()
-            _indexingProgress.value = IndexingProgress(isRunning = false)
-        }
-    }
-
-    suspend fun clearDemoScreenshots() = withContext(Dispatchers.IO) {
-        dao.deleteAllDemo()
-        demoGenerator.clearDemoFiles()
-    }
-
     suspend fun scanAndIndexDeviceScreenshots(): Int = withContext(Dispatchers.IO) {
         if (!mediaScanner.hasMediaPermission()) return@withContext 0
 
@@ -226,7 +170,6 @@ class ScreenshotRepository(
                     reminderEnabled = false,
                     reminderLeadHours = defaultLead,
                     isArchived = false,
-                    isDemo = false,
                     analyzedByLlm = analysis.analyzedByLlm,
                     width = item.width,
                     height = item.height

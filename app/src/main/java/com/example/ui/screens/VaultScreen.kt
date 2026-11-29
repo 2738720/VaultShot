@@ -129,9 +129,14 @@ fun VaultScreen(
     val mediaPermissionLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestPermission()
     ) { granted ->
+        viewModel.refreshMediaPermission()
         if (granted) {
             viewModel.scanDeviceScreenshots()
         }
+    }
+
+    LaunchedEffect(Unit) {
+        viewModel.refreshMediaPermission()
     }
 
     fun triggerScanWithPermission() {
@@ -496,8 +501,8 @@ fun VaultScreen(
             when {
                 uiState.totalVaultCount == 0 && !uiState.indexingProgress.isRunning -> {
                     EmptyVaultState(
-                        onLoadDemo = { viewModel.loadDemoScreenshots() },
-                        onScanDevice = { triggerScanWithPermission() },
+                        hasMediaPermission = uiState.hasMediaPermission,
+                        onPrimaryAction = { triggerScanWithPermission() },
                         modifier = Modifier.weight(1f)
                     )
                 }
@@ -707,8 +712,8 @@ private fun ScreenshotMasonryCard(
 
 @Composable
 private fun EmptyVaultState(
-    onLoadDemo: () -> Unit,
-    onScanDevice: () -> Unit,
+    hasMediaPermission: Boolean,
+    onPrimaryAction: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     Column(
@@ -751,7 +756,11 @@ private fun EmptyVaultState(
             Spacer(modifier = Modifier.height(8.dp))
 
             Text(
-                text = stringResource(R.string.empty_vault_subtitle),
+                text = if (hasMediaPermission) {
+                    stringResource(R.string.empty_vault_ready_subtitle)
+                } else {
+                    stringResource(R.string.empty_vault_permission_subtitle)
+                },
                 style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 textAlign = TextAlign.Center
@@ -760,11 +769,13 @@ private fun EmptyVaultState(
             Spacer(modifier = Modifier.height(24.dp))
 
             Button(
-                onClick = onLoadDemo,
+                onClick = onPrimaryAction,
                 modifier = Modifier
                     .fillMaxWidth()
                     .height(52.dp)
-                    .testTag("load_demo_button"),
+                    .testTag(
+                        if (hasMediaPermission) "scan_screenshots_button" else "grant_media_permission_button"
+                    ),
                 shape = RoundedCornerShape(16.dp),
                 colors = ButtonDefaults.buttonColors(
                     containerColor = MaterialTheme.colorScheme.primary,
@@ -772,36 +783,17 @@ private fun EmptyVaultState(
                 )
             ) {
                 Icon(
-                    imageVector = Icons.Rounded.AutoAwesome,
+                    imageVector = if (hasMediaPermission) Icons.Rounded.DocumentScanner else Icons.Rounded.PhotoLibrary,
                     contentDescription = null,
                     modifier = Modifier.size(20.dp)
                 )
                 Spacer(modifier = Modifier.width(8.dp))
                 Text(
-                    text = stringResource(R.string.action_load_demo),
-                    style = MaterialTheme.typography.labelLarge
-                )
-            }
-
-            Spacer(modifier = Modifier.height(10.dp))
-
-            OutlinedButton(
-                onClick = onScanDevice,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(52.dp)
-                    .testTag("scan_screenshots_button"),
-                shape = RoundedCornerShape(16.dp),
-                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline)
-            ) {
-                Icon(
-                    imageVector = Icons.Rounded.PhotoLibrary,
-                    contentDescription = null,
-                    modifier = Modifier.size(20.dp)
-                )
-                Spacer(modifier = Modifier.width(8.dp))
-                Text(
-                    text = stringResource(R.string.action_scan_screenshots),
+                    text = if (hasMediaPermission) {
+                        stringResource(R.string.action_scan_screenshots)
+                    } else {
+                        stringResource(R.string.action_grant_photo_access)
+                    },
                     style = MaterialTheme.typography.labelLarge
                 )
             }

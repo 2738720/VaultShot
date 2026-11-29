@@ -17,7 +17,7 @@ class VaultShotAnalyzerTest {
     private val now = System.currentTimeMillis()
 
     @Test
-    fun classifiesAllSixDemoScreenshotsAccurately() {
+    fun classifiesCommonScreenshotTypesAccurately() {
         val wifi = analyzer.analyze(
             ocrText = "GUEST WI-FI ACCESS\nNetwork: CedarRoast_5G\nPassword: VelvetEspresso#42\nPortal URL: https://cedarroast.local",
             displayName = "Screenshot_WiFi.png",

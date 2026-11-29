@@ -6,7 +6,6 @@ import com.example.data.preferences.VaultPreferences
 import com.example.data.repository.ScreenshotRepository
 import com.example.domain.ai.HeuristicScreenshotAnalyzer
 import com.example.domain.ai.LiteRtLmAnalyzer
-import com.example.domain.demo.DemoScreenshotGenerator
 import com.example.domain.media.MediaStoreScreenshotScanner
 import com.example.domain.models.DeviceCapabilityDetector
 import com.example.domain.models.ModelDownloadManager
@@ -28,7 +27,6 @@ class AppContainer(application: Application) {
         fallback = HeuristicScreenshotAnalyzer()
     )
     val mediaScanner: MediaStoreScreenshotScanner = MediaStoreScreenshotScanner(application)
-    val demoGenerator: DemoScreenshotGenerator = DemoScreenshotGenerator(application)
     val deviceCapabilityDetector: DeviceCapabilityDetector = DeviceCapabilityDetector(application)
 
     val repository: ScreenshotRepository = ScreenshotRepository(
@@ -37,8 +35,7 @@ class AppContainer(application: Application) {
         preferences = preferences,
         ocrEngine = ocrEngine,
         aiAnalyzer = aiAnalyzer,
-        mediaScanner = mediaScanner,
-        demoGenerator = demoGenerator
+        mediaScanner = mediaScanner
     )
 }
 

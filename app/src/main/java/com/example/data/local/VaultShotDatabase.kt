@@ -7,7 +7,7 @@ import androidx.room.RoomDatabase
 
 @Database(
     entities = [ScreenshotEntity::class, ScreenshotFtsEntity::class],
-    version = 1,
+    version = 2,
     exportSchema = false
 )
 abstract class VaultShotDatabase : RoomDatabase() {

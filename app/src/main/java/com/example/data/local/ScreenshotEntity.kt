@@ -39,8 +39,6 @@ data class ScreenshotEntity(
     val reminderLeadHours: Int = 24,
     @ColumnInfo(name = "is_archived")
     val isArchived: Boolean = false,
-    @ColumnInfo(name = "is_demo")
-    val isDemo: Boolean = false,
     @ColumnInfo(name = "analyzed_by_llm")
     val analyzedByLlm: Boolean = false,
     @ColumnInfo(name = "width")

@@ -5,13 +5,14 @@
     <string name="tab_expiring">Expiring</string>
     <string name="tab_settings">Settings</string>
     <string name="search_placeholder">Search parking spot, wifi, lemon pasta…</string>
-    <string name="action_load_demo">Load Demo Screenshots</string>
+    <string name="action_grant_photo_access">Grant Photo Access</string>
     <string name="action_scan_screenshots">Scan Screenshots</string>
     <string name="action_copy_all">Copy All</string>
     <string name="action_set_reminder">Set Reminder</string>
     <string name="action_reminder_set">Reminder Set</string>
     <string name="empty_vault_title">Your Private Screenshot Vault</string>
-    <string name="empty_vault_subtitle">Scan your Screenshots folder for instant on-device OCR, smart categorization, and deadline reminders — or load 6 realistic demo screenshots right now.</string>
+    <string name="empty_vault_permission_subtitle">Grant photo and media access so VaultShot can scan your Screenshots folder on-device for instant search, summaries, and deadline reminders.</string>
+    <string name="empty_vault_ready_subtitle">You\'re all set. New screenshots you take will appear here automatically once indexed, or tap below to scan your Screenshots folder now.</string>
     <string name="empty_search_title">No matching screenshots</string>
     <string name="empty_search_subtitle">Try searching by keyword, date, place, or switch your category filter.</string>
     <string name="empty_expiring_title">No Upcoming Deadlines</string>
