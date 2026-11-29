@@ -4,7 +4,7 @@
 
 **A fast, 100% offline Android screenshot & media organizer powered by on-device AI.**
 
-No cloud accounts. No subscriptions. Built to stay smooth even on budget 4 GB RAM phones.
+No cloud accounts. No subscriptions. Built to stay smooth even on budget phones.
 
 [![Release](https://img.shields.io/badge/Release-v1.1.0-blue?style=for-the-badge)](../../releases)
 [![Android](https://img.shields.io/badge/Android-7.0%2B-3DDC84?style=for-the-badge&logo=android&logoColor=white)](../../releases)
