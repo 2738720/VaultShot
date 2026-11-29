@@ -1,82 +1,82 @@
-<div align="center">
-
 # VaultShot
 
-**100% offline, privacy-first AI screenshot organizer for Android**
-
-[![Kotlin](https://img.shields.io/badge/Kotlin-2.4-7F52FF?style=flat-square&logo=kotlin&logoColor=white)](https://kotlinlang.org)
-[![Jetpack Compose](https://img.shields.io/badge/Jetpack%20Compose-Material%203-4285F4?style=flat-square&logo=jetpackcompose&logoColor=white)](https://developer.android.com/jetpack/compose)
-[![Material 3](https://img.shields.io/badge/Design-Material%203-2DD4BF?style=flat-square)](https://m3.material.io)
-[![Min SDK](https://img.shields.io/badge/Min%20SDK-24%20(Android%207.0)-3DDC84?style=flat-square&logo=android&logoColor=white)](https://developer.android.com)
-[![Offline-First](https://img.shields.io/badge/Privacy-Offline--First-0F766E?style=flat-square)](https://github.com)
-
-</div>
+VaultShot is a fast, 100% offline Android screenshot and media organizer powered by on-device AI. Everything—OCR search, translation, smart cropping, duplicate cleanup, and local Q&A—runs directly on your phone with no cloud accounts, built to stay smooth even on budget 4 GB RAM devices.
 
 ---
 
-VaultShot turns your phone's cluttered Screenshots folder into a fast, searchable memory vault. Everything—OCR text extraction, full-text indexing, deadline detection, local notifications, and optional Qwen3 on-device LLM summarization—runs locally on your phone with zero cloud accounts or remote servers.
-
-## Screenshots
-
-<table>
-  <tr>
-    <td align="center" width="33%">
-      <img src="docs/screenshots/vault.png" alt="Vault Home & Search" width="100%" /><br />
-      <sub><b>Vault & Natural Search</b></sub>
-    </td>
-    <td align="center" width="33%">
-      <img src="docs/screenshots/detail.png" alt="Screenshot Detail & Quick Actions" width="100%" /><br />
-      <sub><b>Detail Viewer & Quick Actions</b></sub>
-    </td>
-    <td align="center" width="33%">
-      <img src="docs/screenshots/models.png" alt="Local AI Model Manager" width="100%" /><br />
-      <sub><b>Local AI Model Manager</b></sub>
-    </td>
-  </tr>
-</table>
-
 ## Features
 
-- **Automatic On-Device OCR Indexing** — Scans your device's `Screenshots` folder via `MediaStore` and extracts text locally using Google ML Kit Text Recognition in background `WorkManager` jobs (with an optional charging-only constraint).
-- **Natural-Language Search** — Search in plain English (e.g., *"parking spot"*, *"wifi"*, *"recipe with lemon"*, *"receipts"*) across extracted text, summaries, tags, and dates powered by Room FTS4 and synonym-aware relevance ranking.
-- **Smart Categories & Quick Actions** — Automatically classifies screenshots into *Receipts & Returns*, *Passwords & Codes*, *Tickets & Events*, *Recipes*, and *Parking & Notes*, with one-tap copy/open actions for Wi-Fi passwords, tracking numbers, confirmation codes, URLs, and phone numbers.
-- **Expiration Detection & Local Reminders** — Detects return windows, concert dates, delivery dates, and expiring coupons, lists them chronologically in the **Expiring** tab, and schedules local offline reminder notifications 24h or 48h beforehand.
-- **Built-In Local AI Model Manager** — Browse open-access on-device Qwen3 `.litertlm` models (`0.6B`, `1.7B`, `4B`), auto-detect the best tier for your phone's RAM and free storage, download reliably in the background with live progress notifications, and switch or delete models anytime. Runs with a fast local heuristic NLP fallback out of the box when no model is downloaded.
+### On-Device AI & Vision
+- **Offline OCR & Visual Labeling:** Indexes screenshots, camera photos, and 1-second video keyframes locally using ML Kit Text Recognition and Image Labeling for fast full-text and tag search.
+- **"Ask This Image" Local Q&A:** Ask questions, summarize, or extract key details from any screenshot, photo, or video keyframe using your local LiteRT-LM model (runs on CPU with low RAM usage and releases memory when done).
+- **AI Smart Crop:** Snap-crop images in one tap with **Auto** mode (detects products, receipts, QR cards, and text blocks) or **Circle-to-Crop** (draw a rough lasso around anything to snap a clean crop).
+- **1-Tap Offline Smart Translate Overlay:** Auto-detects the language on any image and renders translated text right over the original boxes, matching the sampled background color, text contrast, and font size. Press and hold anywhere to peek at the original, tap any block to compare and copy text, or export the translated image via **Copy Image**, **Share**, or **Save Copy**.
+
+### Privacy & Sharing
+- **Biometric Lockbox:** Automatically flags sensitive captures (passwords, 2FA/recovery codes, bank details, IDs) and moves them into private internal storage behind Fingerprint, Face, or Device PIN (`BiometricPrompt`), prompting to remove the public gallery copy.
+- **Share Safe Auto-Redaction:** Detects emails, phone numbers, card/account numbers, prices, addresses, and OTP/Wi-Fi codes and covers them with redaction boxes before sharing. Tap any box to toggle it or drag to draw extra redactions without modifying the original file.
+- **Clipboard Copy for Photos & Videos:** Copy a single item from the Detail screen, or long-press in the grid to copy multiple selected photos and videos to Android's clipboard in one tap.
+
+### Organization & Cleanup
+- **Flexible Grid Layouts:** Switch between **Masonry** (2-column, original aspect ratios), **Comfortable** (3-column square), and **Compact** (4-column dense) views with instant search and category filtering.
+- **Interactive Checklists & Compare Mode:** Turn recipe ingredients or bulleted lists into tappable checkboxes saved locally, or select 2–3 items in the grid to compare their extracted text side by side.
+- **"Show Pass" Mode:** Detects QR codes and barcodes on tickets or boarding passes and opens a high-contrast full-screen pass view at 100% screen brightness (restoring brightness on close).
+- **Self-Destruct Timers & Expiring Reminders:** Classifies temporary items (24h, 7d, event-based, or permanent), sends local deadline notifications, and lets you triage expired captures in a fast swipe-to-trash / swipe-to-keep **Cleanup Queue**.
+- **Duplicate & Near-Match Cleaner:** Computes a lightweight 64-bit perceptual hash (dHash) during indexing to group exact and near-identical shots side by side, automatically marks the highest-resolution or newest copy as **Best (Keep)**, and batch-deletes the rest via Android's system delete prompt.
+
+### Home Screen Widgets
+- **VaultShot Search (4×1):** Pill-shaped search bar that jumps straight into active search, plus a quick shortcut to your Biometric Lockbox.
+- **Expiring Next (4×2):** Displays up to 3 upcoming deadlines with live countdown badges (`2d left`) that open directly to each item.
+- **Latest Media Quick Actions (4×2):** Shows your most recent capture with one-tap **Share Safe**, **Smart Crop**, and **Copy** shortcuts.
+
+---
+
+## Download & Installation
+
+1. Open the [**GitHub Releases**](../../releases) page and grab the latest **v1.1.0** APK for your phone:
+   - **`VaultShot-v1.1.0-arm64.apk`** — For modern 64-bit Android phones (**recommended for most users**).
+   - **`VaultShot-v1.1.0-arm32.apk`** — For older 32-bit Android devices.
+2. Open the downloaded `.apk` on your device (Android 7.0 / API 24 or newer) and allow installation from your browser or file manager if prompted.
+
+---
+
+## Offline Models & Language Packs
+
+To keep the APK small, VaultShot ships with **zero** bundled LLMs or translation dictionaries. Everything downloads on demand only when you want it, and stays stored locally for offline use:
+
+- **Local AI Models (`Settings → Manage & Download Local AI Models`):** Choose from open-access Qwen3 `.litertlm` models (`0.6B` ~328 MB for 4 GB+ RAM phones, `1.7B` ~932 MB for 6 GB+ RAM, or `4B` ~2.5 GB for 10 GB+ RAM), or import your own `.litertlm` file. Out of the box, VaultShot works without downloading any model using fast local NLP heuristics.
+- **Translation Languages (`Settings → Translation Languages`):** Browse and search all 59 ML Kit translation packs (~30 MB each), download or delete packs in one tap, check total storage used, and toggle **Download over Wi-Fi only** (enabled by default).
+
+---
 
 ## Tech Stack
 
-- **Language & UI:** Kotlin, Jetpack Compose, Material 3 (Dark default + Dynamic Color), Coil
-- **Local Storage:** Room Database + FTS4 Full-Text Search, Jetpack DataStore Preferences
-- **Background Work:** AndroidX WorkManager (foreground model downloads, periodic indexing, local deadline reminders)
-- **On-Device Intelligence:** Google ML Kit Text Recognition (`text-recognition`), Google AI Edge LiteRT-LM (`litertlm-android`), OkHttp (for user-initiated model downloads)
+- **Language & UI:** Kotlin, Jetpack Compose, Material 3, Navigation Compose, Coil
+- **Local Data & Background Jobs:** Room (with FTS4 full-text search), DataStore Preferences, WorkManager, AndroidX Biometric
+- **On-Device ML & AI:** Google ML Kit (Text Recognition, Image Labeling, Object Detection, Barcode Scanning, Language ID, On-Device Translate) and Google AI Edge LiteRT-LM
+- **CI / Releases:** GitHub Actions (automated minified `arm64-v8a` and `armeabi-v7a` split release APKs)
 
-## Download & Install
+---
 
-1. Open the [**GitHub Releases**](../../releases) page and download the latest `app-debug.apk`.
-2. Transfer or open the APK on your Android device (Android 7.0 / API 24 or higher).
-3. Allow installation from your browser or file manager if prompted, then install **VaultShot**.
+## Building from Source
 
-> **Privacy Note:** VaultShot never uploads your screenshots, OCR text, or search history anywhere. Network access is used solely when you explicitly choose to download an open-access `.litertlm` model file inside the Local AI Models manager.
+Requires **JDK 17** and **Android SDK (API 36)**.
 
-## Build from Source
-
-### Prerequisites
-- JDK 17 (Temurin or equivalent)
-- Android SDK (API 36)
-
-### Steps
 ```bash
 git clone https://github.com/<your-username>/VaultShot.git
 cd VaultShot
 
-# Decode the local debug keystore if not already present
-base64 -d debug.keystore.base64 > debug.keystore
+# Prepare a local signing keystore matching the release config (or export your own KEYSTORE_PATH / STORE_PASSWORD / KEY_PASSWORD)
+base64 -d debug.keystore.base64 > my-upload-key.jks
+keytool -changealias -keystore my-upload-key.jks -storepass android -alias androiddebugkey -destalias upload -keypass android
 
-# Build the debug APK
-./gradlew assembleDebug
+# Build minified 64-bit and 32-bit release APKs
+KEYSTORE_PATH="$PWD/my-upload-key.jks" STORE_PASSWORD=android KEY_PASSWORD=android ./gradlew assembleRelease
 ```
 
-The compiled APK will be generated at:
+The split release APKs will be output to:
+
 ```text
-app/build/outputs/apk/debug/app-debug.apk
+app/build/outputs/apk/release/app-arm64-v8a-release.apk
+app/build/outputs/apk/release/app-armeabi-v7a-release.apk
 ```
