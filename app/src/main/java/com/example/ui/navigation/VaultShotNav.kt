@@ -46,11 +46,13 @@ import com.example.AppContainer
 import com.example.ui.screens.DetailScreen
 import com.example.ui.screens.ExpiringScreen
 import com.example.ui.screens.ModelManagerScreen
+import com.example.ui.screens.RedactionEditorScreen
 import com.example.ui.screens.SettingsScreen
 import com.example.ui.screens.VaultScreen
 import com.example.ui.viewmodel.DetailViewModel
 import com.example.ui.viewmodel.ExpiringViewModel
 import com.example.ui.viewmodel.ModelManagerViewModel
+import com.example.ui.viewmodel.RedactionViewModel
 import com.example.ui.viewmodel.SettingsViewModel
 import com.example.ui.viewmodel.VaultViewModel
 import kotlinx.serialization.Serializable
@@ -69,6 +71,9 @@ data object ModelsRoute
 
 @Serializable
 data class DetailRoute(val screenshotId: Long)
+
+@Serializable
+data class RedactionRoute(val screenshotId: Long)
 
 private data class TopLevelDestination(
     val label: String,
@@ -274,6 +279,27 @@ fun VaultShotApp(
                             factory = DetailViewModel.Factory(route.screenshotId, container.repository)
                         )
                         DetailScreen(
+                            viewModel = vm,
+                            onNavigateBack = { navController.popBackStack() },
+                            onShareSafe = {
+                                navController.navigate(RedactionRoute(route.screenshotId))
+                            }
+                        )
+                    }
+
+                    composable<RedactionRoute> { entry ->
+                        val route = entry.toRoute<RedactionRoute>()
+                        val appContext = LocalContext.current.applicationContext
+                        val vm: RedactionViewModel = viewModel(
+                            key = "redaction_${route.screenshotId}",
+                            factory = RedactionViewModel.Factory(
+                                appContext = appContext,
+                                screenshotId = route.screenshotId,
+                                repository = container.repository,
+                                ocrEngine = container.ocrEngine
+                            )
+                        )
+                        RedactionEditorScreen(
                             viewModel = vm,
                             onNavigateBack = { navController.popBackStack() }
                         )

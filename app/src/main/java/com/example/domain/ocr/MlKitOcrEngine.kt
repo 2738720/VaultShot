@@ -47,6 +47,25 @@ class MlKitOcrEngine(private val context: Context) {
         recognizeInputImage(inputImage)
     }
 
+    suspend fun extractStructuredText(bitmap: Bitmap): com.google.mlkit.vision.text.Text? =
+        withContext(Dispatchers.Default) {
+            val inputImage = InputImage.fromBitmap(bitmap, 0)
+            suspendCancellableCoroutine { continuation ->
+                recognizer.process(inputImage)
+                    .addOnSuccessListener { visionText ->
+                        if (continuation.isActive) {
+                            continuation.resume(visionText)
+                        }
+                    }
+                    .addOnFailureListener { error ->
+                        Log.w(TAG, "ML Kit structured OCR failed: ${error.message}")
+                        if (continuation.isActive) {
+                            continuation.resume(null)
+                        }
+                    }
+            }
+        }
+
     private suspend fun recognizeInputImage(inputImage: InputImage): String {
         return suspendCancellableCoroutine { continuation ->
             recognizer.process(inputImage)

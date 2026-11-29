@@ -53,6 +53,7 @@ import androidx.compose.material.icons.rounded.OpenInNew
 import androidx.compose.material.icons.rounded.Password
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.Shield
 import androidx.compose.material.icons.rounded.Unarchive
 import androidx.compose.material.icons.rounded.Videocam
 import androidx.compose.material.icons.rounded.ZoomOutMap
@@ -120,6 +121,7 @@ import com.example.ui.viewmodel.DetailViewModel
 fun DetailScreen(
     viewModel: DetailViewModel,
     onNavigateBack: () -> Unit,
+    onShareSafe: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
@@ -438,6 +440,32 @@ fun DetailScreen(
                         style = MaterialTheme.typography.titleMedium,
                         color = MaterialTheme.colorScheme.onSurface
                     )
+                }
+
+                if (!screenshot.isVideo) {
+                    Button(
+                        onClick = onShareSafe,
+                        shape = RoundedCornerShape(14.dp),
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = MaterialTheme.colorScheme.primary,
+                            contentColor = MaterialTheme.colorScheme.onPrimary
+                        ),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(50.dp)
+                            .testTag("detail_share_safe_button")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Shield,
+                            contentDescription = null,
+                            modifier = Modifier.size(19.dp)
+                        )
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text(
+                            text = "Share Safe (Auto-Redact)",
+                            style = MaterialTheme.typography.labelLarge
+                        )
+                    }
                 }
 
                 if (uiState.quickActions.isNotEmpty()) {
@@ -921,10 +949,41 @@ fun DetailScreen(
                         }
                     }
                 } else {
-                    CategoryBadgePill(
-                        category = screenshot.categoryEnum,
-                        onDarkOverlay = true
-                    )
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        if (!screenshot.isVideo) {
+                            Surface(
+                                onClick = onShareSafe,
+                                shape = RoundedCornerShape(999.dp),
+                                color = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.testTag("detail_top_share_safe_button")
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(5.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Shield,
+                                        contentDescription = "Share Safe",
+                                        tint = MaterialTheme.colorScheme.onPrimary,
+                                        modifier = Modifier.size(15.dp)
+                                    )
+                                    Text(
+                                        text = "Share Safe",
+                                        style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                                        color = MaterialTheme.colorScheme.onPrimary
+                                    )
+                                }
+                            }
+                        }
+                        CategoryBadgePill(
+                            category = screenshot.categoryEnum,
+                            onDarkOverlay = true
+                        )
+                    }
                 }
             }
         }
