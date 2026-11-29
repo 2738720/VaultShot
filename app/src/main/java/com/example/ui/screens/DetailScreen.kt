@@ -120,6 +120,7 @@ import com.example.data.model.ScreenshotCategory
 import com.example.domain.cleanup.ItemLifespan
 import com.example.domain.cleanup.SelfDestructPreset
 import com.example.domain.media.MediaClipboardHelper
+import com.example.ui.components.AskImageSection
 import com.example.ui.components.CategoryBadgePill
 import com.example.ui.components.CountdownPill
 import com.example.ui.components.DetailChecklistTabContent
@@ -136,6 +137,7 @@ fun DetailScreen(
     onNavigateBack: () -> Unit,
     onShareSafe: () -> Unit,
     onSmartCrop: () -> Unit,
+    onOpenModelManager: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
@@ -755,6 +757,18 @@ fun DetailScreen(
                         }
                     }
                 }
+
+                AskImageSection(
+                    isVideo = screenshot.isVideo,
+                    modelStatus = uiState.modelStatus,
+                    visualLabels = screenshot.visualLabelList,
+                    messages = uiState.askMessages,
+                    isGenerating = uiState.isAskingAi,
+                    onAskQuestion = { question -> viewModel.askQuestion(question) },
+                    onCopyAnswer = { answer -> copyToClipboard("Answer", answer) },
+                    onClearChat = { viewModel.clearAskChat() },
+                    onOpenModelManager = onOpenModelManager
+                )
 
                 screenshot.expirationDateMillis?.let { expiryMillis ->
                     val countdown = remember(expiryMillis) { DateFormatters.buildCountdown(expiryMillis) }

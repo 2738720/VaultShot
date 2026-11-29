@@ -65,7 +65,9 @@ data class ScreenshotEntity(
     @ColumnInfo(name = "file_size_bytes")
     val fileSizeBytes: Long = 0L,
     @ColumnInfo(name = "checked_line_indices")
-    val checkedLineIndices: String = ""
+    val checkedLineIndices: String = "",
+    @ColumnInfo(name = "visual_labels")
+    val visualLabels: String = ""
 ) {
     val categoryEnum: ScreenshotCategory
         get() = ScreenshotCategory.fromStored(category)
@@ -89,6 +91,9 @@ data class ScreenshotEntity(
 
     val tagList: List<String>
         get() = tags.split(",").map { it.trim() }.filter { it.isNotEmpty() }
+
+    val visualLabelList: List<String>
+        get() = visualLabels.split(",").map { it.trim() }.filter { it.isNotEmpty() }
 
     val isVideo: Boolean
         get() = mediaType == MEDIA_TYPE_VIDEO

@@ -10,6 +10,7 @@ import com.example.data.model.QuickAction
 import com.example.data.model.ScreenshotCategory
 import com.example.data.preferences.VaultSettingsState
 import com.example.data.repository.ScreenshotRepository
+import com.example.domain.ai.AskImageMessage
 import com.example.domain.ai.ModelStatus
 import com.example.domain.ai.QuickActionExtractor
 import com.example.domain.cleanup.SelfDestructPreset
@@ -36,6 +37,8 @@ data class DetailUiState(
     val isReanalyzing: Boolean = false,
     val isLockboxBusy: Boolean = false,
     val modelStatus: ModelStatus = ModelStatus.NOT_INSTALLED,
+    val askMessages: List<AskImageMessage> = emptyList(),
+    val isAskingAi: Boolean = false,
     val snackbarMessage: String? = null,
     val isDeleted: Boolean = false
 )
@@ -49,6 +52,8 @@ class DetailViewModel(
     private val isReanalyzing = MutableStateFlow(false)
     private val isLockboxBusy = MutableStateFlow(false)
     private val barcodePass = MutableStateFlow<DetectedBarcodePass?>(null)
+    private val askMessages = MutableStateFlow<List<AskImageMessage>>(emptyList())
+    private val isAskingAi = MutableStateFlow(false)
     private val snackbarMessage = MutableStateFlow<String?>(null)
     private val isDeleted = MutableStateFlow(false)
 
@@ -73,6 +78,10 @@ class DetailViewModel(
         }
     }
 
+    private val askStateFlow = combine(askMessages, isAskingAi) { messages, asking ->
+        messages to asking
+    }
+
     val uiState: StateFlow<DetailUiState> = combine(
         repository.observeById(screenshotId),
         repository.settings,
@@ -80,6 +89,7 @@ class DetailViewModel(
         isLockboxBusy,
         repository.aiAnalyzer.modelStatus,
         barcodePass,
+        askStateFlow,
         snackbarMessage,
         isDeleted
     ) { values ->
@@ -89,8 +99,10 @@ class DetailViewModel(
         val lockboxBusy = values[3] as Boolean
         val modelStatus = values[4] as ModelStatus
         val pass = values[5] as DetectedBarcodePass?
-        val message = values[6] as String?
-        val deleted = values[7] as Boolean
+        @Suppress("UNCHECKED_CAST")
+        val askPair = values[6] as Pair<List<AskImageMessage>, Boolean>
+        val message = values[7] as String?
+        val deleted = values[8] as Boolean
 
         val actions = entity?.let { QuickActionExtractor.extract(it.ocrText) }.orEmpty()
         val checklist = entity?.let { ChecklistExtractor.extract(it) }.orEmpty()
@@ -110,6 +122,8 @@ class DetailViewModel(
             isReanalyzing = reanalyzing,
             isLockboxBusy = lockboxBusy,
             modelStatus = modelStatus,
+            askMessages = askPair.first,
+            isAskingAi = askPair.second,
             snackbarMessage = message,
             isDeleted = deleted
         )
@@ -118,6 +132,65 @@ class DetailViewModel(
         started = SharingStarted.WhileSubscribed(5000),
         initialValue = DetailUiState()
     )
+
+    fun askQuestion(rawQuestion: String) {
+        val question = rawQuestion.trim()
+        val entity = uiState.value.screenshot ?: return
+        if (question.isEmpty() || isAskingAi.value) return
+
+        val previousMessages = askMessages.value
+        val recentTurns = buildList {
+            var i = 0
+            while (i + 1 < previousMessages.size) {
+                val first = previousMessages[i]
+                val second = previousMessages[i + 1]
+                if (first.isUser && !second.isUser) {
+                    add(first.text to second.text)
+                    i += 2
+                } else {
+                    i += 1
+                }
+            }
+        }
+
+        val userMsg = AskImageMessage(isUser = true, text = question)
+        askMessages.value = previousMessages + userMsg
+        isAskingAi.value = true
+
+        viewModelScope.launch {
+            try {
+                val result = repository.askAboutMedia(
+                    entity = entity,
+                    question = question,
+                    recentTurns = recentTurns
+                )
+                result.fold(
+                    onSuccess = { answer ->
+                        askMessages.value = askMessages.value + AskImageMessage(
+                            isUser = false,
+                            text = answer
+                        )
+                    },
+                    onFailure = { err ->
+                        val errorText = err.message ?: "Could not generate an answer on-device."
+                        askMessages.value = askMessages.value + AskImageMessage(
+                            isUser = false,
+                            text = "Sorry, I couldn't answer that: $errorText"
+                        )
+                        snackbarMessage.value = errorText
+                    }
+                )
+            } finally {
+                isAskingAi.value = false
+            }
+        }
+    }
+
+    fun clearAskChat() {
+        if (!isAskingAi.value) {
+            askMessages.value = emptyList()
+        }
+    }
 
     fun toggleChecklistItem(index: Int) {
         val current = uiState.value.screenshot ?: return

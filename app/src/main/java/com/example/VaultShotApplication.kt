@@ -9,6 +9,7 @@ import com.example.domain.ai.LiteRtLmAnalyzer
 import com.example.domain.media.MediaStoreScreenshotScanner
 import com.example.domain.models.DeviceCapabilityDetector
 import com.example.domain.models.ModelDownloadManager
+import com.example.domain.ocr.MlKitImageLabeler
 import com.example.domain.ocr.MlKitOcrEngine
 import com.example.domain.worker.ReminderScheduler
 import com.example.domain.worker.ScreenshotIndexWorker
@@ -22,6 +23,7 @@ class AppContainer(application: Application) {
     val database: VaultShotDatabase = VaultShotDatabase.getInstance(application)
     val preferences: VaultPreferences = VaultPreferences(application)
     val ocrEngine: MlKitOcrEngine = MlKitOcrEngine(application)
+    val imageLabeler: MlKitImageLabeler = MlKitImageLabeler(application)
     val aiAnalyzer: LiteRtLmAnalyzer = LiteRtLmAnalyzer(
         context = application,
         fallback = HeuristicScreenshotAnalyzer()
@@ -34,6 +36,7 @@ class AppContainer(application: Application) {
         dao = database.screenshotDao(),
         preferences = preferences,
         ocrEngine = ocrEngine,
+        imageLabeler = imageLabeler,
         aiAnalyzer = aiAnalyzer,
         mediaScanner = mediaScanner
     )

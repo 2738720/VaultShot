@@ -77,6 +77,9 @@ interface ScreenshotDao {
     @Query("UPDATE screenshots SET checked_line_indices = :checkedIndices WHERE id = :id")
     suspend fun updateCheckedLines(id: Long, checkedIndices: String)
 
+    @Query("UPDATE screenshots SET visual_labels = :visualLabels WHERE id = :id")
+    suspend fun updateVisualLabels(id: Long, visualLabels: String)
+
     @Query("DELETE FROM screenshots WHERE id = :id")
     suspend fun deleteById(id: Long)
 

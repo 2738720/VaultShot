@@ -1,5 +1,6 @@
 ## What's New
 
-- **AI Smart Crop (Auto Mode):** Tap Smart Crop from any screenshot or inside Share Safe to automatically strip status/nav bars and snap tightly around product cards, tickets, receipts, documents, or photos—all on-device.
-- **Circle-to-Crop Mode:** Switch to Circle mode and draw a rough loop around anything on the screen; it snaps cleanly to matching objects, text blocks, barcodes, or contrast edges.
-- **Quick Fine-Tune & Export:** Adjust any corner handle manually or hit Reset, then Copy Cropped to clipboard, Share, or Save Copy to your gallery without touching the original.
+- **Offline "Ask This Image" Chat:** Ask questions right from the Detail screen bottom sheet for screenshots, camera photos, and video keyframes—using your local LiteRT-LM model on CPU with zero cloud calls.
+- **Quick Prompt Chips & Copy Answer:** Tap one-tap chips like *Summarize*, *Key details*, *Translate to English*, or *Explain this*, then copy any answer straight to your clipboard.
+- **On-Device Visual Labeling:** Background indexing now extracts visual tags (like *dog*, *receipt*, *car*, *food*, *document*) with ML Kit Image Labeling so answers and search work even on photos with little or no text.
+- **Low-RAM Friendly & Setup Shortcut:** The local engine runs with thinking mode off and closes right after each reply to stay light on 4 GB phones; if no model is installed yet, a 1-tap button jumps straight to Local AI Models.

@@ -11,7 +11,9 @@ import com.example.data.preferences.VaultGridLayout
 import com.example.data.preferences.VaultPreferences
 import com.example.data.preferences.VaultSettingsState
 import android.content.IntentSender
+import com.example.domain.ai.AskImagePromptBuilder
 import com.example.domain.ai.LocalAiAnalyzer
+import com.example.domain.ai.ModelStatus
 import com.example.domain.cleanup.BatchDeletePreparation
 import com.example.domain.cleanup.ItemLifespan
 import com.example.domain.cleanup.LifespanClassifier
@@ -21,6 +23,7 @@ import com.example.domain.lockbox.LockboxStorageManager
 import com.example.domain.lockbox.SensitiveContentClassifier
 import com.example.domain.media.MediaStoreScreenshotScanner
 import com.example.domain.media.VideoKeyframeExtractor
+import com.example.domain.ocr.MlKitImageLabeler
 import com.example.domain.ocr.MlKitOcrEngine
 import com.example.domain.search.SemanticSearchRanker
 import com.example.domain.worker.ReminderScheduler
@@ -47,6 +50,7 @@ class ScreenshotRepository(
     private val dao: ScreenshotDao,
     private val preferences: VaultPreferences,
     private val ocrEngine: MlKitOcrEngine,
+    private val imageLabeler: MlKitImageLabeler,
     val aiAnalyzer: LocalAiAnalyzer,
     private val mediaScanner: MediaStoreScreenshotScanner
 ) {
@@ -208,14 +212,15 @@ class ScreenshotRepository(
 
                 if (item.isVideo) {
                     val keyframe = keyframeExtractor.extractKeyframe(item.contentUri, item.durationMillis)
-                    val ocrText = if (keyframe != null) {
+                    var ocrText = ""
+                    var visualLabelList = emptyList<String>()
+                    if (keyframe != null) {
                         try {
-                            ocrEngine.extractText(keyframe.bitmap)
+                            ocrText = ocrEngine.extractText(keyframe.bitmap)
+                            visualLabelList = imageLabeler.extractLabels(keyframe.bitmap)
                         } finally {
                             keyframe.bitmap.recycle()
                         }
-                    } else {
-                        ""
                     }
 
                     val resolvedDuration = keyframe?.durationMillis ?: item.durationMillis ?: 0L
@@ -227,13 +232,22 @@ class ScreenshotRepository(
                         .trim()
 
                     val analysis = aiAnalyzer.analyze(
-                        ocrText = ocrText.ifBlank { "Video $cleanTitle ($durationFormatted) recorded $dateFormatted" },
+                        ocrText = ocrText.ifBlank {
+                            val labelsHint = visualLabelList.take(5).joinToString(", ")
+                            if (labelsHint.isNotEmpty()) {
+                                "Video $cleanTitle ($durationFormatted) showing $labelsHint recorded $dateFormatted"
+                            } else {
+                                "Video $cleanTitle ($durationFormatted) recorded $dateFormatted"
+                            }
+                        },
                         displayName = item.displayName,
                         capturedAtMillis = item.capturedAtMillis
                     )
 
                     val summary = if (ocrText.isNotBlank()) {
                         analysis.summary
+                    } else if (visualLabelList.isNotEmpty()) {
+                        "Video ($durationFormatted) — ${visualLabelList.take(3).joinToString(", ")} • $dateFormatted"
                     } else {
                         "Video ($durationFormatted) — ${cleanTitle.ifBlank { item.displayName }} • $dateFormatted"
                     }
@@ -241,12 +255,13 @@ class ScreenshotRepository(
                     val mergedTags = buildList {
                         add("video")
                         addAll(analysis.tags)
+                        addAll(visualLabelList.take(4))
                         cleanTitle.split(" ")
                             .map { it.lowercase().filter(Char::isLetterOrDigit) }
                             .filter { it.length >= 3 }
                             .take(3)
                             .forEach { add(it) }
-                    }.distinct().take(6)
+                    }.distinct().take(8)
 
                     val sensitive = SensitiveContentClassifier.evaluate(
                         ocrText = ocrText,
@@ -286,21 +301,29 @@ class ScreenshotRepository(
                         isSensitive = sensitive,
                         lifespanType = lifespan.lifespan.name,
                         selfDestructAtMillis = lifespan.selfDestructAtMillis,
-                        fileSizeBytes = item.fileSizeBytes
+                        fileSizeBytes = item.fileSizeBytes,
+                        visualLabels = visualLabelList.joinToString(", ")
                     )
                     dao.upsert(entity)
                 } else {
                     val ocrText = ocrEngine.extractText(item.contentUri)
+                    val visualLabelList = imageLabeler.extractLabels(item.contentUri)
                     val analysis = aiAnalyzer.analyze(ocrText, item.displayName, item.capturedAtMillis)
+                    val mergedTags = (analysis.tags + visualLabelList.take(4)).distinct().take(10)
+                    val summary = if (ocrText.isBlank() && visualLabelList.isNotEmpty()) {
+                        "Photo showing ${visualLabelList.take(4).joinToString(", ")}"
+                    } else {
+                        analysis.summary
+                    }
                     val sensitive = SensitiveContentClassifier.evaluate(
                         ocrText = ocrText,
                         displayName = item.displayName,
-                        summary = analysis.summary
+                        summary = summary
                     ).isSensitive
                     val lifespan = LifespanClassifier.classify(
                         ocrText = ocrText,
                         displayName = item.displayName,
-                        summary = analysis.summary,
+                        summary = summary,
                         category = analysis.category,
                         detectedExpirationMillis = analysis.expirationDateMillis,
                         capturedAtMillis = item.capturedAtMillis
@@ -311,9 +334,9 @@ class ScreenshotRepository(
                         capturedAtMillis = item.capturedAtMillis,
                         indexedAtMillis = System.currentTimeMillis(),
                         ocrText = ocrText,
-                        aiSummary = analysis.summary,
+                        aiSummary = summary,
                         category = analysis.category.name,
-                        tags = analysis.tags.joinToString(", "),
+                        tags = mergedTags.joinToString(", "),
                         expirationDateMillis = analysis.expirationDateMillis,
                         expirationLabel = analysis.expirationLabel,
                         reminderEnabled = false,
@@ -328,7 +351,8 @@ class ScreenshotRepository(
                         isSensitive = sensitive,
                         lifespanType = lifespan.lifespan.name,
                         selfDestructAtMillis = lifespan.selfDestructAtMillis,
-                        fileSizeBytes = item.fileSizeBytes
+                        fileSizeBytes = item.fileSizeBytes,
+                        visualLabels = visualLabelList.joinToString(", ")
                     )
                     dao.upsert(entity)
                 }
@@ -356,6 +380,11 @@ class ScreenshotRepository(
     suspend fun reanalyzeScreenshot(id: Long): Boolean = withContext(Dispatchers.IO) {
         val current = dao.getById(id) ?: return@withContext false
         try {
+            val visualLabelsList = if (current.visualLabelList.isNotEmpty()) {
+                current.visualLabelList
+            } else {
+                extractVisualLabelsForEntity(current)
+            }
             val analysis = aiAnalyzer.analyze(
                 ocrText = current.ocrText,
                 displayName = current.displayName,
@@ -379,19 +408,77 @@ class ScreenshotRepository(
                 current.copy(
                     aiSummary = analysis.summary,
                     category = analysis.category.name,
-                    tags = analysis.tags.joinToString(", "),
+                    tags = (analysis.tags + visualLabelsList.take(4)).distinct().take(10).joinToString(", "),
                     expirationDateMillis = resolvedExpiry,
                     expirationLabel = analysis.expirationLabel ?: current.expirationLabel,
                     analyzedByLlm = analysis.analyzedByLlm,
                     isSensitive = sensitive || current.isSensitive,
                     lifespanType = lifespan.lifespan.name,
-                    selfDestructAtMillis = lifespan.selfDestructAtMillis
+                    selfDestructAtMillis = lifespan.selfDestructAtMillis,
+                    visualLabels = visualLabelsList.joinToString(", ")
                 )
             )
             true
         } finally {
             aiAnalyzer.releaseEngine()
         }
+    }
+
+    /**
+     * Runs an offline "Ask This Image" query through the active local LiteRT-LM model on CPU
+     * (thinking disabled) and immediately closes/releases the Engine to protect RAM on 4 GB devices.
+     */
+    suspend fun askAboutMedia(
+        entity: ScreenshotEntity,
+        question: String,
+        recentTurns: List<Pair<String, String>> = emptyList()
+    ): Result<String> = withContext(Dispatchers.IO) {
+        if (aiAnalyzer.modelStatus.value != ModelStatus.READY) {
+            return@withContext Result.failure(
+                IllegalStateException("No local AI model installed.")
+            )
+        }
+
+        val resolvedLabels = if (entity.visualLabelList.isNotEmpty()) {
+            entity.visualLabelList
+        } else {
+            val extracted = extractVisualLabelsForEntity(entity)
+            if (extracted.isNotEmpty()) {
+                dao.updateVisualLabels(entity.id, extracted.joinToString(", "))
+            }
+            extracted
+        }
+
+        val prompt = AskImagePromptBuilder.buildPrompt(
+            entity = entity,
+            visualLabels = resolvedLabels,
+            question = question,
+            recentTurns = recentTurns
+        )
+
+        try {
+            val answer = aiAnalyzer.generateText(
+                systemInstruction = AskImagePromptBuilder.SYSTEM_INSTRUCTION,
+                prompt = prompt
+            )
+            if (answer.isNullOrBlank()) {
+                Result.failure(
+                    IllegalStateException("Local model returned an empty response. Try a shorter question.")
+                )
+            } else {
+                Result.success(answer)
+            }
+        } catch (e: Throwable) {
+            Result.failure(e)
+        } finally {
+            aiAnalyzer.releaseEngine()
+        }
+    }
+
+    private suspend fun extractVisualLabelsForEntity(entity: ScreenshotEntity): List<String> {
+        return runCatching {
+            imageLabeler.extractLabels(entity.previewUri)
+        }.getOrDefault(emptyList())
     }
 
     suspend fun setSelfDestructPreset(id: Long, preset: SelfDestructPreset) = withContext(Dispatchers.IO) {

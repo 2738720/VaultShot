@@ -358,6 +358,9 @@ fun VaultShotApp(
                             },
                             onSmartCrop = {
                                 navController.navigate(SmartCropRoute(route.screenshotId))
+                            },
+                            onOpenModelManager = {
+                                navController.navigate(ModelsRoute)
                             }
                         )
                     }
