@@ -26,6 +26,7 @@ data class VaultSettingsState(
     val indexScreenshots: Boolean = true,
     val indexAllPhotos: Boolean = false,
     val indexVideos: Boolean = false,
+    val lockboxAutoPromptEnabled: Boolean = true,
     val autoIndexEnabled: Boolean = true,
     val chargeOnlyIndexing: Boolean = false,
     val expiredHandlingMode: ExpiredHandlingMode = ExpiredHandlingMode.KEEP,
@@ -43,6 +44,7 @@ class VaultPreferences(private val context: Context) {
         val INDEX_SCREENSHOTS = booleanPreferencesKey("index_screenshots")
         val INDEX_ALL_PHOTOS = booleanPreferencesKey("index_all_photos")
         val INDEX_VIDEOS = booleanPreferencesKey("index_videos")
+        val LOCKBOX_AUTO_PROMPT = booleanPreferencesKey("lockbox_auto_prompt_enabled")
         val AUTO_INDEX = booleanPreferencesKey("auto_index_enabled")
         val CHARGE_ONLY = booleanPreferencesKey("charge_only_indexing")
         val EXPIRED_MODE = stringPreferencesKey("expired_handling_mode")
@@ -62,6 +64,7 @@ class VaultPreferences(private val context: Context) {
             indexScreenshots = prefs[Keys.INDEX_SCREENSHOTS] ?: true,
             indexAllPhotos = prefs[Keys.INDEX_ALL_PHOTOS] ?: false,
             indexVideos = prefs[Keys.INDEX_VIDEOS] ?: false,
+            lockboxAutoPromptEnabled = prefs[Keys.LOCKBOX_AUTO_PROMPT] ?: true,
             autoIndexEnabled = prefs[Keys.AUTO_INDEX] ?: true,
             chargeOnlyIndexing = prefs[Keys.CHARGE_ONLY] ?: false,
             expiredHandlingMode = mode,
@@ -84,6 +87,10 @@ class VaultPreferences(private val context: Context) {
 
     suspend fun setIndexVideos(enabled: Boolean) {
         context.vaultDataStore.edit { it[Keys.INDEX_VIDEOS] = enabled }
+    }
+
+    suspend fun setLockboxAutoPromptEnabled(enabled: Boolean) {
+        context.vaultDataStore.edit { it[Keys.LOCKBOX_AUTO_PROMPT] = enabled }
     }
 
     suspend fun setAutoIndexEnabled(enabled: Boolean) {

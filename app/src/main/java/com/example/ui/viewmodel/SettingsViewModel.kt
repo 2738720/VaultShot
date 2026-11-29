@@ -104,6 +104,12 @@ class SettingsViewModel(
         }
     }
 
+    fun setLockboxAutoPrompt(enabled: Boolean) {
+        viewModelScope.launch {
+            repository.updateLockboxAutoPrompt(enabled)
+        }
+    }
+
     fun showMessage(message: String) {
         snackbarMessage.value = message
     }

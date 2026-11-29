@@ -10,16 +10,22 @@ import kotlinx.coroutines.flow.Flow
 @Dao
 interface ScreenshotDao {
 
-    @Query("SELECT * FROM screenshots WHERE is_archived = 0 ORDER BY captured_at_millis DESC")
+    @Query("SELECT * FROM screenshots WHERE is_archived = 0 AND is_locked = 0 ORDER BY captured_at_millis DESC")
     fun observeActiveScreenshots(): Flow<List<ScreenshotEntity>>
 
-    @Query("SELECT * FROM screenshots WHERE is_archived = 1 ORDER BY captured_at_millis DESC")
+    @Query("SELECT * FROM screenshots WHERE is_archived = 1 AND is_locked = 0 ORDER BY captured_at_millis DESC")
     fun observeArchivedScreenshots(): Flow<List<ScreenshotEntity>>
+
+    @Query("SELECT * FROM screenshots WHERE is_locked = 1 ORDER BY captured_at_millis DESC")
+    fun observeLockedScreenshots(): Flow<List<ScreenshotEntity>>
+
+    @Query("SELECT COUNT(*) FROM screenshots WHERE is_locked = 1")
+    fun observeLockedCount(): Flow<Int>
 
     @Query(
         """
         SELECT * FROM screenshots
-        WHERE is_archived = 0 AND expiration_date_millis IS NOT NULL
+        WHERE is_archived = 0 AND is_locked = 0 AND expiration_date_millis IS NOT NULL
         ORDER BY expiration_date_millis ASC
         """
     )
@@ -35,13 +41,13 @@ interface ScreenshotDao {
         """
         SELECT s.* FROM screenshots s
         JOIN screenshots_fts fts ON s.id = fts.rowid
-        WHERE s.is_archived = 0 AND screenshots_fts MATCH :ftsQuery
+        WHERE s.is_archived = 0 AND s.is_locked = 0 AND screenshots_fts MATCH :ftsQuery
         ORDER BY s.captured_at_millis DESC
         """
     )
     suspend fun searchFtsOnce(ftsQuery: String): List<ScreenshotEntity>
 
-    @Query("SELECT * FROM screenshots WHERE is_archived = 0")
+    @Query("SELECT * FROM screenshots WHERE is_archived = 0 AND is_locked = 0")
     suspend fun getAllActiveOnce(): List<ScreenshotEntity>
 
     @Query("SELECT content_uri FROM screenshots")
@@ -59,7 +65,7 @@ interface ScreenshotDao {
     @Query(
         """
         UPDATE screenshots SET is_archived = 1, reminder_enabled = 0
-        WHERE is_archived = 0 AND expiration_date_millis IS NOT NULL AND expiration_date_millis < :nowMillis
+        WHERE is_archived = 0 AND is_locked = 0 AND expiration_date_millis IS NOT NULL AND expiration_date_millis < :nowMillis
         """
     )
     suspend fun archiveExpired(nowMillis: Long)
@@ -67,7 +73,7 @@ interface ScreenshotDao {
     @Query(
         """
         DELETE FROM screenshots
-        WHERE expiration_date_millis IS NOT NULL AND expiration_date_millis < :nowMillis
+        WHERE is_locked = 0 AND expiration_date_millis IS NOT NULL AND expiration_date_millis < :nowMillis
         """
     )
     suspend fun deleteExpired(nowMillis: Long)

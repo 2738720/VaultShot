@@ -30,6 +30,7 @@ import androidx.compose.material.icons.rounded.DeleteSweep
 import androidx.compose.material.icons.rounded.DocumentScanner
 import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.FolderOpen
+import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.Memory
 import androidx.compose.material.icons.rounded.Palette
 import androidx.compose.material.icons.rounded.PhotoLibrary
@@ -280,6 +281,15 @@ fun SettingsScreen(
                         checked = uiState.settings.chargeOnlyIndexing,
                         onCheckedChange = { viewModel.setChargeOnly(it) },
                         testTag = "switch_charging_only"
+                    )
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                    SettingsSwitchRow(
+                        title = "Prompt Lockbox for Sensitive Items",
+                        subtitle = "Offer to lock items containing passwords, 2FA, bank, or ID info",
+                        icon = Icons.Rounded.Lock,
+                        checked = uiState.settings.lockboxAutoPromptEnabled,
+                        onCheckedChange = { viewModel.setLockboxAutoPrompt(it) },
+                        testTag = "switch_lockbox_auto_prompt"
                     )
                     Spacer(modifier = Modifier.height(8.dp))
                     Button(

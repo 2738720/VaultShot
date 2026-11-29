@@ -1,14 +1,17 @@
 package com.example.ui.viewmodel
 
+import android.content.IntentSender
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
 import com.example.data.local.ScreenshotEntity
 import com.example.data.model.QuickAction
 import com.example.data.model.ScreenshotCategory
+import com.example.data.preferences.VaultSettingsState
 import com.example.data.repository.ScreenshotRepository
 import com.example.domain.ai.ModelStatus
 import com.example.domain.ai.QuickActionExtractor
+import com.example.domain.lockbox.SensitiveContentClassifier
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -19,7 +22,11 @@ import kotlinx.coroutines.launch
 data class DetailUiState(
     val screenshot: ScreenshotEntity? = null,
     val quickActions: List<QuickAction> = emptyList(),
+    val isSensitiveDetected: Boolean = false,
+    val sensitiveReason: String? = null,
+    val lockboxAutoPromptEnabled: Boolean = true,
     val isReanalyzing: Boolean = false,
+    val isLockboxBusy: Boolean = false,
     val modelStatus: ModelStatus = ModelStatus.NOT_INSTALLED,
     val snackbarMessage: String? = null,
     val isDeleted: Boolean = false
@@ -31,21 +38,41 @@ class DetailViewModel(
 ) : ViewModel() {
 
     private val isReanalyzing = MutableStateFlow(false)
+    private val isLockboxBusy = MutableStateFlow(false)
     private val snackbarMessage = MutableStateFlow<String?>(null)
     private val isDeleted = MutableStateFlow(false)
 
     val uiState: StateFlow<DetailUiState> = combine(
         repository.observeById(screenshotId),
+        repository.settings,
         isReanalyzing,
+        isLockboxBusy,
         repository.aiAnalyzer.modelStatus,
         snackbarMessage,
         isDeleted
-    ) { entity, reanalyzing, modelStatus, message, deleted ->
+    ) { values ->
+        val entity = values[0] as ScreenshotEntity?
+        val settings = values[1] as VaultSettingsState
+        val reanalyzing = values[2] as Boolean
+        val lockboxBusy = values[3] as Boolean
+        val modelStatus = values[4] as ModelStatus
+        val message = values[5] as String?
+        val deleted = values[6] as Boolean
+
         val actions = entity?.let { QuickActionExtractor.extract(it.ocrText) }.orEmpty()
+        val classification = entity?.let {
+            SensitiveContentClassifier.evaluate(it.ocrText, it.displayName, it.aiSummary)
+        }
+        val sensitive = entity != null && (entity.isSensitive || classification?.isSensitive == true)
+
         DetailUiState(
             screenshot = entity,
             quickActions = actions,
+            isSensitiveDetected = sensitive,
+            sensitiveReason = classification?.reason ?: if (sensitive) "Sensitive content detected" else null,
+            lockboxAutoPromptEnabled = settings.lockboxAutoPromptEnabled,
             isReanalyzing = reanalyzing,
+            isLockboxBusy = lockboxBusy,
             modelStatus = modelStatus,
             snackbarMessage = message,
             isDeleted = deleted
@@ -94,6 +121,49 @@ class DetailViewModel(
                 }
             } finally {
                 isReanalyzing.value = false
+            }
+        }
+    }
+
+    fun moveToLockbox(
+        onNeedsPublicDeletePrompt: (IntentSender) -> Unit,
+        onMovedWithoutPrompt: (Boolean) -> Unit
+    ) {
+        if (isLockboxBusy.value) return
+        viewModelScope.launch {
+            isLockboxBusy.value = true
+            try {
+                val result = repository.moveToLockbox(screenshotId)
+                result.fold(
+                    onSuccess = { moveResult ->
+                        if (moveResult.publicDeleteIntentSender != null) {
+                            onNeedsPublicDeletePrompt(moveResult.publicDeleteIntentSender)
+                        } else {
+                            onMovedWithoutPrompt(moveResult.deletedPublicCopyLegacy)
+                        }
+                    },
+                    onFailure = { err ->
+                        snackbarMessage.value = "Failed to move to Lockbox: ${err.message ?: "error"}"
+                    }
+                )
+            } finally {
+                isLockboxBusy.value = false
+            }
+        }
+    }
+
+    fun exportFromLockboxToGallery() {
+        if (isLockboxBusy.value) return
+        viewModelScope.launch {
+            isLockboxBusy.value = true
+            try {
+                val result = repository.exportFromLockboxToGallery(screenshotId)
+                snackbarMessage.value = result.fold(
+                    onSuccess = { "Exported back to gallery and unlocked" },
+                    onFailure = { err -> err.message ?: "Failed to export to gallery" }
+                )
+            } finally {
+                isLockboxBusy.value = false
             }
         }
     }

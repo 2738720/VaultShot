@@ -9,7 +9,10 @@ import com.example.data.model.ScreenshotCategory
 import com.example.data.preferences.ExpiredHandlingMode
 import com.example.data.preferences.VaultPreferences
 import com.example.data.preferences.VaultSettingsState
+import android.content.IntentSender
 import com.example.domain.ai.LocalAiAnalyzer
+import com.example.domain.lockbox.LockboxStorageManager
+import com.example.domain.lockbox.SensitiveContentClassifier
 import com.example.domain.media.MediaStoreScreenshotScanner
 import com.example.domain.media.VideoKeyframeExtractor
 import com.example.domain.ocr.MlKitOcrEngine
@@ -43,8 +46,12 @@ class ScreenshotRepository(
 ) {
     val activeScreenshots: Flow<List<ScreenshotEntity>> = dao.observeActiveScreenshots()
     val archivedScreenshots: Flow<List<ScreenshotEntity>> = dao.observeArchivedScreenshots()
+    val lockedScreenshots: Flow<List<ScreenshotEntity>> = dao.observeLockedScreenshots()
+    val lockedCount: Flow<Int> = dao.observeLockedCount()
     val expiringScreenshots: Flow<List<ScreenshotEntity>> = dao.observeExpiringScreenshots()
     val settings: Flow<VaultSettingsState> = preferences.settingsFlow
+
+    private val lockboxStorage = LockboxStorageManager(context)
 
     private val _indexingProgress = MutableStateFlow(IndexingProgress())
     val indexingProgress: StateFlow<IndexingProgress> = _indexingProgress.asStateFlow()
@@ -222,6 +229,12 @@ class ScreenshotRepository(
                             .forEach { add(it) }
                     }.distinct().take(6)
 
+                    val sensitive = SensitiveContentClassifier.evaluate(
+                        ocrText = ocrText,
+                        displayName = item.displayName,
+                        summary = summary
+                    ).isSensitive
+
                     val entity = ScreenshotEntity(
                         contentUri = item.contentUri,
                         displayName = item.displayName,
@@ -241,12 +254,18 @@ class ScreenshotRepository(
                         height = keyframe?.height ?: item.height,
                         mediaType = ScreenshotEntity.MEDIA_TYPE_VIDEO,
                         durationMillis = resolvedDuration,
-                        thumbnailUri = keyframe?.thumbnailUri
+                        thumbnailUri = keyframe?.thumbnailUri,
+                        isSensitive = sensitive
                     )
                     dao.upsert(entity)
                 } else {
                     val ocrText = ocrEngine.extractText(item.contentUri)
                     val analysis = aiAnalyzer.analyze(ocrText, item.displayName, item.capturedAtMillis)
+                    val sensitive = SensitiveContentClassifier.evaluate(
+                        ocrText = ocrText,
+                        displayName = item.displayName,
+                        summary = analysis.summary
+                    ).isSensitive
                     val entity = ScreenshotEntity(
                         contentUri = item.contentUri,
                         displayName = item.displayName,
@@ -266,7 +285,8 @@ class ScreenshotRepository(
                         height = item.height,
                         mediaType = ScreenshotEntity.MEDIA_TYPE_IMAGE,
                         durationMillis = null,
-                        thumbnailUri = null
+                        thumbnailUri = null,
+                        isSensitive = sensitive
                     )
                     dao.upsert(entity)
                 }
@@ -299,6 +319,11 @@ class ScreenshotRepository(
                 displayName = current.displayName,
                 capturedAtMillis = current.capturedAtMillis
             )
+            val sensitive = SensitiveContentClassifier.evaluate(
+                ocrText = current.ocrText,
+                displayName = current.displayName,
+                summary = analysis.summary
+            ).isSensitive
             dao.update(
                 current.copy(
                     aiSummary = analysis.summary,
@@ -306,7 +331,8 @@ class ScreenshotRepository(
                     tags = analysis.tags.joinToString(", "),
                     expirationDateMillis = analysis.expirationDateMillis ?: current.expirationDateMillis,
                     expirationLabel = analysis.expirationLabel ?: current.expirationLabel,
-                    analyzedByLlm = analysis.analyzedByLlm
+                    analyzedByLlm = analysis.analyzedByLlm,
+                    isSensitive = sensitive || current.isSensitive
                 )
             )
             true
@@ -347,7 +373,74 @@ class ScreenshotRepository(
         val current = dao.getById(id)
         ReminderScheduler.cancelReminder(context, id)
         VideoKeyframeExtractor(context).deleteCachedThumbnail(current?.thumbnailUri)
+        lockboxStorage.deleteLockboxFile(current?.lockboxPath)
         dao.deleteById(id)
+    }
+
+    data class MoveToLockboxResult(
+        val publicDeleteIntentSender: IntentSender?,
+        val deletedPublicCopyLegacy: Boolean
+    )
+
+    suspend fun moveToLockbox(id: Long): Result<MoveToLockboxResult> = withContext(Dispatchers.IO) {
+        val current = dao.getById(id)
+            ?: return@withContext Result.failure(IllegalArgumentException("Item not found"))
+        if (current.isLocked && !current.lockboxPath.isNullOrBlank()) {
+            return@withContext Result.success(MoveToLockboxResult(null, false))
+        }
+        try {
+            val lockedFile = lockboxStorage.copyToLockbox(
+                contentUri = current.contentUri,
+                displayName = current.displayName,
+                itemId = current.id
+            )
+            ReminderScheduler.cancelReminder(context, current.id)
+            dao.update(
+                current.copy(
+                    isLocked = true,
+                    isArchived = false,
+                    reminderEnabled = false,
+                    lockboxPath = lockedFile.absolutePath
+                )
+            )
+
+            val deleteSender = lockboxStorage.buildPublicDeleteIntentSender(current.contentUri)
+            val legacyDeleted = if (deleteSender == null) {
+                lockboxStorage.deletePublicCopyLegacy(current.contentUri)
+            } else {
+                false
+            }
+            Result.success(MoveToLockboxResult(deleteSender, legacyDeleted))
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
+    }
+
+    suspend fun exportFromLockboxToGallery(id: Long): Result<Unit> = withContext(Dispatchers.IO) {
+        val current = dao.getById(id)
+            ?: return@withContext Result.failure(IllegalArgumentException("Item not found"))
+        val lockedPath = current.lockboxPath
+            ?: return@withContext Result.failure(IllegalStateException("Private lockbox file missing"))
+        val lockedFile = File(lockedPath)
+        if (!lockedFile.exists()) {
+            return@withContext Result.failure(IllegalStateException("Private lockbox file not found on disk"))
+        }
+
+        val galleryUri = lockboxStorage.exportToGallery(
+            lockboxFile = lockedFile,
+            displayName = current.displayName,
+            isVideo = current.isVideo
+        ) ?: return@withContext Result.failure(IllegalStateException("Unable to export file to gallery"))
+
+        dao.update(
+            current.copy(
+                contentUri = galleryUri.toString(),
+                isLocked = false,
+                lockboxPath = null
+            )
+        )
+        lockboxStorage.deleteLockboxFile(lockedPath)
+        Result.success(Unit)
     }
 
     suspend fun applyExpiredHandlingPolicy() = withContext(Dispatchers.IO) {
@@ -432,6 +525,10 @@ class ScreenshotRepository(
 
     suspend fun updateIndexVideos(enabled: Boolean) {
         preferences.setIndexVideos(enabled)
+    }
+
+    suspend fun updateLockboxAutoPrompt(enabled: Boolean) {
+        preferences.setLockboxAutoPromptEnabled(enabled)
     }
 
     suspend fun updateAutoIndex(enabled: Boolean) {

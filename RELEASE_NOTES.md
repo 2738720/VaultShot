@@ -1,5 +1,6 @@
 ## What's New
 
-- **Configurable Media Sources:** Added toggles in Settings so you can scan just Screenshots (default), your full Camera Roll / All Photos, or Videos.
-- **Video Keyframe Indexing:** Videos now extract a single 1-second keyframe for OCR plus filename, duration, and date without loading full video files into memory. Video cards show duration badges in the grid and open in your video player (or inline) from the detail view.
-- **Share Safe Auto-Redaction:** Added a "Share Safe" button on the detail screen that auto-detects and covers emails, phone numbers, card/account numbers, prices, street addresses, and Wi-Fi passwords/OTP codes. Tap any box to toggle it, drag to draw extra redactions, switch between solid black or pixel blur, and share a temporary redacted copy without touching the original photo.
+- **Biometric Lockbox:** Added a new Lockbox tab protected by Fingerprint, Face unlock, or your device PIN (`BiometricPrompt`) so private screenshots stay out of your main Vault grid and search results.
+- **Sensitive Content Detection:** Indexing now flags screenshots containing passwords, 2FA/recovery/backup codes, bank or routing numbers, SIN/SSN, passport info, or card numbers, showing a quick banner (plus an optional prompt toggle in Settings) to move them straight into the Lockbox.
+- **Private Storage & Gallery Cleanup:** Moving an item to the Lockbox copies it into private app storage and prompts Android's delete confirmation (`MediaStore.createDeleteRequest`) to clean up the public gallery copy.
+- **Lockbox Actions:** Inside the unlocked Lockbox, you can view items, run Share Safe redaction, export them back to your gallery, or delete them permanently.

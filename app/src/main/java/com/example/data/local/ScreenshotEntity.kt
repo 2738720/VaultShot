@@ -50,7 +50,13 @@ data class ScreenshotEntity(
     @ColumnInfo(name = "duration_millis")
     val durationMillis: Long? = null,
     @ColumnInfo(name = "thumbnail_uri")
-    val thumbnailUri: String? = null
+    val thumbnailUri: String? = null,
+    @ColumnInfo(name = "is_sensitive")
+    val isSensitive: Boolean = false,
+    @ColumnInfo(name = "is_locked")
+    val isLocked: Boolean = false,
+    @ColumnInfo(name = "lockbox_path")
+    val lockboxPath: String? = null
 ) {
     val categoryEnum: ScreenshotCategory
         get() = ScreenshotCategory.fromStored(category)
@@ -61,8 +67,20 @@ data class ScreenshotEntity(
     val isVideo: Boolean
         get() = mediaType == MEDIA_TYPE_VIDEO
 
+    val effectiveMediaUri: String
+        get() = if (isLocked && !lockboxPath.isNullOrBlank()) {
+            android.net.Uri.fromFile(java.io.File(lockboxPath)).toString()
+        } else {
+            contentUri
+        }
+
     val previewUri: String
-        get() = thumbnailUri?.takeIf { it.isNotBlank() } ?: contentUri
+        get() = when {
+            !thumbnailUri.isNullOrBlank() -> thumbnailUri
+            isLocked && !lockboxPath.isNullOrBlank() ->
+                android.net.Uri.fromFile(java.io.File(lockboxPath)).toString()
+            else -> contentUri
+        }
 
     val aspectRatio: Float
         get() = if (width > 0 && height > 0) {

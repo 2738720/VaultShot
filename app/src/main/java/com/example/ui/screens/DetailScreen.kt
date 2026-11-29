@@ -1,6 +1,7 @@
 package com.example.ui.screens
 
 import android.Manifest
+import android.app.Activity
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
@@ -11,6 +12,7 @@ import android.os.Build
 import android.widget.MediaController
 import android.widget.VideoView
 import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.IntentSenderRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
@@ -46,8 +48,10 @@ import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.Email
+import androidx.compose.material.icons.rounded.FileUpload
 import androidx.compose.material.icons.rounded.LocalParking
 import androidx.compose.material.icons.rounded.LocalShipping
+import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.NotificationsActive
 import androidx.compose.material.icons.rounded.OpenInNew
 import androidx.compose.material.icons.rounded.Password
@@ -133,6 +137,8 @@ fun DetailScreen(
     var showCategoryPicker by remember { mutableStateOf(false) }
     var showSummaryDialog by remember { mutableStateOf(false) }
     var showDeleteConfirm by remember { mutableStateOf(false) }
+    var showSensitiveAutoPrompt by remember { mutableStateOf(false) }
+    var hasAutoPrompted by remember { mutableStateOf(false) }
     var playInlineVideo by remember { mutableStateOf(false) }
 
     val notificationPermissionLauncher = rememberLauncherForActivityResult(
@@ -143,9 +149,56 @@ fun DetailScreen(
         }
     }
 
+    val publicDeleteLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.StartIntentSenderForResult()
+    ) { result ->
+        if (result.resultCode == Activity.RESULT_OK) {
+            viewModel.showMessage("Moved to Lockbox and removed public gallery copy")
+        } else {
+            viewModel.showMessage("Moved to Lockbox (public copy kept in gallery)")
+        }
+        onNavigateBack()
+    }
+
+    fun triggerMoveToLockbox() {
+        viewModel.moveToLockbox(
+            onNeedsPublicDeletePrompt = { intentSender ->
+                publicDeleteLauncher.launch(IntentSenderRequest.Builder(intentSender).build())
+            },
+            onMovedWithoutPrompt = { deletedLegacy ->
+                viewModel.showMessage(
+                    if (deletedLegacy) {
+                        "Moved to Lockbox and removed public copy"
+                    } else {
+                        "Moved to private Lockbox"
+                    }
+                )
+                onNavigateBack()
+            }
+        )
+    }
+
     LaunchedEffect(uiState.isDeleted) {
         if (uiState.isDeleted) {
             onNavigateBack()
+        }
+    }
+
+    LaunchedEffect(
+        uiState.screenshot?.id,
+        uiState.screenshot?.isLocked,
+        uiState.isSensitiveDetected,
+        uiState.lockboxAutoPromptEnabled
+    ) {
+        val item = uiState.screenshot
+        if (item != null &&
+            !item.isLocked &&
+            uiState.isSensitiveDetected &&
+            uiState.lockboxAutoPromptEnabled &&
+            !hasAutoPrompted
+        ) {
+            hasAutoPrompted = true
+            showSensitiveAutoPrompt = true
         }
     }
 
@@ -181,9 +234,15 @@ fun DetailScreen(
         viewModel.showMessage("$label copied to clipboard")
     }
 
-    fun openVideoExternally(contentUri: String) {
+    fun openVideoExternally(mediaUri: String) {
+        val parsed = Uri.parse(mediaUri)
+        if (parsed.scheme == "file") {
+            playInlineVideo = true
+            viewModel.showMessage("Locked videos play privately inside Lockbox")
+            return
+        }
         val intent = Intent(Intent.ACTION_VIEW).apply {
-            setDataAndType(Uri.parse(contentUri), "video/*")
+            setDataAndType(parsed, "video/*")
             addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
         }
         runCatching { context.startActivity(intent) }
@@ -361,6 +420,51 @@ fun DetailScreen(
                     }
                 }
 
+                if (!screenshot.isLocked && uiState.isSensitiveDetected) {
+                    Surface(
+                        shape = RoundedCornerShape(14.dp),
+                        color = MaterialTheme.colorScheme.tertiaryContainer.copy(alpha = 0.35f),
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.tertiary.copy(alpha = 0.45f)),
+                        modifier = Modifier.testTag("sensitive_lockbox_banner")
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 12.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Lock,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.tertiary,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = "Sensitive info detected",
+                                    style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
+                                    color = MaterialTheme.colorScheme.onSurface
+                                )
+                                Text(
+                                    text = uiState.sensitiveReason ?: "Move to Lockbox to hide from gallery & search",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                            FilledTonalButton(
+                                onClick = { triggerMoveToLockbox() },
+                                enabled = !uiState.isLockboxBusy,
+                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+                                shape = RoundedCornerShape(10.dp),
+                                modifier = Modifier.testTag("banner_move_to_lockbox_button")
+                            ) {
+                                Text("Lockbox", style = MaterialTheme.typography.labelMedium)
+                            }
+                        }
+                    }
+                }
+
                 if (screenshot.isVideo) {
                     Surface(
                         shape = RoundedCornerShape(12.dp),
@@ -400,7 +504,7 @@ fun DetailScreen(
                                 }
                             }
                             FilledTonalButton(
-                                onClick = { openVideoExternally(screenshot.contentUri) },
+                                onClick = { openVideoExternally(screenshot.effectiveMediaUri) },
                                 contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
                                 shape = RoundedCornerShape(10.dp),
                                 modifier = Modifier.testTag("detail_open_video_player_button")
@@ -685,25 +789,72 @@ fun DetailScreen(
                     }
                 }
 
+                if (screenshot.isLocked) {
+                    FilledTonalButton(
+                        onClick = { viewModel.exportFromLockboxToGallery() },
+                        enabled = !uiState.isLockboxBusy,
+                        shape = RoundedCornerShape(14.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(48.dp)
+                            .testTag("detail_export_gallery_button")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.FileUpload,
+                            contentDescription = null,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text("Export Back to Gallery")
+                    }
+                } else {
+                    FilledTonalButton(
+                        onClick = { triggerMoveToLockbox() },
+                        enabled = !uiState.isLockboxBusy,
+                        shape = RoundedCornerShape(14.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(48.dp)
+                            .testTag("detail_move_to_lockbox_button")
+                    ) {
+                        if (uiState.isLockboxBusy) {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(16.dp),
+                                strokeWidth = 2.dp
+                            )
+                        } else {
+                            Icon(
+                                imageVector = Icons.Rounded.Lock,
+                                contentDescription = null,
+                                modifier = Modifier.size(18.dp)
+                            )
+                        }
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text("Move to Lockbox")
+                    }
+                }
+
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
-                    OutlinedButton(
-                        onClick = { viewModel.toggleArchive() },
-                        shape = RoundedCornerShape(14.dp),
-                        modifier = Modifier
-                            .weight(1f)
-                            .height(48.dp)
-                            .testTag("detail_archive_button")
-                    ) {
-                        Icon(
-                            imageVector = if (screenshot.isArchived) Icons.Rounded.Unarchive else Icons.Rounded.Archive,
-                            contentDescription = null,
-                            modifier = Modifier.size(18.dp)
-                        )
-                        Spacer(modifier = Modifier.width(6.dp))
-                        Text(if (screenshot.isArchived) "Unarchive" else "Archive")
+                    if (!screenshot.isLocked) {
+                        OutlinedButton(
+                            onClick = { viewModel.toggleArchive() },
+                            shape = RoundedCornerShape(14.dp),
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(48.dp)
+                                .testTag("detail_archive_button")
+                        ) {
+                            Icon(
+                                imageVector = if (screenshot.isArchived) Icons.Rounded.Unarchive else Icons.Rounded.Archive,
+                                contentDescription = null,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text(if (screenshot.isArchived) "Unarchive" else "Archive")
+                        }
                     }
 
                     OutlinedButton(
@@ -724,7 +875,7 @@ fun DetailScreen(
                             modifier = Modifier.size(18.dp)
                         )
                         Spacer(modifier = Modifier.width(6.dp))
-                        Text("Delete")
+                        Text(if (screenshot.isLocked) "Delete Permanently" else "Delete")
                     }
                 }
 
@@ -779,14 +930,14 @@ fun DetailScreen(
                             val controller = MediaController(viewContext)
                             controller.setAnchorView(this)
                             setMediaController(controller)
-                            setVideoURI(Uri.parse(screenshot.contentUri))
+                            setVideoURI(Uri.parse(screenshot.effectiveMediaUri))
                             setOnPreparedListener { mp ->
                                 mp.isLooping = false
                                 start()
                             }
                             setOnErrorListener { _, _, _ ->
                                 playInlineVideo = false
-                                openVideoExternally(screenshot.contentUri)
+                                openVideoExternally(screenshot.effectiveMediaUri)
                                 true
                             }
                         }
@@ -820,7 +971,7 @@ fun DetailScreen(
                         verticalArrangement = Arrangement.spacedBy(12.dp)
                     ) {
                         Surface(
-                            onClick = { openVideoExternally(screenshot.contentUri) },
+                            onClick = { openVideoExternally(screenshot.effectiveMediaUri) },
                             shape = CircleShape,
                             color = Color(0xCC0A0F18),
                             border = BorderStroke(1.5.dp, MaterialTheme.colorScheme.primary),
@@ -897,7 +1048,7 @@ fun DetailScreen(
 
                 if (screenshot.isVideo && playInlineVideo) {
                     Surface(
-                        onClick = { openVideoExternally(screenshot.contentUri) },
+                        onClick = { openVideoExternally(screenshot.effectiveMediaUri) },
                         shape = RoundedCornerShape(999.dp),
                         color = Color(0xCC0A0F18),
                         border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.5f))
@@ -1025,9 +1176,17 @@ fun DetailScreen(
     if (showDeleteConfirm) {
         AlertDialog(
             onDismissRequest = { showDeleteConfirm = false },
-            title = { Text("Remove from VaultShot?") },
+            title = {
+                Text(if (screenshot.isLocked) "Delete Permanently?" else "Remove from VaultShot?")
+            },
             text = {
-                Text("This removes the screenshot and its extracted index from VaultShot. Your original device gallery file is not deleted.")
+                Text(
+                    if (screenshot.isLocked) {
+                        "This permanently deletes the private Lockbox copy and cannot be undone."
+                    } else {
+                        "This removes the item and its extracted index from VaultShot. Your original device gallery file is not deleted."
+                    }
+                )
             },
             confirmButton = {
                 Button(
@@ -1040,12 +1199,47 @@ fun DetailScreen(
                         contentColor = MaterialTheme.colorScheme.onError
                     )
                 ) {
-                    Text("Delete")
+                    Text(if (screenshot.isLocked) "Delete Permanently" else "Delete")
                 }
             },
             dismissButton = {
                 TextButton(onClick = { showDeleteConfirm = false }) {
                     Text("Cancel")
+                }
+            }
+        )
+    }
+
+    if (showSensitiveAutoPrompt) {
+        AlertDialog(
+            onDismissRequest = { showSensitiveAutoPrompt = false },
+            icon = {
+                Icon(
+                    imageVector = Icons.Rounded.Lock,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.primary
+                )
+            },
+            title = { Text("Move Sensitive Item to Lockbox?") },
+            text = {
+                Text(
+                    "${uiState.sensitiveReason ?: "Sensitive info was detected in this image."} Moving it to the biometric Lockbox stores a private copy inside the app, hides it from Vault & search, and lets you remove the public gallery copy."
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        showSensitiveAutoPrompt = false
+                        triggerMoveToLockbox()
+                    },
+                    modifier = Modifier.testTag("confirm_move_to_lockbox_dialog_button")
+                ) {
+                    Text("Move to Lockbox")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showSensitiveAutoPrompt = false }) {
+                    Text("Keep in Vault")
                 }
             }
         )

@@ -8,9 +8,11 @@ import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.Lock
 import androidx.compose.material.icons.outlined.PhotoLibrary
 import androidx.compose.material.icons.outlined.Schedule
 import androidx.compose.material.icons.outlined.Settings
+import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.PhotoLibrary
 import androidx.compose.material.icons.rounded.Schedule
 import androidx.compose.material.icons.rounded.Settings
@@ -45,12 +47,14 @@ import androidx.navigation.toRoute
 import com.example.AppContainer
 import com.example.ui.screens.DetailScreen
 import com.example.ui.screens.ExpiringScreen
+import com.example.ui.screens.LockboxScreen
 import com.example.ui.screens.ModelManagerScreen
 import com.example.ui.screens.RedactionEditorScreen
 import com.example.ui.screens.SettingsScreen
 import com.example.ui.screens.VaultScreen
 import com.example.ui.viewmodel.DetailViewModel
 import com.example.ui.viewmodel.ExpiringViewModel
+import com.example.ui.viewmodel.LockboxViewModel
 import com.example.ui.viewmodel.ModelManagerViewModel
 import com.example.ui.viewmodel.RedactionViewModel
 import com.example.ui.viewmodel.SettingsViewModel
@@ -62,6 +66,9 @@ data object VaultRoute
 
 @Serializable
 data object ExpiringRoute
+
+@Serializable
+data object LockboxRoute
 
 @Serializable
 data object SettingsRoute
@@ -99,6 +106,13 @@ private val TOP_LEVEL_DESTINATIONS = listOf(
         testTag = "nav_tab_expiring"
     ),
     TopLevelDestination(
+        label = "Lockbox",
+        route = LockboxRoute,
+        selectedIcon = Icons.Rounded.Lock,
+        unselectedIcon = Icons.Outlined.Lock,
+        testTag = "nav_tab_lockbox"
+    ),
+    TopLevelDestination(
         label = "Settings",
         route = SettingsRoute,
         selectedIcon = Icons.Rounded.Settings,
@@ -123,6 +137,7 @@ fun VaultShotApp(
     val showChrome = currentDestination == null ||
         currentDestination.hasRoute<VaultRoute>() ||
         currentDestination.hasRoute<ExpiringRoute>() ||
+        currentDestination.hasRoute<LockboxRoute>() ||
         currentDestination.hasRoute<SettingsRoute>()
 
     LaunchedEffect(initialScreenshotId) {
@@ -241,6 +256,21 @@ fun VaultShotApp(
                             viewModel = vm,
                             onScreenshotClick = { id ->
                                 navController.navigate(DetailRoute(id))
+                            }
+                        )
+                    }
+
+                    composable<LockboxRoute> {
+                        val vm: LockboxViewModel = viewModel(
+                            factory = LockboxViewModel.Factory(container.repository)
+                        )
+                        LockboxScreen(
+                            viewModel = vm,
+                            onItemClick = { id ->
+                                navController.navigate(DetailRoute(id))
+                            },
+                            onShareSafeClick = { id ->
+                                navController.navigate(RedactionRoute(id))
                             }
                         )
                     }
