@@ -57,6 +57,8 @@ data class ModelManagerUiState(
     val lowRamWarningTarget: LocalModelSpec? = null,
     val pendingDeleteTarget: Pair<String, Long>? = null, // fileName to sizeBytes
     val hasCompletedInitialSetup: Boolean = true,
+    val lowRamCoolCpuMode: Boolean = true,
+    val isLowRamDevice: Boolean = false,
     val snackbarMessage: String? = null
 ) {
     val totalStorageUsedLabel: String
@@ -185,6 +187,8 @@ class ModelManagerViewModel(
             lowRamWarningTarget = lowRamTarget,
             pendingDeleteTarget = deleteTarget,
             hasCompletedInitialSetup = settings.hasCompletedInitialSetup,
+            lowRamCoolCpuMode = settings.lowRamCoolCpuMode,
+            isLowRamDevice = report.detectedRamGb <= 4,
             snackbarMessage = message
         )
     }.stateIn(
@@ -243,8 +247,13 @@ class ModelManagerViewModel(
             try {
                 val label = ModelCatalog.findByFileName(fileName)?.shortName ?: fileName
                 val result = repository.selectModel(fileName)
+                val modeNote = if (uiState.value.lowRamCoolCpuMode) {
+                    "Low-RAM / Cool CPU"
+                } else {
+                    "CPU backend"
+                }
                 snackbarMessage.value = result.fold(
-                    onSuccess = { "$label is now active (CPU-only, Qwen3 no-think)" },
+                    onSuccess = { "$label is now active ($modeNote)" },
                     onFailure = { err ->
                         "$label selected (${err.message ?: "verified on next run"}). Heuristic fallback stays ready."
                     }
@@ -288,6 +297,17 @@ class ModelManagerViewModel(
                 )
             } finally {
                 isImportingCustom.value = false
+            }
+        }
+    }
+
+    fun setLowRamCoolCpuMode(enabled: Boolean) {
+        viewModelScope.launch {
+            repository.updateLowRamCoolCpuMode(enabled)
+            snackbarMessage.value = if (enabled) {
+                "Low-RAM / Cool CPU Mode enabled (1024 token cap)"
+            } else {
+                "Low-RAM / Cool CPU Mode turned off (2048 token cap)"
             }
         }
     }

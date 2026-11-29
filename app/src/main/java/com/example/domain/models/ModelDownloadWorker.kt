@@ -190,9 +190,12 @@ class ModelDownloadWorker(
         }
 
         try {
+            val resolvedArtifact = HuggingFaceModelResolver.resolveDownload(httpClient, model)
+            Log.i(TAG, "Downloading ${model.id} from ${resolvedArtifact.downloadUrl}")
+
             val request = Request.Builder()
-                .url(model.downloadUrl)
-                .header("User-Agent", "VaultShot-Android/1.0")
+                .url(resolvedArtifact.downloadUrl)
+                .header("User-Agent", "VaultShot-Android/1.1")
                 .build()
 
             httpClient.newCall(request).execute().use { response ->
@@ -217,7 +220,9 @@ class ModelDownloadWorker(
                     )
                 }
 
-                val contentLength = body.contentLength().takeIf { it > 0L } ?: model.expectedBytes
+                val contentLength = body.contentLength().takeIf { it > 0L }
+                    ?: resolvedArtifact.sizeBytes?.takeIf { it > 0L }
+                    ?: model.expectedBytes
                 var downloaded = 0L
                 var lastUpdateMs = 0L
 

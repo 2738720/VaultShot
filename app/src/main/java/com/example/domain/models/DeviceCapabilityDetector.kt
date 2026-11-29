@@ -46,8 +46,10 @@ class DeviceCapabilityDetector(private val context: Context) {
 
         val recommended = when {
             detectedRamGb >= 10 -> ModelCatalog.QWEN3_4B
+            detectedRamGb >= 8 -> ModelCatalog.GEMMA4_E2B
             detectedRamGb >= 6 -> ModelCatalog.QWEN3_1_7B
-            else -> ModelCatalog.QWEN3_0_6B
+            detectedRamGb >= 4 -> ModelCatalog.QWEN3_0_6B
+            else -> ModelCatalog.LFM25_450M
         }
 
         val safetyBufferBytes = 150L * 1024L * 1024L
@@ -60,6 +62,15 @@ class DeviceCapabilityDetector(private val context: Context) {
             recommendedModel = recommended,
             hasEnoughStorageForRecommended = hasEnoughStorage
         )
+    }
+
+    fun isLowRamDevice(): Boolean {
+        val activityManager = context.getSystemService(Context.ACTIVITY_SERVICE) as ActivityManager
+        val memInfo = ActivityManager.MemoryInfo()
+        activityManager.getMemoryInfo(memInfo)
+        val rawGb = memInfo.totalMem.toDouble() / (1024.0 * 1024.0 * 1024.0)
+        // Android reports ~3.6–4.0 GB on 4 GB devices; anything under 5.0 GB is <= 4 GB tier.
+        return rawGb < 5.0
     }
 
     fun exceedsDeviceRam(model: LocalModelSpec, detectedRamGb: Int): Boolean {

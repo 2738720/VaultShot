@@ -635,7 +635,7 @@ fun VaultScreen(
                         }
                         Column(modifier = Modifier.weight(1f)) {
                             Text(
-                                text = "Enable On-Device AI (Qwen3)",
+                                text = "Enable On-Device AI (Local Models)",
                                 style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
                                 color = MaterialTheme.colorScheme.onSurface
                             )

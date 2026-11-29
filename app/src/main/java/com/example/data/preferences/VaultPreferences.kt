@@ -9,6 +9,7 @@ import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
+import com.example.domain.models.DeviceCapabilityDetector
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
 
@@ -58,10 +59,15 @@ data class VaultSettingsState(
     val installedModelPath: String? = null,
     val installedModelName: String? = null,
     val lastScanMillis: Long = 0L,
-    val translateWifiOnly: Boolean = true
+    val translateWifiOnly: Boolean = true,
+    val lowRamCoolCpuMode: Boolean = true
 )
 
 class VaultPreferences(private val context: Context) {
+
+    private val defaultLowRamCoolCpuMode: Boolean by lazy {
+        DeviceCapabilityDetector(context).isLowRamDevice()
+    }
 
     private object Keys {
         val HAS_COMPLETED_INITIAL_SETUP = booleanPreferencesKey("has_completed_initial_setup")
@@ -82,6 +88,7 @@ class VaultPreferences(private val context: Context) {
         val MODEL_NAME = stringPreferencesKey("installed_model_name")
         val LAST_SCAN_MILLIS = longPreferencesKey("last_scan_millis")
         val TRANSLATE_WIFI_ONLY = booleanPreferencesKey("translate_wifi_only")
+        val LOW_RAM_COOL_CPU_MODE = booleanPreferencesKey("low_ram_cool_cpu_mode")
     }
 
     val settingsFlow: Flow<VaultSettingsState> = context.vaultDataStore.data.map { prefs ->
@@ -112,7 +119,8 @@ class VaultPreferences(private val context: Context) {
             installedModelPath = prefs[Keys.MODEL_PATH],
             installedModelName = prefs[Keys.MODEL_NAME],
             lastScanMillis = prefs[Keys.LAST_SCAN_MILLIS] ?: 0L,
-            translateWifiOnly = prefs[Keys.TRANSLATE_WIFI_ONLY] ?: true
+            translateWifiOnly = prefs[Keys.TRANSLATE_WIFI_ONLY] ?: true,
+            lowRamCoolCpuMode = prefs[Keys.LOW_RAM_COOL_CPU_MODE] ?: defaultLowRamCoolCpuMode
         )
     }
 
@@ -190,5 +198,9 @@ class VaultPreferences(private val context: Context) {
 
     suspend fun setTranslateWifiOnly(enabled: Boolean) {
         context.vaultDataStore.edit { it[Keys.TRANSLATE_WIFI_ONLY] = enabled }
+    }
+
+    suspend fun setLowRamCoolCpuMode(enabled: Boolean) {
+        context.vaultDataStore.edit { it[Keys.LOW_RAM_COOL_CPU_MODE] = enabled }
     }
 }

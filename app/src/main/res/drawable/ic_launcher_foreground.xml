@@ -1,8 +1,47 @@
 <?xml version="1.0" encoding="utf-8"?>
-<layer-list xmlns:android="http://schemas.android.com/apk/res/android">
-    <item
-        android:width="66dp"
-        android:height="66dp"
-        android:drawable="@drawable/img_vaultshot_icon_1795913632352"
-        android:gravity="center" />
-</layer-list>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+
+    <!-- Subtle geometric camera viewfinder / crop corners framing the vault -->
+    <path
+        android:pathData="M27,37 L27,31 Q27,27 31,27 L37,27"
+        android:strokeWidth="3.1"
+        android:strokeColor="#CBD5E1"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round" />
+
+    <path
+        android:pathData="M71,27 L77,27 Q81,27 81,31 L81,37"
+        android:strokeWidth="3.1"
+        android:strokeColor="#CBD5E1"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round" />
+
+    <path
+        android:pathData="M27,71 L27,77 Q27,81 31,81 L37,81"
+        android:strokeWidth="3.1"
+        android:strokeColor="#CBD5E1"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round" />
+
+    <path
+        android:pathData="M71,81 L77,81 Q81,81 81,77 L81,71"
+        android:strokeWidth="3.1"
+        android:strokeColor="#CBD5E1"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round" />
+
+    <!-- Minimal rounded vault / shield silhouette with circular lens cutout -->
+    <path
+        android:fillColor="#F8FAFC"
+        android:fillType="evenOdd"
+        android:pathData="M54,34 L67,38.4 C69.1,39.1 70.5,41.1 70.5,43.3 L70.5,54.2 C70.5,63.9 63.4,71.1 55.3,73.9 C54.4,74.2 53.6,74.2 52.7,73.9 C44.6,71.1 37.5,63.9 37.5,54.2 L37.5,43.3 C37.5,41.1 38.9,39.1 41,38.4 Z M54,45.2 A7.8,7.8 0 1,0 54,60.8 A7.8,7.8 0 1,0 54,45.2 Z" />
+
+    <!-- Single soft cyan/teal aperture accent dot -->
+    <path
+        android:fillColor="#38BDF8"
+        android:pathData="M54,49.1 A3.9,3.9 0 1,0 54,56.9 A3.9,3.9 0 1,0 54,49.1 Z" />
+</vector>

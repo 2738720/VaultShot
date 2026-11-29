@@ -531,13 +531,14 @@ class ScreenshotRepository(
 
     /**
      * Runs an offline "Ask This Image" query through the active local LiteRT-LM model on CPU
-     * (thinking disabled) and immediately closes/releases the Engine to protect RAM on 4 GB devices.
+     * using Dispatchers.Default. LiteRtLmAnalyzer closes the Conversation after every turn to wipe
+     * the KV-cache, and DetailScreen releases the Engine when leaving the screen.
      */
     suspend fun askAboutMedia(
         entity: ScreenshotEntity,
         question: String,
         recentTurns: List<Pair<String, String>> = emptyList()
-    ): Result<String> = withContext(Dispatchers.IO) {
+    ): Result<String> = withContext(Dispatchers.Default) {
         if (aiAnalyzer.modelStatus.value != ModelStatus.READY) {
             return@withContext Result.failure(
                 IllegalStateException("No local AI model installed.")
@@ -547,9 +548,13 @@ class ScreenshotRepository(
         val resolvedLabels = if (entity.visualLabelList.isNotEmpty()) {
             entity.visualLabelList
         } else {
-            val extracted = extractVisualLabelsForEntity(entity)
+            val extracted = withContext(Dispatchers.IO) {
+                extractVisualLabelsForEntity(entity)
+            }
             if (extracted.isNotEmpty()) {
-                dao.updateVisualLabels(entity.id, extracted.joinToString(", "))
+                withContext(Dispatchers.IO) {
+                    dao.updateVisualLabels(entity.id, extracted.joinToString(", "))
+                }
             }
             extracted
         }
@@ -575,8 +580,6 @@ class ScreenshotRepository(
             }
         } catch (e: Throwable) {
             Result.failure(e)
-        } finally {
-            aiAnalyzer.releaseEngine()
         }
     }
 
@@ -658,6 +661,12 @@ class ScreenshotRepository(
 
     suspend fun releaseAiEngine() {
         aiAnalyzer.releaseEngine()
+    }
+
+    fun releaseAiEngineAsync() {
+        appScope.launch {
+            aiAnalyzer.releaseEngine()
+        }
     }
 
     suspend fun setReminder(id: Long, enabled: Boolean, leadHours: Int? = null) =
@@ -927,6 +936,11 @@ class ScreenshotRepository(
 
     suspend fun updateTranslateWifiOnly(enabled: Boolean) {
         preferences.setTranslateWifiOnly(enabled)
+    }
+
+    suspend fun updateLowRamCoolCpuMode(enabled: Boolean) {
+        preferences.setLowRamCoolCpuMode(enabled)
+        aiAnalyzer.setLowRamMode(enabled)
     }
 
     private fun resolveDisplayName(uri: Uri): String? {

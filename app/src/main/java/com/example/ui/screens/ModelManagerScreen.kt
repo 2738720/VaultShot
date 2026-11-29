@@ -13,6 +13,8 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -39,6 +41,7 @@ import androidx.compose.material.icons.rounded.FolderOpen
 import androidx.compose.material.icons.rounded.Memory
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Smartphone
+import androidx.compose.material.icons.rounded.Speed
 import androidx.compose.material.icons.rounded.Storage
 import androidx.compose.material.icons.rounded.WarningAmber
 import androidx.compose.material3.AlertDialog
@@ -56,6 +59,7 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -376,7 +380,11 @@ fun ModelManagerScreen(
                                 border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
                             ) {
                                 Text(
-                                    text = "4GB RAM Safe Mode: Backend.CPU • Qwen3 enable_thinking=false • Closes Engine After Indexing",
+                                    text = if (uiState.lowRamCoolCpuMode) {
+                                        "Low-RAM / Cool CPU Active: Backend.CPU • 1024 Token Cap • KV-Cache Wiped Per Turn • Unloads On Exit"
+                                    } else {
+                                        "Standard CPU Mode: Backend.CPU • 2048 Token Cap • KV-Cache Wiped Per Turn • Unloads On Exit"
+                                    },
                                     style = MaterialTheme.typography.labelSmall,
                                     color = MaterialTheme.colorScheme.primary,
                                     modifier = Modifier
@@ -384,6 +392,79 @@ fun ModelManagerScreen(
                                         .padding(horizontal = 10.dp, vertical = 7.dp)
                                 )
                             }
+                        }
+                    }
+                }
+
+                item(key = "low_ram_cool_cpu_card") {
+                    Surface(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .widthIn(max = 600.dp)
+                            .testTag("low_ram_cool_cpu_card"),
+                        shape = RoundedCornerShape(20.dp),
+                        color = MaterialTheme.colorScheme.surfaceContainerLow,
+                        border = BorderStroke(
+                            width = 1.dp,
+                            color = if (uiState.lowRamCoolCpuMode) {
+                                MaterialTheme.colorScheme.primary.copy(alpha = 0.45f)
+                            } else {
+                                MaterialTheme.colorScheme.outlineVariant
+                            }
+                        )
+                    ) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(16.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Row(
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .padding(end = 12.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Speed,
+                                        contentDescription = null,
+                                        tint = MaterialTheme.colorScheme.primary,
+                                        modifier = Modifier.size(20.dp)
+                                    )
+                                    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                        Text(
+                                            text = "Low-RAM / Cool CPU Mode",
+                                            style = MaterialTheme.typography.titleSmall.copy(
+                                                fontWeight = FontWeight.SemiBold
+                                            ),
+                                            color = MaterialTheme.colorScheme.onSurface
+                                        )
+                                        if (uiState.isLowRamDevice) {
+                                            Text(
+                                                text = "Default ON for ${uiState.capabilityReport?.detectedRamGb ?: 4} GB RAM",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = MaterialTheme.colorScheme.primary
+                                            )
+                                        }
+                                    }
+                                }
+                                Switch(
+                                    checked = uiState.lowRamCoolCpuMode,
+                                    onCheckedChange = { viewModel.setLowRamCoolCpuMode(it) },
+                                    modifier = Modifier.testTag("switch_low_ram_cool_cpu")
+                                )
+                            }
+                            Text(
+                                text = "Caps context to 1,024 tokens, uses anti-repetition sampling (temp 0.7, topK 40) on background CPU threads, wipes KV-cache after every turn, and unloads the Engine when you leave.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
                         }
                     }
                 }
@@ -528,7 +609,7 @@ fun ModelManagerScreen(
 
                 item(key = "catalog_header") {
                     Text(
-                        text = "BUILT-IN QWEN3 CATALOG",
+                        text = "ON-DEVICE MODEL CATALOG (6 TIERS)",
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.primary,
                         modifier = Modifier
@@ -607,11 +688,11 @@ fun ModelManagerScreen(
                         ) {
                             Column(modifier = Modifier.weight(1f)) {
                                 Text(
-                                    text = "Have your own .litertlm file?",
+                                    text = "Import Custom .litertlm File",
                                     style = MaterialTheme.typography.titleSmall
                                 )
                                 Text(
-                                    text = "Import any compatible model from local storage",
+                                    text = "Side-load any compatible .litertlm model from storage — including ultra-tiny models like Gemma 3 270M (.litertlm).",
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
@@ -733,6 +814,7 @@ fun ModelManagerScreen(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun CatalogModelCard(
     item: CatalogModelUiItem,
@@ -775,16 +857,27 @@ private fun CatalogModelCard(
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
+                verticalAlignment = Alignment.Top
             ) {
-                Row(
+                FlowRow(
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    verticalAlignment = Alignment.CenterVertically
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                    modifier = Modifier
+                        .weight(1f)
+                        .padding(end = 8.dp)
                 ) {
                     ModelPillBadge(
                         text = spec.tierTag,
                         color = MaterialTheme.colorScheme.secondary
                     )
+                    if (spec.bestFor4GbRam) {
+                        ModelPillBadge(
+                            text = "Best for 4 GB RAM",
+                            color = MaterialTheme.colorScheme.tertiary,
+                            filled = true,
+                            modifier = Modifier.testTag("best_4gb_badge_${spec.id}")
+                        )
+                    }
                     if (item.isRecommended) {
                         ModelPillBadge(
                             text = "Recommended",
@@ -1130,9 +1223,11 @@ private fun CustomModelCard(
 private fun ModelPillBadge(
     text: String,
     color: Color,
-    filled: Boolean = false
+    filled: Boolean = false,
+    modifier: Modifier = Modifier
 ) {
     Surface(
+        modifier = modifier,
         shape = RoundedCornerShape(999.dp),
         color = if (filled) color else color.copy(alpha = 0.16f),
         border = BorderStroke(0.8.dp, color.copy(alpha = if (filled) 1f else 0.5f))

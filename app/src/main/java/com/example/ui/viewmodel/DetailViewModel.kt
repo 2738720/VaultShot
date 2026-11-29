@@ -328,8 +328,13 @@ class DetailViewModel(
         snackbarMessage.value = null
     }
 
+    fun releaseAiEngineOnExit() {
+        repository.releaseAiEngineAsync()
+    }
+
     override fun onCleared() {
         super.onCleared()
+        repository.releaseAiEngineAsync()
         barcodePass.value?.croppedBitmap?.let { bmp ->
             if (!bmp.isRecycled) bmp.recycle()
         }

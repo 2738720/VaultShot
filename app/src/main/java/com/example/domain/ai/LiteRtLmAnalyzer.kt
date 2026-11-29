@@ -44,7 +44,25 @@ class LiteRtLmAnalyzer(
     private val _isEngineActiveInMemory = MutableStateFlow(false)
     override val isEngineActiveInMemory: StateFlow<Boolean> = _isEngineActiveInMemory.asStateFlow()
 
-    override suspend fun loadModel(modelFile: File): Result<Unit> = withContext(Dispatchers.IO) {
+    private val _isLowRamModeEnabled = MutableStateFlow(true)
+    override val isLowRamModeEnabled: StateFlow<Boolean> = _isLowRamModeEnabled.asStateFlow()
+
+    override suspend fun setLowRamMode(enabled: Boolean) = withContext(Dispatchers.Default) {
+        mutex.withLock {
+            if (_isLowRamModeEnabled.value != enabled) {
+                _isLowRamModeEnabled.value = enabled
+                // Recreate engine with updated maxNumTokens on next inference.
+                closeEngineLocked()
+                configuredModelFile?.let { file ->
+                    if (file.exists() && _modelStatus.value == ModelStatus.READY) {
+                        _statusMessage.value = standbyMessage(file)
+                    }
+                }
+            }
+        }
+    }
+
+    override suspend fun loadModel(modelFile: File): Result<Unit> = withContext(Dispatchers.Default) {
         mutex.withLock {
             if (!modelFile.exists() || !modelFile.isFile || modelFile.length() == 0L) {
                 closeEngineLocked()
@@ -100,7 +118,7 @@ class LiteRtLmAnalyzer(
         }
     }
 
-    override suspend fun releaseEngine() = withContext(Dispatchers.IO) {
+    override suspend fun releaseEngine() = withContext(Dispatchers.Default) {
         mutex.withLock {
             closeEngineLocked()
             val file = configuredModelFile
@@ -110,7 +128,7 @@ class LiteRtLmAnalyzer(
         }
     }
 
-    override suspend fun unloadModel() = withContext(Dispatchers.IO) {
+    override suspend fun unloadModel() = withContext(Dispatchers.Default) {
         mutex.withLock {
             closeEngineLocked()
             configuredModelFile = null
@@ -125,7 +143,7 @@ class LiteRtLmAnalyzer(
         ocrText: String,
         displayName: String,
         capturedAtMillis: Long
-    ): AiAnalysisResult = withContext(Dispatchers.IO) {
+    ): AiAnalysisResult = withContext(Dispatchers.Default) {
         val heuristicResult = fallback.analyze(ocrText, displayName, capturedAtMillis)
         if (ocrText.isBlank()) {
             return@withContext heuristicResult
@@ -140,6 +158,7 @@ class LiteRtLmAnalyzer(
             try {
                 val activeEngine = ensureEngineLoadedLocked(modelFile)
                 val today = SimpleDateFormat("yyyy-MM-dd", Locale.US).format(Date(capturedAtMillis))
+                val maxOcrChars = if (_isLowRamModeEnabled.value) LOW_RAM_MAX_OCR_CHARS else STANDARD_MAX_OCR_CHARS
                 val prompt = buildString {
                     appendLine("Analyze this OCR text from a smartphone screenshot captured on $today.")
                     appendLine("Reply strictly using these 5 lines:")
@@ -150,7 +169,7 @@ class LiteRtLmAnalyzer(
                     appendLine("EXPIRATION_LABEL: <short label or NONE>")
                     appendLine()
                     appendLine("OCR TEXT:")
-                    appendLine(ocrText.take(MAX_OCR_INPUT_CHARS))
+                    appendLine(ocrText.take(maxOcrChars))
                 }
 
                 val conversationConfig = ConversationConfig(
@@ -158,16 +177,18 @@ class LiteRtLmAnalyzer(
                         "You are an offline screenshot organizer. Be concise, factual, and follow the requested 5-line format directly without reasoning steps."
                     ),
                     samplerConfig = SamplerConfig(
-                        topK = 20,
+                        topK = 40,
                         topP = 0.9,
-                        temperature = 0.2
+                        temperature = if (_isLowRamModeEnabled.value) 0.7 else 0.4
                     )
                 )
 
+                val extraContext = extraContextForModel(modelFile)
+                // Always close the Conversation after each run to wipe KV-cache.
                 val rawOutput = activeEngine.createConversation(conversationConfig).use { conv ->
                     conv.sendMessage(
                         contents = Contents.of(prompt),
-                        extraContext = QWEN3_NO_THINKING_CONTEXT
+                        extraContext = extraContext
                     ).toString()
                 }
 
@@ -182,7 +203,7 @@ class LiteRtLmAnalyzer(
     override suspend fun generateText(
         systemInstruction: String,
         prompt: String
-    ): String? = withContext(Dispatchers.IO) {
+    ): String? = withContext(Dispatchers.Default) {
         return@withContext mutex.withLock {
             val modelFile = configuredModelFile
             if (modelFile == null || !modelFile.exists() || _modelStatus.value != ModelStatus.READY) {
@@ -193,15 +214,17 @@ class LiteRtLmAnalyzer(
                 val conversationConfig = ConversationConfig(
                     systemInstruction = Contents.of(systemInstruction),
                     samplerConfig = SamplerConfig(
-                        topK = 24,
+                        topK = 40,
                         topP = 0.9,
-                        temperature = 0.25
+                        temperature = 0.7
                     )
                 )
+                val extraContext = extraContextForModel(modelFile)
+                // Close Conversation immediately after each Q&A turn to wipe the KV-cache.
                 val rawOutput = activeEngine.createConversation(conversationConfig).use { conv ->
                     conv.sendMessage(
                         contents = Contents.of(prompt),
-                        extraContext = QWEN3_NO_THINKING_CONTEXT
+                        extraContext = extraContext
                     ).toString()
                 }
                 THINK_BLOCK_REGEX.replace(rawOutput, "").trim().takeIf { it.isNotEmpty() }
@@ -212,9 +235,21 @@ class LiteRtLmAnalyzer(
         }
     }
 
+    private fun extraContextForModel(modelFile: File): Map<String, Any> {
+        return if (modelFile.name.contains("qwen", ignoreCase = true)) {
+            QWEN3_NO_THINKING_CONTEXT
+        } else {
+            emptyMap()
+        }
+    }
+
     private fun ensureEngineLoadedLocked(modelFile: File): Engine {
         engine?.let { return it }
-        _statusMessage.value = "Running on CPU backend (Qwen3 no-think)…"
+        _statusMessage.value = if (_isLowRamModeEnabled.value) {
+            "Running on CPU • Low-RAM / Cool CPU Mode (1024 tokens)…"
+        } else {
+            "Running on CPU backend…"
+        }
         val initialized = createAndInitializeCpuEngine(modelFile)
         engine = initialized
         _isEngineActiveInMemory.value = true
@@ -222,10 +257,11 @@ class LiteRtLmAnalyzer(
     }
 
     private fun createAndInitializeCpuEngine(modelFile: File): Engine {
+        val tokenCap = if (_isLowRamModeEnabled.value) LOW_RAM_MAX_TOKENS else STANDARD_MAX_TOKENS
         val config = EngineConfig(
             modelPath = modelFile.absolutePath,
             backend = Backend.CPU(),
-            maxNumTokens = LOW_RAM_MAX_TOKENS,
+            maxNumTokens = tokenCap,
             cacheDir = context.cacheDir.absolutePath
         )
         return Engine(config).apply { initialize() }
@@ -286,7 +322,12 @@ class LiteRtLmAnalyzer(
     }
 
     private fun standbyMessage(file: File): String {
-        return "Ready (${formatBytes(file.length())}) • CPU-only, Qwen3 thinking off, auto-closes to free RAM"
+        val modeNote = if (_isLowRamModeEnabled.value) {
+            "Low-RAM / Cool CPU (1024 tok)"
+        } else {
+            "Standard CPU (2048 tok)"
+        }
+        return "Ready (${formatBytes(file.length())}) • $modeNote • Releases RAM on exit"
     }
 
     private fun formatBytes(bytes: Long): String {
@@ -301,7 +342,9 @@ class LiteRtLmAnalyzer(
     companion object {
         private const val TAG = "LiteRtLmAnalyzer"
         private const val LOW_RAM_MAX_TOKENS = 1024
-        private const val MAX_OCR_INPUT_CHARS = 1200
+        private const val STANDARD_MAX_TOKENS = 2048
+        private const val LOW_RAM_MAX_OCR_CHARS = 900
+        private const val STANDARD_MAX_OCR_CHARS = 1400
         private val QWEN3_NO_THINKING_CONTEXT: Map<String, Any> = mapOf(
             "enable_thinking" to false
         )

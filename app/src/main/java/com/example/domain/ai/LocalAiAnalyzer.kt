@@ -25,7 +25,9 @@ interface LocalAiAnalyzer {
     val loadedModelName: StateFlow<String?>
     val statusMessage: StateFlow<String?>
     val isEngineActiveInMemory: StateFlow<Boolean>
+    val isLowRamModeEnabled: StateFlow<Boolean>
 
+    suspend fun setLowRamMode(enabled: Boolean)
     suspend fun loadModel(modelFile: File): Result<Unit>
     suspend fun registerInstalledModel(modelFile: File)
     suspend fun releaseEngine()

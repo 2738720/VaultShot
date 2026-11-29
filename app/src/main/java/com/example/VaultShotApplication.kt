@@ -74,6 +74,7 @@ class VaultShotApplication : Application() {
                 requiresCharging = settings.chargeOnlyIndexing,
                 requiresBatteryNotLow = settings.pauseOnLowBattery
             )
+            container.aiAnalyzer.setLowRamMode(settings.lowRamCoolCpuMode)
             container.repository.applyExpiredHandlingPolicy()
             container.repository.restoreSavedModelIfPresent()
             container.repository.refreshDownloadedModels()
