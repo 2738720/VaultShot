@@ -56,6 +56,7 @@ data class ModelManagerUiState(
     val isImportingCustom: Boolean = false,
     val lowRamWarningTarget: LocalModelSpec? = null,
     val pendingDeleteTarget: Pair<String, Long>? = null, // fileName to sizeBytes
+    val hasCompletedInitialSetup: Boolean = true,
     val snackbarMessage: String? = null
 ) {
     val totalStorageUsedLabel: String
@@ -183,6 +184,7 @@ class ModelManagerViewModel(
             isImportingCustom = importing,
             lowRamWarningTarget = lowRamTarget,
             pendingDeleteTarget = deleteTarget,
+            hasCompletedInitialSetup = settings.hasCompletedInitialSetup,
             snackbarMessage = message
         )
     }.stateIn(
@@ -288,6 +290,11 @@ class ModelManagerViewModel(
                 isImportingCustom.value = false
             }
         }
+    }
+
+    fun completeSetupAndStartIndexing(onStarted: () -> Unit) {
+        repository.startInitialIndexingAsync()
+        onStarted()
     }
 
     fun clearSnackbar() {

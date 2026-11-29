@@ -42,7 +42,9 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.AutoAwesome
+import androidx.compose.material.icons.rounded.Bolt
 import androidx.compose.material.icons.rounded.Check
+import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.CompareArrows
@@ -50,6 +52,7 @@ import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.Dashboard
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.DocumentScanner
+import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.GridView
 import androidx.compose.material.icons.rounded.Memory
 import androidx.compose.material.icons.rounded.NotificationsActive
@@ -164,7 +167,7 @@ fun VaultScreen(
         contract = ActivityResultContracts.RequestMultiplePermissions()
     ) { results ->
         viewModel.refreshMediaPermission()
-        if (results.values.any { it }) {
+        if (results.values.any { it } && uiState.settings.hasCompletedInitialSetup) {
             viewModel.scanDeviceScreenshots()
         }
     }
@@ -596,7 +599,8 @@ fun VaultScreen(
             AnimatedVisibility(
                 visible = uiState.modelStatus == ModelStatus.NOT_INSTALLED &&
                     !dismissedModelBanner &&
-                    !uiState.isMultiSelectMode
+                    !uiState.isMultiSelectMode &&
+                    (uiState.settings.hasCompletedInitialSetup || uiState.totalVaultCount > 0)
             ) {
                 Surface(
                     onClick = onOpenModelManager,
@@ -667,11 +671,21 @@ fun VaultScreen(
 
             when {
                 uiState.totalVaultCount == 0 && !uiState.indexingProgress.isRunning -> {
-                    EmptyVaultState(
-                        hasMediaPermission = uiState.hasMediaPermission,
-                        onPrimaryAction = { triggerScanWithPermission() },
-                        modifier = Modifier.weight(1f)
-                    )
+                    if (uiState.hasMediaPermission && !uiState.settings.hasCompletedInitialSetup) {
+                        InitialIndexingSetupState(
+                            hasLocalModelReady = uiState.modelStatus == ModelStatus.READY,
+                            activeModelName = uiState.settings.installedModelName,
+                            onDownloadModelFirst = onOpenModelManager,
+                            onStartNow = { viewModel.completeSetupAndStartIndexing() },
+                            modifier = Modifier.weight(1f)
+                        )
+                    } else {
+                        EmptyVaultState(
+                            hasMediaPermission = uiState.hasMediaPermission,
+                            onPrimaryAction = { triggerScanWithPermission() },
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
                 }
 
                 uiState.screenshots.isEmpty() && !uiState.indexingProgress.isRunning -> {
@@ -1314,6 +1328,175 @@ private fun ScreenshotMasonryCard(
                             modifier = Modifier.size(13.dp)
                         )
                     }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun InitialIndexingSetupState(
+    hasLocalModelReady: Boolean,
+    activeModelName: String?,
+    onDownloadModelFirst: () -> Unit,
+    onStartNow: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    Column(
+        modifier = modifier
+            .fillMaxWidth()
+            .verticalScroll(rememberScrollState())
+            .padding(horizontal = 20.dp, vertical = 16.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.Center
+    ) {
+        Surface(
+            shape = RoundedCornerShape(24.dp),
+            color = MaterialTheme.colorScheme.surfaceContainerLow,
+            border = BorderStroke(
+                width = 1.dp,
+                color = MaterialTheme.colorScheme.primary.copy(alpha = 0.35f)
+            ),
+            tonalElevation = 2.dp,
+            modifier = Modifier
+                .fillMaxWidth()
+                .widthIn(max = 480.dp)
+                .testTag("initial_setup_card")
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(22.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                Surface(
+                    shape = CircleShape,
+                    color = MaterialTheme.colorScheme.primaryContainer,
+                    modifier = Modifier.size(56.dp)
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        Icon(
+                            imageVector = if (hasLocalModelReady) {
+                                Icons.Rounded.CheckCircle
+                            } else {
+                                Icons.Rounded.Memory
+                            },
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(28.dp)
+                        )
+                    }
+                }
+
+                Text(
+                    text = "Ready to Index Your Vault",
+                    style = MaterialTheme.typography.headlineSmall.copy(fontWeight = FontWeight.Bold),
+                    color = MaterialTheme.colorScheme.onSurface,
+                    textAlign = TextAlign.Center
+                )
+
+                Text(
+                    text = if (hasLocalModelReady) {
+                        "Local AI model (${activeModelName ?: "LiteRT-LM"}) is ready. Start indexing your screenshots with full on-device summaries, smart categories, and offline Q&A."
+                    } else {
+                        "Indexing is paused so you can optionally download a local AI model first for richer summaries and offline Q&A—or start immediately in Fast Mode and re-index anytime from Settings."
+                    },
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    textAlign = TextAlign.Center
+                )
+
+                Spacer(modifier = Modifier.height(4.dp))
+
+                if (hasLocalModelReady) {
+                    Button(
+                        onClick = onStartNow,
+                        shape = RoundedCornerShape(16.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(52.dp)
+                            .testTag("initial_setup_start_now_button")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.PlayArrow,
+                            contentDescription = null,
+                            modifier = Modifier.size(20.dp)
+                        )
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text(
+                            text = "Start Indexing Now",
+                            style = MaterialTheme.typography.labelLarge
+                        )
+                    }
+
+                    OutlinedButton(
+                        onClick = onDownloadModelFirst,
+                        shape = RoundedCornerShape(16.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(48.dp)
+                            .testTag("initial_setup_manage_models_button")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Memory,
+                            contentDescription = null,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text("Manage Local AI Models")
+                    }
+                } else {
+                    Button(
+                        onClick = onDownloadModelFirst,
+                        shape = RoundedCornerShape(16.dp),
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = MaterialTheme.colorScheme.primary,
+                            contentColor = MaterialTheme.colorScheme.onPrimary
+                        ),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(52.dp)
+                            .testTag("initial_setup_download_model_button")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Download,
+                            contentDescription = null,
+                            modifier = Modifier.size(20.dp)
+                        )
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text(
+                            text = "Download Local AI Model First",
+                            style = MaterialTheme.typography.labelLarge
+                        )
+                    }
+
+                    OutlinedButton(
+                        onClick = onStartNow,
+                        shape = RoundedCornerShape(16.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(50.dp)
+                            .testTag("initial_setup_fast_mode_button")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Bolt,
+                            contentDescription = null,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text(
+                            text = "Start Now (Fast Mode)",
+                            style = MaterialTheme.typography.labelLarge
+                        )
+                    }
+
+                    Text(
+                        text = "Fast Mode uses ML Kit OCR & local heuristics. You can download a local LLM and re-index your library anytime from Settings.",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        textAlign = TextAlign.Center
+                    )
                 }
             }
         }

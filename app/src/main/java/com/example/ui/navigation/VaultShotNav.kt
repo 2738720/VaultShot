@@ -442,7 +442,8 @@ fun VaultShotApp(
                         )
                         ModelManagerScreen(
                             viewModel = vm,
-                            onNavigateBack = { navController.popBackStack() }
+                            onNavigateBack = { navController.popBackStack() },
+                            onStartIndexingAfterSetup = { navController.popBackStack() }
                         )
                     }
 

@@ -17,8 +17,10 @@ android {
     applicationId = "com.aistudio.vaultshot.kqvrmx"
     minSdk = 24
     targetSdk = 36
-    versionCode = 2
-    versionName = "1.1.0"
+    val cliVersionCode = (project.findProperty("appVersionCode") as? String)?.toIntOrNull()
+    val cliVersionName = (project.findProperty("appVersionName") as? String)?.takeIf { it.isNotBlank() }
+    versionCode = cliVersionCode ?: 2
+    versionName = cliVersionName ?: "1.1.0"
 
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
   }

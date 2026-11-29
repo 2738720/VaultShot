@@ -37,6 +37,7 @@ import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.FolderOpen
 import androidx.compose.material.icons.rounded.Memory
+import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Smartphone
 import androidx.compose.material.icons.rounded.Storage
 import androidx.compose.material.icons.rounded.WarningAmber
@@ -88,6 +89,7 @@ import com.example.ui.viewmodel.ModelManagerViewModel
 fun ModelManagerScreen(
     viewModel: ModelManagerViewModel,
     onNavigateBack: () -> Unit,
+    onStartIndexingAfterSetup: () -> Unit = onNavigateBack,
     modifier: Modifier = Modifier
 ) {
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
@@ -185,6 +187,119 @@ fun ModelManagerScreen(
                     .navigationBarsPadding()
                     .testTag("model_catalog_list")
             ) {
+                if (!uiState.hasCompletedInitialSetup) {
+                    item(key = "initial_setup_start_banner") {
+                        val hasModelReady = uiState.activeModelName != null
+                        Surface(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .widthIn(max = 600.dp)
+                                .testTag("model_manager_start_indexing_banner"),
+                            shape = RoundedCornerShape(20.dp),
+                            color = if (hasModelReady) {
+                                MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.65f)
+                            } else {
+                                MaterialTheme.colorScheme.surfaceContainerHigh
+                            },
+                            border = BorderStroke(
+                                width = if (hasModelReady) 1.5.dp else 1.dp,
+                                color = if (hasModelReady) {
+                                    MaterialTheme.colorScheme.primary
+                                } else {
+                                    MaterialTheme.colorScheme.outlineVariant
+                                }
+                            )
+                        ) {
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(16.dp),
+                                verticalArrangement = Arrangement.spacedBy(10.dp)
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = if (hasModelReady) {
+                                            Icons.Rounded.CheckCircle
+                                        } else {
+                                            Icons.Rounded.AutoAwesome
+                                        },
+                                        contentDescription = null,
+                                        tint = MaterialTheme.colorScheme.primary,
+                                        modifier = Modifier.size(20.dp)
+                                    )
+                                    Text(
+                                        text = if (hasModelReady) {
+                                            "Model Ready — Start Indexing"
+                                        } else {
+                                            "Initial Indexing Paused"
+                                        },
+                                        style = MaterialTheme.typography.titleSmall.copy(
+                                            fontWeight = FontWeight.Bold
+                                        ),
+                                        color = MaterialTheme.colorScheme.onSurface
+                                    )
+                                }
+
+                                Text(
+                                    text = if (hasModelReady) {
+                                        "Your local model is active. Tap below to scan your vault with full on-device AI summaries and categories."
+                                    } else {
+                                        "Download or import a .litertlm model below first, or jump straight into indexing in Fast Mode anytime."
+                                    },
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+
+                                if (hasModelReady) {
+                                    Button(
+                                        onClick = {
+                                            viewModel.completeSetupAndStartIndexing(onStartIndexingAfterSetup)
+                                        },
+                                        shape = RoundedCornerShape(14.dp),
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .height(50.dp)
+                                            .testTag("model_manager_start_indexing_button")
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.PlayArrow,
+                                            contentDescription = null,
+                                            modifier = Modifier.size(20.dp)
+                                        )
+                                        Spacer(modifier = Modifier.width(8.dp))
+                                        Text(
+                                            text = "Start Indexing Now",
+                                            style = MaterialTheme.typography.labelLarge
+                                        )
+                                    }
+                                } else {
+                                    OutlinedButton(
+                                        onClick = {
+                                            viewModel.completeSetupAndStartIndexing(onStartIndexingAfterSetup)
+                                        },
+                                        shape = RoundedCornerShape(14.dp),
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .height(48.dp)
+                                            .testTag("model_manager_skip_start_button")
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.PlayArrow,
+                                            contentDescription = null,
+                                            modifier = Modifier.size(18.dp)
+                                        )
+                                        Spacer(modifier = Modifier.width(6.dp))
+                                        Text("Start Indexing Now (Fast Mode)")
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
                 item(key = "storage_summary") {
                     Surface(
                         modifier = Modifier

@@ -19,7 +19,10 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 
-class AppContainer(application: Application) {
+class AppContainer(
+    application: Application,
+    val appScope: CoroutineScope
+) {
     val database: VaultShotDatabase = VaultShotDatabase.getInstance(application)
     val preferences: VaultPreferences = VaultPreferences(application)
     val ocrEngine: MlKitOcrEngine = MlKitOcrEngine(application)
@@ -38,7 +41,8 @@ class AppContainer(application: Application) {
         ocrEngine = ocrEngine,
         imageLabeler = imageLabeler,
         aiAnalyzer = aiAnalyzer,
-        mediaScanner = mediaScanner
+        mediaScanner = mediaScanner,
+        appScope = appScope
     )
 }
 
@@ -50,16 +54,25 @@ class VaultShotApplication : Application() {
 
     override fun onCreate() {
         super.onCreate()
-        container = AppContainer(this)
+        container = AppContainer(this, appScope)
         ReminderScheduler.ensureChannel(this)
         ModelDownloadManager.ensureChannel(this)
 
         appScope.launch {
             val settings = container.preferences.settingsFlow.first()
+            val hasExistingItems = container.database.screenshotDao().getAllContentUris().isNotEmpty()
+            val setupCompleted = if (!settings.hasCompletedInitialSetup && hasExistingItems) {
+                container.preferences.setHasCompletedInitialSetup(true)
+                true
+            } else {
+                settings.hasCompletedInitialSetup
+            }
             ScreenshotIndexWorker.schedulePeriodic(
                 context = this@VaultShotApplication,
-                enabled = settings.autoIndexEnabled,
-                requiresCharging = settings.chargeOnlyIndexing
+                enabled = setupCompleted && settings.autoIndexEnabled,
+                repeatIntervalMinutes = settings.indexFrequency.minutes,
+                requiresCharging = settings.chargeOnlyIndexing,
+                requiresBatteryNotLow = settings.pauseOnLowBattery
             )
             container.repository.applyExpiredHandlingPolicy()
             container.repository.restoreSavedModelIfPresent()

@@ -1,7 +1,11 @@
 package com.example.ui.screens
 
+import android.content.Intent
 import android.content.pm.PackageManager
+import android.net.Uri
 import android.os.Build
+import android.os.PowerManager
+import android.provider.Settings
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
@@ -10,6 +14,8 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -24,7 +30,12 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
+import androidx.compose.material.icons.rounded.AutoAwesome
+import androidx.compose.material.icons.rounded.BatteryAlert
 import androidx.compose.material.icons.rounded.BatteryChargingFull
+import androidx.compose.material.icons.rounded.BatterySaver
+import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.DarkMode
 import androidx.compose.material.icons.rounded.DeleteSweep
 import androidx.compose.material.icons.rounded.DocumentScanner
@@ -34,15 +45,16 @@ import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.Memory
 import androidx.compose.material.icons.rounded.Palette
 import androidx.compose.material.icons.rounded.PhotoLibrary
+import androidx.compose.material.icons.rounded.Schedule
 import androidx.compose.material.icons.rounded.Screenshot
 import androidx.compose.material.icons.rounded.Shield
 import androidx.compose.material.icons.rounded.Translate
 import androidx.compose.material.icons.rounded.VideoLibrary
-import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -56,6 +68,7 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -71,8 +84,12 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.R
+import com.example.data.preferences.BackgroundIndexFrequency
 import com.example.data.preferences.ExpiredHandlingMode
 import com.example.domain.ai.ModelStatus
 import com.example.domain.media.MediaStoreScreenshotScanner
@@ -81,6 +98,7 @@ import com.example.ui.components.PrivacyBadgePill
 import com.example.ui.util.DateFormatters
 import com.example.ui.viewmodel.SettingsViewModel
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun SettingsScreen(
     viewModel: SettingsViewModel,
@@ -90,9 +108,45 @@ fun SettingsScreen(
 ) {
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
     val context = LocalContext.current
+    val lifecycleOwner = LocalLifecycleOwner.current
     val snackbarHostState = remember { SnackbarHostState() }
 
     var showAllPhotosWarning by remember { mutableStateOf(false) }
+
+    fun checkBatteryUnrestricted(): Boolean {
+        val pm = context.getSystemService(PowerManager::class.java)
+        return pm?.isIgnoringBatteryOptimizations(context.packageName) == true
+    }
+
+    var isBatteryUnrestricted by remember { mutableStateOf(checkBatteryUnrestricted()) }
+
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                isBatteryUnrestricted = checkBatteryUnrestricted()
+                viewModel.refreshInstalledTranslateLanguages()
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose {
+            lifecycleOwner.lifecycle.removeObserver(observer)
+        }
+    }
+
+    fun requestIgnoreBatteryOptimizations() {
+        val directIntent = Intent(
+            Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS,
+            Uri.parse("package:${context.packageName}")
+        )
+        val launched = runCatching { context.startActivity(directIntent) }.isSuccess
+        if (!launched) {
+            runCatching {
+                context.startActivity(Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS))
+            }.onFailure {
+                viewModel.showMessage("Open Android Settings → Apps → VaultShot → Battery to allow unrestricted background use")
+            }
+        }
+    }
 
     val modelFilePicker = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenDocument()
@@ -270,25 +324,171 @@ fun SettingsScreen(
                 }
 
                 SettingsSectionCard(
-                    title = "Automatic Media Indexing",
-                    icon = Icons.Rounded.DocumentScanner
+                    title = "Background Indexing",
+                    icon = Icons.Rounded.Schedule,
+                    modifier = Modifier.testTag("background_indexing_section")
                 ) {
                     SettingsSwitchRow(
-                        title = "Auto-Index Enabled Sources",
-                        subtitle = "Run on-device ML Kit OCR periodically via WorkManager",
+                        title = "Auto-run in background",
+                        subtitle = if (uiState.settings.autoIndexEnabled) {
+                            "Periodically scans enabled sources via WorkManager"
+                        } else {
+                            "Paused — only scans when you tap Scan Media Now"
+                        },
                         checked = uiState.settings.autoIndexEnabled,
                         onCheckedChange = { viewModel.setAutoIndex(it) },
                         testTag = "switch_auto_index"
                     )
+
                     HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                    Spacer(modifier = Modifier.height(10.dp))
+
+                    val frequencyEnabled = uiState.settings.autoIndexEnabled
+                    Text(
+                        text = "Check frequency",
+                        style = MaterialTheme.typography.titleSmall,
+                        color = if (frequencyEnabled) {
+                            MaterialTheme.colorScheme.onSurface
+                        } else {
+                            MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.6f)
+                        }
+                    )
+                    Text(
+                        text = "How often Android wakes VaultShot to index new items",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Spacer(modifier = Modifier.height(8.dp))
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        BackgroundIndexFrequency.entries.forEach { freq ->
+                            FilterChip(
+                                selected = uiState.settings.indexFrequency == freq,
+                                onClick = { viewModel.setIndexFrequency(freq) },
+                                enabled = frequencyEnabled,
+                                label = { Text(freq.label) },
+                                modifier = Modifier.testTag("index_freq_${freq.name.lowercase()}")
+                            )
+                        }
+                    }
+
+                    Spacer(modifier = Modifier.height(8.dp))
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+
                     SettingsSwitchRow(
-                        title = "Index Only While Charging",
-                        subtitle = "Conserve battery by running background OCR on charger",
+                        title = "Only while charging",
+                        subtitle = "Wait until your phone is plugged in before background indexing",
                         icon = Icons.Rounded.BatteryChargingFull,
                         checked = uiState.settings.chargeOnlyIndexing,
                         onCheckedChange = { viewModel.setChargeOnly(it) },
+                        enabled = frequencyEnabled,
                         testTag = "switch_charging_only"
                     )
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                    SettingsSwitchRow(
+                        title = "Pause on low battery",
+                        subtitle = "Skip background indexing whenever device battery is low",
+                        icon = Icons.Rounded.BatterySaver,
+                        checked = uiState.settings.pauseOnLowBattery,
+                        onCheckedChange = { viewModel.setPauseOnLowBattery(it) },
+                        enabled = frequencyEnabled,
+                        testTag = "switch_pause_low_battery"
+                    )
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(vertical = 10.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .padding(end = 10.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                            ) {
+                                Icon(
+                                    imageVector = if (isBatteryUnrestricted) {
+                                        Icons.Rounded.CheckCircle
+                                    } else {
+                                        Icons.Rounded.BatteryAlert
+                                    },
+                                    contentDescription = null,
+                                    tint = if (isBatteryUnrestricted) {
+                                        MaterialTheme.colorScheme.primary
+                                    } else {
+                                        MaterialTheme.colorScheme.tertiary
+                                    },
+                                    modifier = Modifier.size(20.dp)
+                                )
+                                Column {
+                                    Text(
+                                        text = "Battery Restriction",
+                                        style = MaterialTheme.typography.bodyLarge,
+                                        color = MaterialTheme.colorScheme.onSurface
+                                    )
+                                    Text(
+                                        text = if (isBatteryUnrestricted) {
+                                            "Android lets VaultShot index reliably in the background"
+                                        } else {
+                                            "System battery optimization may delay scheduled indexing"
+                                        },
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                            }
+
+                            if (isBatteryUnrestricted) {
+                                Surface(
+                                    shape = RoundedCornerShape(999.dp),
+                                    color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.7f),
+                                    border = BorderStroke(
+                                        1.dp,
+                                        MaterialTheme.colorScheme.primary.copy(alpha = 0.55f)
+                                    ),
+                                    modifier = Modifier.testTag("battery_unrestricted_badge")
+                                ) {
+                                    Text(
+                                        text = "Unrestricted (Active)",
+                                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                                        color = MaterialTheme.colorScheme.primary,
+                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
+                                    )
+                                }
+                            }
+                        }
+
+                        if (!isBatteryUnrestricted) {
+                            OutlinedButton(
+                                onClick = { requestIgnoreBatteryOptimizations() },
+                                shape = RoundedCornerShape(12.dp),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(48.dp)
+                                    .testTag("remove_battery_restriction_button")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.BatteryAlert,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                                Spacer(modifier = Modifier.width(8.dp))
+                                Text("Remove Battery Restriction")
+                            }
+                        }
+                    }
+
                     HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
                     SettingsSwitchRow(
                         title = "Prompt Lockbox for Sensitive Items",
@@ -461,6 +661,28 @@ fun SettingsScreen(
                                 Text("Deactivate")
                             }
                         }
+                    }
+
+                    Spacer(modifier = Modifier.height(10.dp))
+
+                    FilledTonalButton(
+                        onClick = { viewModel.reindexLibraryWithActiveModel() },
+                        enabled = !uiState.indexingProgress.isRunning &&
+                            uiState.modelStatus == ModelStatus.READY &&
+                            uiState.totalIndexedCount > 0,
+                        shape = RoundedCornerShape(14.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(48.dp)
+                            .testTag("reindex_with_ai_button")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.AutoAwesome,
+                            contentDescription = null,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text("Re-index Library with Active AI Model")
                     }
                 }
 
@@ -658,13 +880,14 @@ fun SettingsScreen(
 private fun SettingsSectionCard(
     title: String,
     icon: ImageVector,
+    modifier: Modifier = Modifier,
     content: @Composable ColumnScope.() -> Unit
 ) {
     Surface(
         shape = RoundedCornerShape(20.dp),
         color = MaterialTheme.colorScheme.surfaceContainerLow,
         border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.7f)),
-        modifier = Modifier.fillMaxWidth()
+        modifier = modifier.fillMaxWidth()
     ) {
         Column(modifier = Modifier.padding(16.dp)) {
             Row(
@@ -696,7 +919,8 @@ private fun SettingsSwitchRow(
     checked: Boolean,
     onCheckedChange: (Boolean) -> Unit,
     testTag: String,
-    icon: ImageVector? = null
+    icon: ImageVector? = null,
+    enabled: Boolean = true
 ) {
     Row(
         modifier = Modifier
@@ -716,7 +940,11 @@ private fun SettingsSwitchRow(
                 Icon(
                     imageVector = icon,
                     contentDescription = null,
-                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    tint = if (enabled) {
+                        MaterialTheme.colorScheme.onSurfaceVariant
+                    } else {
+                        MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.45f)
+                    },
                     modifier = Modifier.size(20.dp)
                 )
             }
@@ -724,18 +952,27 @@ private fun SettingsSwitchRow(
                 Text(
                     text = title,
                     style = MaterialTheme.typography.bodyLarge,
-                    color = MaterialTheme.colorScheme.onSurface
+                    color = if (enabled) {
+                        MaterialTheme.colorScheme.onSurface
+                    } else {
+                        MaterialTheme.colorScheme.onSurface.copy(alpha = 0.5f)
+                    }
                 )
                 Text(
                     text = subtitle,
                     style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                    color = if (enabled) {
+                        MaterialTheme.colorScheme.onSurfaceVariant
+                    } else {
+                        MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.45f)
+                    }
                 )
             }
         }
         Switch(
             checked = checked,
             onCheckedChange = onCheckedChange,
+            enabled = enabled,
             modifier = Modifier.testTag(testTag)
         )
     }

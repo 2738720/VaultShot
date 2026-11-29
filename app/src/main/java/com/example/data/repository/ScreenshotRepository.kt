@@ -6,6 +6,7 @@ import android.provider.OpenableColumns
 import com.example.data.local.ScreenshotDao
 import com.example.data.local.ScreenshotEntity
 import com.example.data.model.ScreenshotCategory
+import com.example.data.preferences.BackgroundIndexFrequency
 import com.example.data.preferences.ExpiredHandlingMode
 import com.example.data.preferences.VaultGridLayout
 import com.example.data.preferences.VaultPreferences
@@ -32,12 +33,14 @@ import com.example.domain.worker.ScreenshotIndexWorker
 import com.example.widget.VaultShotWidgetUpdater
 import java.io.File
 import java.io.FileOutputStream
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 data class IndexingProgress(
@@ -54,7 +57,8 @@ class ScreenshotRepository(
     private val ocrEngine: MlKitOcrEngine,
     private val imageLabeler: MlKitImageLabeler,
     val aiAnalyzer: LocalAiAnalyzer,
-    private val mediaScanner: MediaStoreScreenshotScanner
+    private val mediaScanner: MediaStoreScreenshotScanner,
+    private val appScope: CoroutineScope
 ) {
     val activeScreenshots: Flow<List<ScreenshotEntity>> = dao.observeActiveScreenshots()
     val archivedScreenshots: Flow<List<ScreenshotEntity>> = dao.observeArchivedScreenshots()
@@ -438,6 +442,94 @@ class ScreenshotRepository(
     }
 
     /**
+     * Re-analyzes all active items in the vault with the currently active local AI model.
+     * Closes/releases the LiteRT-LM engine immediately after completion to protect RAM.
+     */
+    suspend fun reindexLibraryWithActiveModel(): Int = withContext(Dispatchers.IO) {
+        if (aiAnalyzer.modelStatus.value != ModelStatus.READY) {
+            return@withContext 0
+        }
+        val items = dao.getAllActiveOnce()
+        if (items.isEmpty()) return@withContext 0
+
+        _indexingProgress.value = IndexingProgress(
+            isRunning = true,
+            label = "Re-indexing library with AI…",
+            processed = 0,
+            total = items.size
+        )
+
+        var updatedCount = 0
+        try {
+            items.forEachIndexed { index, current ->
+                _indexingProgress.value = IndexingProgress(
+                    isRunning = true,
+                    label = "AI re-indexing ${index + 1} of ${items.size}…",
+                    processed = index,
+                    total = items.size
+                )
+                val visualLabelsList = if (current.visualLabelList.isNotEmpty()) {
+                    current.visualLabelList
+                } else {
+                    extractVisualLabelsForEntity(current)
+                }
+                val ocrInput = current.ocrText.ifBlank {
+                    if (visualLabelsList.isNotEmpty()) {
+                        "Media ${current.displayName} showing ${visualLabelsList.take(5).joinToString(", ")}"
+                    } else {
+                        current.displayName
+                    }
+                }
+                val analysis = aiAnalyzer.analyze(
+                    ocrText = ocrInput,
+                    displayName = current.displayName,
+                    capturedAtMillis = current.capturedAtMillis
+                )
+                val sensitive = SensitiveContentClassifier.evaluate(
+                    ocrText = current.ocrText,
+                    displayName = current.displayName,
+                    summary = analysis.summary
+                ).isSensitive
+                val resolvedExpiry = analysis.expirationDateMillis ?: current.expirationDateMillis
+                val lifespan = LifespanClassifier.classify(
+                    ocrText = current.ocrText,
+                    displayName = current.displayName,
+                    summary = analysis.summary,
+                    category = analysis.category,
+                    detectedExpirationMillis = resolvedExpiry,
+                    capturedAtMillis = current.capturedAtMillis
+                )
+                val mergedTags = buildList {
+                    if (current.isVideo) add("video")
+                    addAll(analysis.tags)
+                    addAll(visualLabelsList.take(4))
+                }.distinct().take(10)
+
+                dao.update(
+                    current.copy(
+                        aiSummary = analysis.summary,
+                        category = analysis.category.name,
+                        tags = mergedTags.joinToString(", "),
+                        expirationDateMillis = resolvedExpiry,
+                        expirationLabel = analysis.expirationLabel ?: current.expirationLabel,
+                        analyzedByLlm = analysis.analyzedByLlm,
+                        isSensitive = sensitive || current.isSensitive,
+                        lifespanType = lifespan.lifespan.name,
+                        selfDestructAtMillis = lifespan.selfDestructAtMillis,
+                        visualLabels = visualLabelsList.joinToString(", ")
+                    )
+                )
+                updatedCount++
+            }
+            VaultShotWidgetUpdater.requestRefreshAll(context)
+            updatedCount
+        } finally {
+            aiAnalyzer.releaseEngine()
+            _indexingProgress.value = IndexingProgress(isRunning = false)
+        }
+    }
+
+    /**
      * Runs an offline "Ask This Image" query through the active local LiteRT-LM model on CPU
      * (thinking disabled) and immediately closes/releases the Engine to protect RAM on 4 GB devices.
      */
@@ -771,16 +863,47 @@ class ScreenshotRepository(
         preferences.setVaultGridLayout(layout)
     }
 
+    private suspend fun reschedulePeriodicWork() {
+        val current = preferences.settingsFlow.first()
+        ScreenshotIndexWorker.schedulePeriodic(
+            context = context,
+            enabled = current.hasCompletedInitialSetup && current.autoIndexEnabled,
+            repeatIntervalMinutes = current.indexFrequency.minutes,
+            requiresCharging = current.chargeOnlyIndexing,
+            requiresBatteryNotLow = current.pauseOnLowBattery
+        )
+    }
+
+    suspend fun completeInitialSetup() {
+        preferences.setHasCompletedInitialSetup(true)
+        reschedulePeriodicWork()
+    }
+
+    fun startInitialIndexingAsync() {
+        appScope.launch {
+            completeInitialSetup()
+            scanAndIndexDeviceScreenshots()
+        }
+    }
+
     suspend fun updateAutoIndex(enabled: Boolean) {
         preferences.setAutoIndexEnabled(enabled)
-        val chargeOnly = preferences.settingsFlow.first().chargeOnlyIndexing
-        ScreenshotIndexWorker.schedulePeriodic(context, enabled, chargeOnly)
+        reschedulePeriodicWork()
+    }
+
+    suspend fun updateIndexFrequency(frequency: BackgroundIndexFrequency) {
+        preferences.setBackgroundIndexFrequency(frequency)
+        reschedulePeriodicWork()
     }
 
     suspend fun updateChargeOnlyIndexing(chargeOnly: Boolean) {
         preferences.setChargeOnlyIndexing(chargeOnly)
-        val autoIndex = preferences.settingsFlow.first().autoIndexEnabled
-        ScreenshotIndexWorker.schedulePeriodic(context, autoIndex, chargeOnly)
+        reschedulePeriodicWork()
+    }
+
+    suspend fun updatePauseOnLowBattery(pauseOnLowBattery: Boolean) {
+        preferences.setPauseOnLowBattery(pauseOnLowBattery)
+        reschedulePeriodicWork()
     }
 
     suspend fun updateExpiredHandlingMode(mode: ExpiredHandlingMode) {

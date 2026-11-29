@@ -11,6 +11,7 @@ import androidx.work.WorkManager
 import androidx.work.WorkerParameters
 import com.example.VaultShotApplication
 import java.util.concurrent.TimeUnit
+import kotlinx.coroutines.flow.first
 
 class ScreenshotIndexWorker(
     appContext: Context,
@@ -19,6 +20,10 @@ class ScreenshotIndexWorker(
 
     override suspend fun doWork(): Result {
         val app = applicationContext as? VaultShotApplication ?: return Result.failure()
+        val settings = app.container.preferences.settingsFlow.first()
+        if (!settings.hasCompletedInitialSetup || !settings.autoIndexEnabled) {
+            return Result.success()
+        }
         val repo = app.container.repository
         return try {
             repo.scanAndIndexDeviceScreenshots()
@@ -38,7 +43,9 @@ class ScreenshotIndexWorker(
         fun schedulePeriodic(
             context: Context,
             enabled: Boolean,
-            requiresCharging: Boolean
+            repeatIntervalMinutes: Long = 60L,
+            requiresCharging: Boolean = false,
+            requiresBatteryNotLow: Boolean = true
         ) {
             val manager = WorkManager.getInstance(context)
             if (!enabled) {
@@ -48,11 +55,13 @@ class ScreenshotIndexWorker(
 
             val constraints = Constraints.Builder()
                 .setRequiresCharging(requiresCharging)
+                .setRequiresBatteryNotLow(requiresBatteryNotLow)
                 .build()
 
+            val interval = repeatIntervalMinutes.coerceAtLeast(15L)
             val request = PeriodicWorkRequestBuilder<ScreenshotIndexWorker>(
-                repeatInterval = 1,
-                repeatIntervalTimeUnit = TimeUnit.HOURS
+                repeatInterval = interval,
+                repeatIntervalTimeUnit = TimeUnit.MINUTES
             )
                 .setConstraints(constraints)
                 .build()
@@ -64,9 +73,14 @@ class ScreenshotIndexWorker(
             )
         }
 
-        fun enqueueImmediate(context: Context, requiresCharging: Boolean = false) {
+        fun enqueueImmediate(
+            context: Context,
+            requiresCharging: Boolean = false,
+            requiresBatteryNotLow: Boolean = true
+        ) {
             val constraints = Constraints.Builder()
                 .setRequiresCharging(requiresCharging)
+                .setRequiresBatteryNotLow(requiresBatteryNotLow)
                 .build()
             val request = OneTimeWorkRequestBuilder<ScreenshotIndexWorker>()
                 .setConstraints(constraints)

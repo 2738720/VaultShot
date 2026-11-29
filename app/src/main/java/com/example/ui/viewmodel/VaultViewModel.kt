@@ -226,6 +226,13 @@ class VaultViewModel(
         snackbarMessage.value = null
     }
 
+    fun completeSetupAndStartIndexing() {
+        viewModelScope.launch {
+            repository.completeInitialSetup()
+            scanDeviceScreenshots()
+        }
+    }
+
     fun scanDeviceScreenshots() {
         viewModelScope.launch {
             permissionRefreshTrigger.value++
@@ -240,6 +247,9 @@ class VaultViewModel(
             if (!repository.hasPermissionForEnabledSources(currentSettings)) {
                 snackbarMessage.value = "Media permission needed to scan your enabled sources"
                 return@launch
+            }
+            if (!currentSettings.hasCompletedInitialSetup) {
+                repository.completeInitialSetup()
             }
             val indexed = repository.scanAndIndexDeviceScreenshots()
             snackbarMessage.value = if (indexed > 0) {

@@ -32,14 +32,25 @@ enum class VaultGridLayout(
     COMPACT_4("Compact (4-column)", "Dense Google Photos grid", 4)
 }
 
+enum class BackgroundIndexFrequency(val minutes: Long, val label: String) {
+    EVERY_15_MIN(15L, "Every 15 minutes"),
+    EVERY_1_HOUR(60L, "Every 1 hour"),
+    EVERY_6_HOURS(360L, "Every 6 hours"),
+    EVERY_12_HOURS(720L, "Every 12 hours"),
+    DAILY(1440L, "Daily")
+}
+
 data class VaultSettingsState(
+    val hasCompletedInitialSetup: Boolean = false,
     val indexScreenshots: Boolean = true,
     val indexAllPhotos: Boolean = false,
     val indexVideos: Boolean = false,
     val lockboxAutoPromptEnabled: Boolean = true,
     val gridLayout: VaultGridLayout = VaultGridLayout.MASONRY_2,
     val autoIndexEnabled: Boolean = true,
+    val indexFrequency: BackgroundIndexFrequency = BackgroundIndexFrequency.EVERY_1_HOUR,
     val chargeOnlyIndexing: Boolean = false,
+    val pauseOnLowBattery: Boolean = true,
     val expiredHandlingMode: ExpiredHandlingMode = ExpiredHandlingMode.KEEP,
     val defaultReminderLeadHours: Int = 24,
     val darkModeEnabled: Boolean = true,
@@ -53,13 +64,16 @@ data class VaultSettingsState(
 class VaultPreferences(private val context: Context) {
 
     private object Keys {
+        val HAS_COMPLETED_INITIAL_SETUP = booleanPreferencesKey("has_completed_initial_setup")
         val INDEX_SCREENSHOTS = booleanPreferencesKey("index_screenshots")
         val INDEX_ALL_PHOTOS = booleanPreferencesKey("index_all_photos")
         val INDEX_VIDEOS = booleanPreferencesKey("index_videos")
         val LOCKBOX_AUTO_PROMPT = booleanPreferencesKey("lockbox_auto_prompt_enabled")
         val VAULT_GRID_LAYOUT = stringPreferencesKey("vault_grid_layout")
         val AUTO_INDEX = booleanPreferencesKey("auto_index_enabled")
+        val INDEX_FREQUENCY = stringPreferencesKey("background_index_frequency")
         val CHARGE_ONLY = booleanPreferencesKey("charge_only_indexing")
+        val PAUSE_ON_LOW_BATTERY = booleanPreferencesKey("pause_on_low_battery")
         val EXPIRED_MODE = stringPreferencesKey("expired_handling_mode")
         val REMINDER_LEAD_HOURS = intPreferencesKey("default_reminder_lead_hours")
         val DARK_MODE = booleanPreferencesKey("dark_mode_enabled")
@@ -77,14 +91,20 @@ class VaultPreferences(private val context: Context) {
         val layoutName = prefs[Keys.VAULT_GRID_LAYOUT] ?: VaultGridLayout.MASONRY_2.name
         val layout = VaultGridLayout.entries.firstOrNull { it.name == layoutName }
             ?: VaultGridLayout.MASONRY_2
+        val freqName = prefs[Keys.INDEX_FREQUENCY] ?: BackgroundIndexFrequency.EVERY_1_HOUR.name
+        val freq = BackgroundIndexFrequency.entries.firstOrNull { it.name == freqName }
+            ?: BackgroundIndexFrequency.EVERY_1_HOUR
         VaultSettingsState(
+            hasCompletedInitialSetup = prefs[Keys.HAS_COMPLETED_INITIAL_SETUP] ?: false,
             indexScreenshots = prefs[Keys.INDEX_SCREENSHOTS] ?: true,
             indexAllPhotos = prefs[Keys.INDEX_ALL_PHOTOS] ?: false,
             indexVideos = prefs[Keys.INDEX_VIDEOS] ?: false,
             lockboxAutoPromptEnabled = prefs[Keys.LOCKBOX_AUTO_PROMPT] ?: true,
             gridLayout = layout,
             autoIndexEnabled = prefs[Keys.AUTO_INDEX] ?: true,
+            indexFrequency = freq,
             chargeOnlyIndexing = prefs[Keys.CHARGE_ONLY] ?: false,
+            pauseOnLowBattery = prefs[Keys.PAUSE_ON_LOW_BATTERY] ?: true,
             expiredHandlingMode = mode,
             defaultReminderLeadHours = prefs[Keys.REMINDER_LEAD_HOURS] ?: 24,
             darkModeEnabled = prefs[Keys.DARK_MODE] ?: true,
@@ -94,6 +114,10 @@ class VaultPreferences(private val context: Context) {
             lastScanMillis = prefs[Keys.LAST_SCAN_MILLIS] ?: 0L,
             translateWifiOnly = prefs[Keys.TRANSLATE_WIFI_ONLY] ?: true
         )
+    }
+
+    suspend fun setHasCompletedInitialSetup(completed: Boolean) {
+        context.vaultDataStore.edit { it[Keys.HAS_COMPLETED_INITIAL_SETUP] = completed }
     }
 
     suspend fun setIndexScreenshots(enabled: Boolean) {
@@ -120,8 +144,16 @@ class VaultPreferences(private val context: Context) {
         context.vaultDataStore.edit { it[Keys.AUTO_INDEX] = enabled }
     }
 
+    suspend fun setBackgroundIndexFrequency(frequency: BackgroundIndexFrequency) {
+        context.vaultDataStore.edit { it[Keys.INDEX_FREQUENCY] = frequency.name }
+    }
+
     suspend fun setChargeOnlyIndexing(enabled: Boolean) {
         context.vaultDataStore.edit { it[Keys.CHARGE_ONLY] = enabled }
+    }
+
+    suspend fun setPauseOnLowBattery(enabled: Boolean) {
+        context.vaultDataStore.edit { it[Keys.PAUSE_ON_LOW_BATTERY] = enabled }
     }
 
     suspend fun setExpiredHandlingMode(mode: ExpiredHandlingMode) {

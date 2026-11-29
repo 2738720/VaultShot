@@ -1,6 +1,6 @@
 ## What's New
 
-- **Translation Languages Manager:** Added a dedicated **Translation Languages** screen in Settings showing how many offline packs are installed and their estimated storage (~30 MB each). Zero language packs are bundled inside the APK.
-- **1-Tap Download & Delete:** Search all 59 ML Kit languages, see downloaded packs pinned at the top, grab new ones with a single tap, or remove old packs anytime to free space (with a safeguard keeping English installed while other packs depend on it).
-- **Wi-Fi Only Control:** Added a persistent **Download over Wi-Fi only** toggle (on by default) so offline language packs won't eat through mobile data.
-- **Offline Smart Translate Overlay:** Tap **Translate** on any screenshot or photo to auto-detect its language, blend translated text right over the image, press-and-hold to peek at the original, or copy/share/save a translated copy.
+- **First-Launch Model Setup:** Fresh installs now pause initial indexing right after you grant media access, letting you grab a local AI model first or jump straight into Fast Mode and re-index your library later from Settings.
+- **Background Indexing & Battery Controls:** New Background Indexing settings let you turn background runs on or off, pick a check interval (15 minutes up to daily), restrict runs to charging, pause on low battery, and remove Android's battery restriction with one tap.
+- **Re-index with Local AI:** Downloaded a model after your first scan? There's now a **Re-index Library with Active AI Model** button in Settings to refresh summaries and categories across your vault.
+- **Automatic Release Versioning:** GitHub Actions now auto-bumps patch versions from git tags (`v1.1.x`) for split ARM64/ARM32 release builds and skips unnecessary releases when only docs or the README change.

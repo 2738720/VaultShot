@@ -4,6 +4,7 @@ import android.net.Uri
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
+import com.example.data.preferences.BackgroundIndexFrequency
 import com.example.data.preferences.ExpiredHandlingMode
 import com.example.data.preferences.VaultSettingsState
 import com.example.data.repository.IndexingProgress
@@ -137,9 +138,22 @@ class SettingsViewModel(
         }
     }
 
+    fun setIndexFrequency(frequency: BackgroundIndexFrequency) {
+        viewModelScope.launch {
+            repository.updateIndexFrequency(frequency)
+            snackbarMessage.value = "Background check set to ${frequency.label}"
+        }
+    }
+
     fun setChargeOnly(enabled: Boolean) {
         viewModelScope.launch {
             repository.updateChargeOnlyIndexing(enabled)
+        }
+    }
+
+    fun setPauseOnLowBattery(enabled: Boolean) {
+        viewModelScope.launch {
+            repository.updatePauseOnLowBattery(enabled)
         }
     }
 
@@ -192,6 +206,26 @@ class SettingsViewModel(
         }
     }
 
+    fun reindexLibraryWithActiveModel() {
+        viewModelScope.launch {
+            if (uiState.value.indexingProgress.isRunning) return@launch
+            if (uiState.value.modelStatus != ModelStatus.READY) {
+                snackbarMessage.value = "Download and activate a local AI model first"
+                return@launch
+            }
+            if (uiState.value.totalIndexedCount == 0) {
+                snackbarMessage.value = "No indexed items in your vault yet"
+                return@launch
+            }
+            val count = repository.reindexLibraryWithActiveModel()
+            snackbarMessage.value = if (count > 0) {
+                "Re-indexed $count item${if (count == 1) "" else "s"} with local AI"
+            } else {
+                "Nothing to re-index"
+            }
+        }
+    }
+
     fun scanNow() {
         viewModelScope.launch {
             val currentSettings = uiState.value.settings
@@ -205,6 +239,9 @@ class SettingsViewModel(
             if (!repository.hasPermissionForEnabledSources(currentSettings)) {
                 snackbarMessage.value = "Grant media access first to scan selected sources"
                 return@launch
+            }
+            if (!currentSettings.hasCompletedInitialSetup) {
+                repository.completeInitialSetup()
             }
             val count = repository.scanAndIndexDeviceScreenshots()
             snackbarMessage.value = if (count > 0) {

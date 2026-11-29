@@ -4,6 +4,9 @@ on:
   push:
     branches:
       - main
+    paths-ignore:
+      - 'README.md'
+      - 'docs/**'
   workflow_dispatch:
 
 permissions:
@@ -16,6 +19,8 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
 
       - name: Set up JDK 17
         uses: actions/setup-java@v4
@@ -35,15 +40,31 @@ jobs:
           cp debug.keystore my-upload-key.jks
           keytool -changealias -keystore my-upload-key.jks -storepass android -alias androiddebugkey -destalias upload -keypass android
 
-      - name: Extract app version
+      - name: Compute next semantic version
         run: |
-          APP_VERSION=$(grep -E 'versionName\s*=' app/build.gradle.kts | head -n 1 | sed -E 's/.*"([^"]+)".*/\1/')
-          if [ -z "$APP_VERSION" ]; then
-            echo "Failed to extract versionName from app/build.gradle.kts"
+          git fetch --tags --force
+          BASE_VERSION=$(grep -E '^\s*versionName\s*=' app/build.gradle.kts | head -n 1 | sed -E 's/.*"([^"]+)".*/\1/')
+          if [ -z "$BASE_VERSION" ]; then
+            echo "Failed to extract base versionName from app/build.gradle.kts"
             exit 1
           fi
+          MAJOR_MINOR=$(echo "$BASE_VERSION" | awk -F. '{print $1 "." $2}')
+          LATEST_TAG=$(git tag --list "v${MAJOR_MINOR}.*" --sort=-v:refname | head -n 1)
+          if [ -n "$LATEST_TAG" ]; then
+            LATEST_PATCH=$(echo "${LATEST_TAG#v}" | awk -F. '{print $3}')
+            if [[ "$LATEST_PATCH" =~ ^[0-9]+$ ]]; then
+              NEXT_PATCH=$((LATEST_PATCH + 1))
+            else
+              NEXT_PATCH=1
+            fi
+            APP_VERSION="${MAJOR_MINOR}.${NEXT_PATCH}"
+          else
+            APP_VERSION="$BASE_VERSION"
+          fi
+          APP_VERSION_CODE=$(( ${{ github.run_number }} + 10 ))
           echo "APP_VERSION=$APP_VERSION" >> "$GITHUB_ENV"
-          echo "Detected versionName: $APP_VERSION"
+          echo "APP_VERSION_CODE=$APP_VERSION_CODE" >> "$GITHUB_ENV"
+          echo "Resolved release version: v$APP_VERSION (versionCode=$APP_VERSION_CODE, latest tag: ${LATEST_TAG:-none})"
 
       - name: Set up Gradle
         uses: gradle/actions/setup-gradle@v4
@@ -63,7 +84,9 @@ jobs:
           KEY_PASSWORD: android
         run: |
           chmod +x gradlew
-          ./gradlew assembleRelease
+          ./gradlew assembleRelease \
+            -PappVersionName="${{ env.APP_VERSION }}" \
+            -PappVersionCode="${{ env.APP_VERSION_CODE }}"
           cp app/build/outputs/apk/release/app-arm64-v8a-release.apk "VaultShot-v${{ env.APP_VERSION }}-arm64.apk"
           cp app/build/outputs/apk/release/app-armeabi-v7a-release.apk "VaultShot-v${{ env.APP_VERSION }}-arm32.apk"
 
