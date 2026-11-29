@@ -55,5 +55,5 @@ jobs:
         with:
           tag_name: v1.0.${{ github.run_number }}
           name: VaultShot v1.0.${{ github.run_number }}
-          generate_release_notes: true
+          body_path: RELEASE_NOTES.md
           files: VaultShot-v1.0.${{ github.run_number }}.apk
