@@ -1,10 +1,12 @@
 package com.example.ui.viewmodel
 
+import android.content.IntentSender
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
 import com.example.data.local.ScreenshotEntity
 import com.example.data.model.VaultFilter
+import com.example.data.preferences.VaultGridLayout
 import com.example.data.preferences.VaultSettingsState
 import com.example.data.repository.IndexingProgress
 import com.example.data.repository.ScreenshotRepository
@@ -25,16 +27,24 @@ data class VaultUiState(
     val searchQuery: String = "",
     val selectedFilter: VaultFilter = VaultFilter.ALL,
     val screenshots: List<ScreenshotEntity> = emptyList(),
-    val selectedCompareIds: List<Long> = emptyList(),
+    val selectedIds: List<Long> = emptyList(),
     val totalVaultCount: Int = 0,
     val indexingProgress: IndexingProgress = IndexingProgress(),
     val modelStatus: ModelStatus = ModelStatus.NOT_INSTALLED,
     val settings: VaultSettingsState = VaultSettingsState(),
     val hasMediaPermission: Boolean = false,
+    val isDeletingSelection: Boolean = false,
     val snackbarMessage: String? = null
 ) {
-    val isCompareSelectionMode: Boolean
-        get() = selectedCompareIds.isNotEmpty()
+    val isMultiSelectMode: Boolean
+        get() = selectedIds.isNotEmpty()
+
+    val selectedItems: List<ScreenshotEntity>
+        get() {
+            if (selectedIds.isEmpty()) return emptyList()
+            val byId = screenshots.associateBy { it.id }
+            return selectedIds.mapNotNull { byId[it] }
+        }
 }
 
 @OptIn(ExperimentalCoroutinesApi::class)
@@ -43,10 +53,13 @@ class VaultViewModel(
 ) : ViewModel() {
 
     private val searchQuery = MutableStateFlow("")
+    private val selectedIds = MutableStateFlow<List<Long>>(emptyList())
     private val selectedFilter = MutableStateFlow(VaultFilter.ALL)
-    private val selectedCompareIds = MutableStateFlow<List<Long>>(emptyList())
     private val permissionRefreshTrigger = MutableStateFlow(0)
+    private val isDeletingSelection = MutableStateFlow(false)
     private val snackbarMessage = MutableStateFlow<String?>(null)
+
+    private var pendingDeleteIds: List<Long> = emptyList()
 
     private val searchResultsFlow = combine(
         searchQuery,
@@ -72,7 +85,8 @@ class VaultViewModel(
         repository.aiAnalyzer.modelStatus,
         repository.settings,
         permissionRefreshTrigger,
-        selectedCompareIds,
+        selectedIds,
+        isDeletingSelection,
         snackbarMessage
     ) { values ->
         val query = values[0] as String
@@ -85,8 +99,9 @@ class VaultViewModel(
         val modelStatus = values[5] as ModelStatus
         val settings = values[6] as VaultSettingsState
         @Suppress("UNCHECKED_CAST")
-        val compareIds = values[8] as List<Long>
-        val message = values[9] as String?
+        val chosenIds = values[8] as List<Long>
+        val deleting = values[9] as Boolean
+        val message = values[10] as String?
 
         val filtered = when (filter) {
             VaultFilter.ALL -> searched
@@ -100,18 +115,19 @@ class VaultViewModel(
         }
 
         val activeIdSet = allActive.mapTo(HashSet()) { it.id }
-        val validCompareIds = compareIds.filter { it in activeIdSet }
+        val validSelection = chosenIds.filter { it in activeIdSet }
 
         VaultUiState(
             searchQuery = query,
             selectedFilter = filter,
             screenshots = filtered,
-            selectedCompareIds = validCompareIds,
+            selectedIds = validSelection,
             totalVaultCount = allActive.size,
             indexingProgress = progress,
             modelStatus = modelStatus,
             settings = settings,
             hasMediaPermission = repository.hasPermissionForEnabledSources(settings),
+            isDeletingSelection = deleting,
             snackbarMessage = message
         )
     }.stateIn(
@@ -128,19 +144,78 @@ class VaultViewModel(
         selectedFilter.value = filter
     }
 
-    fun toggleCompareSelection(id: Long) {
-        val current = selectedCompareIds.value
-        if (id in current) {
-            selectedCompareIds.update { it.filterNot { existing -> existing == id } }
-        } else if (current.size >= 3) {
-            snackbarMessage.value = "You can compare up to 3 items at once"
-        } else {
-            selectedCompareIds.update { it + id }
+    fun updateGridLayout(layout: VaultGridLayout) {
+        viewModelScope.launch {
+            repository.updateVaultGridLayout(layout)
         }
     }
 
-    fun clearCompareSelection() {
-        selectedCompareIds.value = emptyList()
+    fun toggleSelection(id: Long) {
+        selectedIds.update { current ->
+            if (id in current) {
+                current.filterNot { it == id }
+            } else {
+                current + id
+            }
+        }
+    }
+
+    fun clearSelection() {
+        selectedIds.value = emptyList()
+    }
+
+    fun requestDeleteSelected(onLaunchIntentSender: (IntentSender) -> Unit) {
+        val items = uiState.value.selectedItems
+        if (items.isEmpty() || isDeletingSelection.value) return
+
+        viewModelScope.launch {
+            isDeletingSelection.value = true
+            try {
+                val prep = repository.prepareBatchMediaDelete(items)
+                val immediateIds = (prep.legacyDeletedIds + prep.alreadyMissingIds).distinct()
+                if (immediateIds.isNotEmpty()) {
+                    repository.finalizeBatchDelete(immediateIds)
+                    selectedIds.update { list -> list.filterNot { it in immediateIds } }
+                }
+
+                if (prep.intentSender != null && prep.pendingConfirmationIds.isNotEmpty()) {
+                    pendingDeleteIds = prep.pendingConfirmationIds
+                    onLaunchIntentSender(prep.intentSender)
+                } else {
+                    isDeletingSelection.value = false
+                    clearSelection()
+                    if (immediateIds.isNotEmpty()) {
+                        snackbarMessage.value = "Deleted ${immediateIds.size} item${if (immediateIds.size == 1) "" else "s"}"
+                    }
+                }
+            } catch (e: Exception) {
+                isDeletingSelection.value = false
+                snackbarMessage.value = "Could not delete items: ${e.message ?: "error"}"
+            }
+        }
+    }
+
+    fun onBatchDeleteResult(confirmed: Boolean) {
+        val ids = pendingDeleteIds
+        pendingDeleteIds = emptyList()
+
+        viewModelScope.launch {
+            try {
+                if (confirmed && ids.isNotEmpty()) {
+                    repository.finalizeBatchDelete(ids)
+                    clearSelection()
+                    snackbarMessage.value = "Deleted ${ids.size} item${if (ids.size == 1) "" else "s"}"
+                } else if (!confirmed) {
+                    snackbarMessage.value = "Deletion cancelled"
+                }
+            } finally {
+                isDeletingSelection.value = false
+            }
+        }
+    }
+
+    fun showMessage(message: String) {
+        snackbarMessage.value = message
     }
 
     fun refreshMediaPermission() {

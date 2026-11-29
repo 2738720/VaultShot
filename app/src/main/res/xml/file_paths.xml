@@ -3,4 +3,7 @@
     <cache-path
         name="redacted_shares"
         path="redacted_shares/" />
+    <files-path
+        name="lockbox"
+        path="lockbox/" />
 </paths>

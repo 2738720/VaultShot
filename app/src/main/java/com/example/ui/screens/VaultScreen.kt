@@ -1,8 +1,10 @@
 package com.example.ui.screens
 
+import android.app.Activity
 import android.content.pm.PackageManager
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.IntentSenderRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
@@ -27,6 +29,9 @@ import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.staggeredgrid.LazyVerticalStaggeredGrid
 import androidx.compose.foundation.lazy.staggeredgrid.StaggeredGridCells
@@ -37,21 +42,30 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.AutoAwesome
+import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.CompareArrows
+import androidx.compose.material.icons.rounded.ContentCopy
+import androidx.compose.material.icons.rounded.Dashboard
+import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.DocumentScanner
+import androidx.compose.material.icons.rounded.GridView
 import androidx.compose.material.icons.rounded.Memory
 import androidx.compose.material.icons.rounded.NotificationsActive
 import androidx.compose.material.icons.rounded.PhotoLibrary
 import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.rounded.Schedule
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.SearchOff
-import com.example.domain.ai.ModelStatus
+import androidx.compose.material.icons.rounded.ViewComfy
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledTonalIconButton
 import androidx.compose.material3.FilterChip
@@ -99,6 +113,9 @@ import coil.request.ImageRequest
 import com.example.R
 import com.example.data.local.ScreenshotEntity
 import com.example.data.model.VaultFilter
+import com.example.data.preferences.VaultGridLayout
+import com.example.domain.ai.ModelStatus
+import com.example.domain.media.MediaClipboardHelper
 import com.example.domain.media.MediaStoreScreenshotScanner
 import com.example.ui.components.CategoryBadgePill
 import com.example.ui.components.CountdownPill
@@ -130,9 +147,10 @@ fun VaultScreen(
     val snackbarHostState = remember { SnackbarHostState() }
     var searchExpanded by rememberSaveable { mutableStateOf(false) }
     var dismissedModelBanner by rememberSaveable { mutableStateOf(false) }
+    var showLayoutMenu by remember { mutableStateOf(false) }
 
-    BackHandler(enabled = uiState.isCompareSelectionMode) {
-        viewModel.clearCompareSelection()
+    BackHandler(enabled = uiState.isMultiSelectMode) {
+        viewModel.clearSelection()
     }
 
     val mediaPermissionLauncher = rememberLauncherForActivityResult(
@@ -142,6 +160,12 @@ fun VaultScreen(
         if (results.values.any { it }) {
             viewModel.scanDeviceScreenshots()
         }
+    }
+
+    val batchDeleteLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.StartIntentSenderForResult()
+    ) { result ->
+        viewModel.onBatchDeleteResult(result.resultCode == Activity.RESULT_OK)
     }
 
     LaunchedEffect(Unit) {
@@ -169,6 +193,7 @@ fun VaultScreen(
 
     val primaryGlow = MaterialTheme.colorScheme.primary.copy(alpha = 0.14f)
     val secondaryGlow = MaterialTheme.colorScheme.secondary.copy(alpha = 0.08f)
+    val currentLayout = uiState.settings.gridLayout
 
     Box(
         modifier = modifier
@@ -200,197 +225,320 @@ fun VaultScreen(
                 .fillMaxSize()
                 .statusBarsPadding()
         ) {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 16.dp, vertical = 10.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween
-            ) {
-                Column(modifier = Modifier.weight(1f)) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(10.dp)
-                    ) {
-                        Text(
-                            text = stringResource(R.string.app_name),
-                            style = MaterialTheme.typography.headlineMedium,
-                            color = MaterialTheme.colorScheme.onBackground
+            if (uiState.isMultiSelectMode) {
+                MultiSelectTopActionBar(
+                    selectedCount = uiState.selectedIds.size,
+                    isDeleting = uiState.isDeletingSelection,
+                    onCancel = { viewModel.clearSelection() },
+                    onCopy = {
+                        val copied = MediaClipboardHelper.copyMediaToClipboard(
+                            context,
+                            uiState.selectedItems
                         )
-                        PrivacyBadgePill(compact = true)
-                    }
-                    Spacer(modifier = Modifier.height(2.dp))
-                    Text(
-                        text = if (uiState.totalVaultCount == 0) {
-                            "Offline AI Screenshot Memory"
+                        viewModel.clearSelection()
+                        viewModel.showMessage(
+                            when {
+                                copied <= 0 -> "Unable to copy selected items"
+                                copied == 1 -> "Copied to clipboard"
+                                else -> "Copied $copied items to clipboard"
+                            }
+                        )
+                    },
+                    onCompare = {
+                        val ids = uiState.selectedIds
+                        if (ids.size in 2..3) {
+                            viewModel.clearSelection()
+                            onCompareItems(ids)
                         } else {
-                            "${uiState.totalVaultCount} indexed locally • FTS4 + On-Device AI"
-                        },
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                }
-
-                FilledTonalIconButton(
-                    onClick = { triggerScanWithPermission() },
+                            viewModel.showMessage("Select 2 or 3 items to compare")
+                        }
+                    },
+                    onDelete = {
+                        viewModel.requestDeleteSelected { sender ->
+                            batchDeleteLauncher.launch(IntentSenderRequest.Builder(sender).build())
+                        }
+                    }
+                )
+            } else {
+                Row(
                     modifier = Modifier
-                        .size(48.dp)
-                        .testTag("header_scan_button"),
-                    colors = IconButtonDefaults.filledTonalIconButtonColors(
-                        containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
-                        contentColor = MaterialTheme.colorScheme.primary
-                    )
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
                 ) {
-                    Icon(
-                        imageVector = Icons.Rounded.DocumentScanner,
-                        contentDescription = stringResource(R.string.action_scan_screenshots)
-                    )
-                }
-            }
-
-            SearchBar(
-                inputField = {
-                    SearchBarDefaults.InputField(
-                        query = uiState.searchQuery,
-                        onQueryChange = { viewModel.onSearchQueryChange(it) },
-                        onSearch = { searchExpanded = false },
-                        expanded = searchExpanded,
-                        onExpandedChange = { searchExpanded = it },
-                        placeholder = {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
                             Text(
-                                text = stringResource(R.string.search_placeholder),
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
+                                text = stringResource(R.string.app_name),
+                                style = MaterialTheme.typography.headlineMedium,
+                                color = MaterialTheme.colorScheme.onBackground
                             )
-                        },
-                        leadingIcon = {
-                            Icon(
-                                imageVector = Icons.Rounded.Search,
-                                contentDescription = "Search screenshots",
-                                tint = MaterialTheme.colorScheme.primary
-                            )
-                        },
-                        trailingIcon = {
-                            if (uiState.searchQuery.isNotEmpty()) {
-                                IconButton(
-                                    onClick = {
-                                        viewModel.onSearchQueryChange("")
-                                        searchExpanded = false
-                                    },
-                                    modifier = Modifier.testTag("clear_search_button")
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Rounded.Close,
-                                        contentDescription = "Clear search"
+                            PrivacyBadgePill(compact = true)
+                        }
+                        Spacer(modifier = Modifier.height(2.dp))
+                        Text(
+                            text = if (uiState.totalVaultCount == 0) {
+                                "Offline AI Screenshot Memory"
+                            } else {
+                                "${uiState.totalVaultCount} indexed locally • FTS4 + On-Device AI"
+                            },
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Box {
+                            val layoutIcon = when (currentLayout) {
+                                VaultGridLayout.MASONRY_2 -> Icons.Rounded.Dashboard
+                                VaultGridLayout.COMFORTABLE_3 -> Icons.Rounded.GridView
+                                VaultGridLayout.COMPACT_4 -> Icons.Rounded.ViewComfy
+                            }
+                            FilledTonalIconButton(
+                                onClick = { showLayoutMenu = true },
+                                modifier = Modifier
+                                    .size(48.dp)
+                                    .testTag("vault_layout_switcher_button"),
+                                colors = IconButtonDefaults.filledTonalIconButtonColors(
+                                    containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+                                    contentColor = MaterialTheme.colorScheme.onSurface
+                                )
+                            ) {
+                                Icon(
+                                    imageVector = layoutIcon,
+                                    contentDescription = "Switch feed layout"
+                                )
+                            }
+
+                            DropdownMenu(
+                                expanded = showLayoutMenu,
+                                onDismissRequest = { showLayoutMenu = false }
+                            ) {
+                                VaultGridLayout.entries.forEach { layout ->
+                                    val icon = when (layout) {
+                                        VaultGridLayout.MASONRY_2 -> Icons.Rounded.Dashboard
+                                        VaultGridLayout.COMFORTABLE_3 -> Icons.Rounded.GridView
+                                        VaultGridLayout.COMPACT_4 -> Icons.Rounded.ViewComfy
+                                    }
+                                    val isSelected = layout == currentLayout
+                                    DropdownMenuItem(
+                                        text = {
+                                            Column {
+                                                Text(
+                                                    text = layout.label,
+                                                    style = MaterialTheme.typography.bodyMedium.copy(
+                                                        fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Normal
+                                                    )
+                                                )
+                                                Text(
+                                                    text = layout.subtitle,
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                                )
+                                            }
+                                        },
+                                        leadingIcon = {
+                                            Icon(
+                                                imageVector = icon,
+                                                contentDescription = null,
+                                                tint = if (isSelected) {
+                                                    MaterialTheme.colorScheme.primary
+                                                } else {
+                                                    MaterialTheme.colorScheme.onSurfaceVariant
+                                                }
+                                            )
+                                        },
+                                        trailingIcon = if (isSelected) {
+                                            {
+                                                Icon(
+                                                    imageVector = Icons.Rounded.Check,
+                                                    contentDescription = "Selected",
+                                                    tint = MaterialTheme.colorScheme.primary,
+                                                    modifier = Modifier.size(18.dp)
+                                                )
+                                            }
+                                        } else null,
+                                        onClick = {
+                                            viewModel.updateGridLayout(layout)
+                                            showLayoutMenu = false
+                                        },
+                                        modifier = Modifier.testTag("layout_option_${layout.name.lowercase()}")
                                     )
                                 }
                             }
-                        },
-                        modifier = Modifier.testTag("vault_search_input")
-                    )
-                },
-                expanded = searchExpanded,
-                onExpandedChange = { searchExpanded = it },
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = if (searchExpanded) 0.dp else 16.dp),
-                shape = RoundedCornerShape(20.dp),
-                colors = SearchBarDefaults.colors(
-                    containerColor = MaterialTheme.colorScheme.surfaceContainer,
-                    dividerColor = MaterialTheme.colorScheme.outlineVariant
-                )
-            ) {
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(16.dp),
-                    verticalArrangement = Arrangement.spacedBy(12.dp)
-                ) {
-                    Text(
-                        text = "Try natural-language queries",
-                        style = MaterialTheme.typography.labelMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                    LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        items(QUICK_SEARCH_PROMPTS) { prompt ->
-                            SuggestionChip(
-                                onClick = {
-                                    viewModel.onSearchQueryChange(prompt)
-                                    searchExpanded = false
-                                },
-                                label = { Text(prompt) },
-                                icon = {
-                                    Icon(
-                                        imageVector = Icons.Rounded.Search,
-                                        contentDescription = null,
-                                        modifier = Modifier.size(16.dp)
-                                    )
-                                },
-                                colors = SuggestionChipDefaults.suggestionChipColors(
-                                    containerColor = MaterialTheme.colorScheme.surfaceContainerHigh
-                                )
+                        }
+
+                        FilledTonalIconButton(
+                            onClick = { triggerScanWithPermission() },
+                            modifier = Modifier
+                                .size(48.dp)
+                                .testTag("header_scan_button"),
+                            colors = IconButtonDefaults.filledTonalIconButtonColors(
+                                containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+                                contentColor = MaterialTheme.colorScheme.primary
+                            )
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.DocumentScanner,
+                                contentDescription = stringResource(R.string.action_scan_screenshots)
                             )
                         }
                     }
+                }
+            }
 
-                    if (uiState.screenshots.isNotEmpty() && uiState.searchQuery.isNotBlank()) {
-                        Text(
-                            text = "${uiState.screenshots.size} matching result${if (uiState.screenshots.size == 1) "" else "s"}",
-                            style = MaterialTheme.typography.labelMedium,
-                            color = MaterialTheme.colorScheme.primary
+            if (!uiState.isMultiSelectMode) {
+                SearchBar(
+                    inputField = {
+                        SearchBarDefaults.InputField(
+                            query = uiState.searchQuery,
+                            onQueryChange = { viewModel.onSearchQueryChange(it) },
+                            onSearch = { searchExpanded = false },
+                            expanded = searchExpanded,
+                            onExpandedChange = { searchExpanded = it },
+                            placeholder = {
+                                Text(
+                                    text = stringResource(R.string.search_placeholder),
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            },
+                            leadingIcon = {
+                                Icon(
+                                    imageVector = Icons.Rounded.Search,
+                                    contentDescription = "Search screenshots",
+                                    tint = MaterialTheme.colorScheme.primary
+                                )
+                            },
+                            trailingIcon = {
+                                if (uiState.searchQuery.isNotEmpty()) {
+                                    IconButton(
+                                        onClick = {
+                                            viewModel.onSearchQueryChange("")
+                                            searchExpanded = false
+                                        },
+                                        modifier = Modifier.testTag("clear_search_button")
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.Close,
+                                            contentDescription = "Clear search"
+                                        )
+                                    }
+                                }
+                            },
+                            modifier = Modifier.testTag("vault_search_input")
                         )
-                        uiState.screenshots.take(4).forEach { match ->
-                            Surface(
-                                onClick = {
-                                    searchExpanded = false
-                                    onScreenshotClick(match.id)
-                                },
-                                shape = RoundedCornerShape(14.dp),
-                                color = MaterialTheme.colorScheme.surfaceContainerHigh
-                            ) {
-                                Row(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .padding(10.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(12.dp)
-                                ) {
-                                    AsyncImage(
-                                        model = ImageRequest.Builder(context)
-                                            .data(match.previewUri)
-                                            .crossfade(true)
-                                            .build(),
-                                        contentDescription = match.displayName,
-                                        contentScale = ContentScale.Crop,
-                                        modifier = Modifier
-                                            .size(48.dp)
-                                            .clip(RoundedCornerShape(10.dp))
+                    },
+                    expanded = searchExpanded,
+                    onExpandedChange = { searchExpanded = it },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = if (searchExpanded) 0.dp else 16.dp),
+                    shape = RoundedCornerShape(20.dp),
+                    colors = SearchBarDefaults.colors(
+                        containerColor = MaterialTheme.colorScheme.surfaceContainer,
+                        dividerColor = MaterialTheme.colorScheme.outlineVariant
+                    )
+                ) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(16.dp),
+                        verticalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        Text(
+                            text = "Try natural-language queries",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            items(QUICK_SEARCH_PROMPTS) { prompt ->
+                                SuggestionChip(
+                                    onClick = {
+                                        viewModel.onSearchQueryChange(prompt)
+                                        searchExpanded = false
+                                    },
+                                    label = { Text(prompt) },
+                                    icon = {
+                                        Icon(
+                                            imageVector = Icons.Rounded.Search,
+                                            contentDescription = null,
+                                            modifier = Modifier.size(16.dp)
+                                        )
+                                    },
+                                    colors = SuggestionChipDefaults.suggestionChipColors(
+                                        containerColor = MaterialTheme.colorScheme.surfaceContainerHigh
                                     )
-                                    Column(modifier = Modifier.weight(1f)) {
-                                        Text(
-                                            text = match.aiSummary,
-                                            style = MaterialTheme.typography.bodyMedium,
-                                            maxLines = 2,
-                                            overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                        }
+
+                        if (uiState.screenshots.isNotEmpty() && uiState.searchQuery.isNotBlank()) {
+                            Text(
+                                text = "${uiState.screenshots.size} matching result${if (uiState.screenshots.size == 1) "" else "s"}",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = MaterialTheme.colorScheme.primary
+                            )
+                            uiState.screenshots.take(4).forEach { match ->
+                                Surface(
+                                    onClick = {
+                                        searchExpanded = false
+                                        onScreenshotClick(match.id)
+                                    },
+                                    shape = RoundedCornerShape(14.dp),
+                                    color = MaterialTheme.colorScheme.surfaceContainerHigh
+                                ) {
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(10.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(12.dp)
+                                    ) {
+                                        AsyncImage(
+                                            model = ImageRequest.Builder(context)
+                                                .data(match.previewUri)
+                                                .crossfade(true)
+                                                .build(),
+                                            contentDescription = match.displayName,
+                                            contentScale = ContentScale.Crop,
+                                            modifier = Modifier
+                                                .size(48.dp)
+                                                .clip(RoundedCornerShape(10.dp))
                                         )
-                                        Text(
-                                            text = if (match.isVideo && match.durationMillis != null) {
-                                                "${match.categoryEnum.displayName} • Video ${DateFormatters.formatDuration(match.durationMillis)}"
-                                            } else {
-                                                match.categoryEnum.displayName
-                                            },
-                                            style = MaterialTheme.typography.labelSmall,
-                                            color = match.categoryEnum.accentColor
-                                        )
+                                        Column(modifier = Modifier.weight(1f)) {
+                                            Text(
+                                                text = match.aiSummary,
+                                                style = MaterialTheme.typography.bodyMedium,
+                                                maxLines = 2,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                            Text(
+                                                text = if (match.isVideo && match.durationMillis != null) {
+                                                    "${match.categoryEnum.displayName} • Video ${DateFormatters.formatDuration(match.durationMillis)}"
+                                                } else {
+                                                    match.categoryEnum.displayName
+                                                },
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = match.categoryEnum.accentColor
+                                            )
+                                        }
                                     }
                                 }
                             }
                         }
                     }
                 }
-            }
 
-            Spacer(modifier = Modifier.height(10.dp))
+                Spacer(modifier = Modifier.height(10.dp))
+            }
 
             LazyRow(
                 contentPadding = PaddingValues(horizontal = 16.dp),
@@ -439,7 +587,9 @@ fun VaultScreen(
             IndexingBanner(progress = uiState.indexingProgress)
 
             AnimatedVisibility(
-                visible = uiState.modelStatus == ModelStatus.NOT_INSTALLED && !dismissedModelBanner
+                visible = uiState.modelStatus == ModelStatus.NOT_INSTALLED &&
+                    !dismissedModelBanner &&
+                    !uiState.isMultiSelectMode
             ) {
                 Surface(
                     onClick = onOpenModelManager,
@@ -530,117 +680,124 @@ fun VaultScreen(
 
                 else -> {
                     BoxWithConstraints(modifier = Modifier.weight(1f)) {
-                        val columns = if (maxWidth >= 680.dp) 3 else 2
-                        LazyVerticalStaggeredGrid(
-                            columns = StaggeredGridCells.Fixed(columns),
-                            contentPadding = PaddingValues(
-                                start = 16.dp,
-                                end = 16.dp,
-                                top = 6.dp,
-                                bottom = 24.dp
-                            ),
-                            horizontalArrangement = Arrangement.spacedBy(12.dp),
-                            verticalItemSpacing = 12.dp,
-                            modifier = Modifier
-                                .fillMaxSize()
-                                .testTag("vault_masonry_grid")
-                        ) {
-                            items(
-                                items = uiState.screenshots,
-                                key = { it.id }
-                            ) { item ->
-                                val selectedIdx = uiState.selectedCompareIds.indexOf(item.id)
-                                ScreenshotMasonryCard(
-                                    item = item,
-                                    selectionOrder = if (selectedIdx >= 0) selectedIdx + 1 else null,
-                                    inSelectionMode = uiState.isCompareSelectionMode,
-                                    onClick = {
-                                        if (uiState.isCompareSelectionMode) {
-                                            viewModel.toggleCompareSelection(item.id)
-                                        } else {
-                                            onScreenshotClick(item.id)
-                                        }
-                                    },
-                                    onLongClick = {
-                                        viewModel.toggleCompareSelection(item.id)
+                        val isWide = maxWidth >= 680.dp
+                        when (currentLayout) {
+                            VaultGridLayout.MASONRY_2 -> {
+                                val columns = if (isWide) 3 else 2
+                                LazyVerticalStaggeredGrid(
+                                    columns = StaggeredGridCells.Fixed(columns),
+                                    contentPadding = PaddingValues(
+                                        start = 16.dp,
+                                        end = 16.dp,
+                                        top = 6.dp,
+                                        bottom = 24.dp
+                                    ),
+                                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                                    verticalItemSpacing = 12.dp,
+                                    modifier = Modifier
+                                        .fillMaxSize()
+                                        .testTag("vault_masonry_grid")
+                                ) {
+                                    items(
+                                        items = uiState.screenshots,
+                                        key = { it.id }
+                                    ) { item ->
+                                        val selectedIdx = uiState.selectedIds.indexOf(item.id)
+                                        ScreenshotMasonryCard(
+                                            item = item,
+                                            selectionOrder = if (selectedIdx >= 0) selectedIdx + 1 else null,
+                                            inSelectionMode = uiState.isMultiSelectMode,
+                                            onClick = {
+                                                if (uiState.isMultiSelectMode) {
+                                                    viewModel.toggleSelection(item.id)
+                                                } else {
+                                                    onScreenshotClick(item.id)
+                                                }
+                                            },
+                                            onLongClick = { viewModel.toggleSelection(item.id) }
+                                        )
                                     }
-                                )
+                                }
+                            }
+
+                            VaultGridLayout.COMFORTABLE_3 -> {
+                                val columns = if (isWide) 4 else 3
+                                LazyVerticalGrid(
+                                    columns = GridCells.Fixed(columns),
+                                    contentPadding = PaddingValues(
+                                        start = 10.dp,
+                                        end = 10.dp,
+                                        top = 6.dp,
+                                        bottom = 24.dp
+                                    ),
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                                    modifier = Modifier
+                                        .fillMaxSize()
+                                        .testTag("vault_comfortable_grid")
+                                ) {
+                                    items(
+                                        items = uiState.screenshots,
+                                        key = { it.id }
+                                    ) { item ->
+                                        val selectedIdx = uiState.selectedIds.indexOf(item.id)
+                                        SquareMediaTile(
+                                            item = item,
+                                            isCompact = false,
+                                            selectionOrder = if (selectedIdx >= 0) selectedIdx + 1 else null,
+                                            inSelectionMode = uiState.isMultiSelectMode,
+                                            onClick = {
+                                                if (uiState.isMultiSelectMode) {
+                                                    viewModel.toggleSelection(item.id)
+                                                } else {
+                                                    onScreenshotClick(item.id)
+                                                }
+                                            },
+                                            onLongClick = { viewModel.toggleSelection(item.id) }
+                                        )
+                                    }
+                                }
+                            }
+
+                            VaultGridLayout.COMPACT_4 -> {
+                                val columns = if (isWide) 6 else 4
+                                LazyVerticalGrid(
+                                    columns = GridCells.Fixed(columns),
+                                    contentPadding = PaddingValues(
+                                        start = 2.dp,
+                                        end = 2.dp,
+                                        top = 4.dp,
+                                        bottom = 24.dp
+                                    ),
+                                    horizontalArrangement = Arrangement.spacedBy(2.dp),
+                                    verticalArrangement = Arrangement.spacedBy(2.dp),
+                                    modifier = Modifier
+                                        .fillMaxSize()
+                                        .testTag("vault_compact_grid")
+                                ) {
+                                    items(
+                                        items = uiState.screenshots,
+                                        key = { it.id }
+                                    ) { item ->
+                                        val selectedIdx = uiState.selectedIds.indexOf(item.id)
+                                        SquareMediaTile(
+                                            item = item,
+                                            isCompact = true,
+                                            selectionOrder = if (selectedIdx >= 0) selectedIdx + 1 else null,
+                                            inSelectionMode = uiState.isMultiSelectMode,
+                                            onClick = {
+                                                if (uiState.isMultiSelectMode) {
+                                                    viewModel.toggleSelection(item.id)
+                                                } else {
+                                                    onScreenshotClick(item.id)
+                                                }
+                                            },
+                                            onLongClick = { viewModel.toggleSelection(item.id) }
+                                        )
+                                    }
+                                }
                             }
                         }
-                    }
-                }
-            }
-        }
-
-        AnimatedVisibility(
-            visible = uiState.isCompareSelectionMode,
-            modifier = Modifier
-                .align(Alignment.BottomCenter)
-                .padding(horizontal = 16.dp, vertical = 14.dp)
-        ) {
-            val count = uiState.selectedCompareIds.size
-            Surface(
-                shape = RoundedCornerShape(18.dp),
-                color = MaterialTheme.colorScheme.surfaceContainerHigh,
-                border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.5f)),
-                shadowElevation = 8.dp,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .widthIn(max = 520.dp)
-                    .testTag("vault_compare_bar")
-            ) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 12.dp, vertical = 10.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween
-                ) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        modifier = Modifier.weight(1f)
-                    ) {
-                        IconButton(
-                            onClick = { viewModel.clearCompareSelection() },
-                            modifier = Modifier.testTag("vault_compare_cancel_button")
-                        ) {
-                            Icon(
-                                imageVector = Icons.Rounded.Close,
-                                contentDescription = "Cancel multi-select"
-                            )
-                        }
-                        Column {
-                            Text(
-                                text = "$count selected",
-                                style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
-                                color = MaterialTheme.colorScheme.onSurface
-                            )
-                            Text(
-                                text = if (count < 2) "Select 1–2 more to compare" else "Ready to compare side-by-side",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                        }
-                    }
-
-                    Button(
-                        onClick = {
-                            val ids = uiState.selectedCompareIds
-                            viewModel.clearCompareSelection()
-                            onCompareItems(ids)
-                        },
-                        enabled = count in 2..3,
-                        shape = RoundedCornerShape(12.dp),
-                        modifier = Modifier.testTag("vault_compare_button")
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.CompareArrows,
-                            contentDescription = null,
-                            modifier = Modifier.size(18.dp)
-                        )
-                        Spacer(modifier = Modifier.width(6.dp))
-                        Text("Compare ($count)")
                     }
                 }
             }
@@ -650,8 +807,293 @@ fun VaultScreen(
             hostState = snackbarHostState,
             modifier = Modifier
                 .align(Alignment.BottomCenter)
-                .padding(bottom = if (uiState.isCompareSelectionMode) 84.dp else 12.dp)
+                .padding(bottom = 12.dp)
         )
+    }
+}
+
+@Composable
+private fun MultiSelectTopActionBar(
+    selectedCount: Int,
+    isDeleting: Boolean,
+    onCancel: () -> Unit,
+    onCopy: () -> Unit,
+    onCompare: () -> Unit,
+    onDelete: () -> Unit
+) {
+    val canCompare = selectedCount in 2..3
+    Surface(
+        color = MaterialTheme.colorScheme.surfaceContainerHigh,
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.35f)),
+        shape = RoundedCornerShape(18.dp),
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 12.dp, vertical = 8.dp)
+            .testTag("vault_multiselect_top_bar")
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 6.dp, vertical = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
+                IconButton(
+                    onClick = onCancel,
+                    modifier = Modifier.testTag("vault_multiselect_cancel_button")
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Close,
+                        contentDescription = "Exit multi-select"
+                    )
+                }
+                Text(
+                    text = "$selectedCount selected",
+                    style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
+                    color = MaterialTheme.colorScheme.onSurface
+                )
+            }
+
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(2.dp)
+            ) {
+                IconButton(
+                    onClick = onCopy,
+                    modifier = Modifier.testTag("vault_multiselect_copy_button")
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.ContentCopy,
+                        contentDescription = "Copy selected to clipboard",
+                        tint = MaterialTheme.colorScheme.primary
+                    )
+                }
+
+                IconButton(
+                    onClick = onCompare,
+                    modifier = Modifier.testTag("vault_compare_button")
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.CompareArrows,
+                        contentDescription = "Compare selected items",
+                        tint = if (canCompare) {
+                            MaterialTheme.colorScheme.primary
+                        } else {
+                            MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.45f)
+                        }
+                    )
+                }
+
+                IconButton(
+                    onClick = onDelete,
+                    enabled = !isDeleting,
+                    modifier = Modifier.testTag("vault_multiselect_delete_button")
+                ) {
+                    if (isDeleting) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(18.dp),
+                            strokeWidth = 2.dp
+                        )
+                    } else {
+                        Icon(
+                            imageVector = Icons.Rounded.DeleteOutline,
+                            contentDescription = "Delete selected items",
+                            tint = MaterialTheme.colorScheme.error
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+private fun SquareMediaTile(
+    item: ScreenshotEntity,
+    isCompact: Boolean,
+    selectionOrder: Int?,
+    inSelectionMode: Boolean,
+    onClick: () -> Unit,
+    onLongClick: () -> Unit
+) {
+    val context = LocalContext.current
+    val countdown = remember(item.expirationDateMillis) {
+        item.expirationDateMillis?.let { DateFormatters.buildCountdown(it) }
+    }
+    val isSelected = selectionOrder != null
+    val cornerRadius = if (isCompact) 4.dp else 10.dp
+
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .aspectRatio(1f)
+            .clip(RoundedCornerShape(cornerRadius))
+            .background(MaterialTheme.colorScheme.surfaceContainerLowest)
+            .combinedClickable(
+                onClick = onClick,
+                onLongClick = onLongClick
+            )
+            .testTag("screenshot_card_${item.id}")
+    ) {
+        AsyncImage(
+            model = ImageRequest.Builder(context)
+                .data(item.previewUri)
+                .crossfade(true)
+                .build(),
+            contentDescription = item.aiSummary,
+            contentScale = ContentScale.Crop,
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(if (isSelected) 3.dp else 0.dp)
+                .clip(RoundedCornerShape(if (isSelected) (cornerRadius - 1.dp).coerceAtLeast(2.dp) else cornerRadius))
+        )
+
+        if (isSelected) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.16f))
+            )
+            Surface(
+                shape = RoundedCornerShape(cornerRadius),
+                color = Color.Transparent,
+                border = BorderStroke(2.5.dp, MaterialTheme.colorScheme.primary),
+                modifier = Modifier.fillMaxSize()
+            ) {}
+        }
+
+        if (item.isVideo) {
+            Surface(
+                shape = RoundedCornerShape(999.dp),
+                color = Color(0xCC070B12),
+                modifier = Modifier
+                    .align(Alignment.BottomEnd)
+                    .padding(if (isCompact) 4.dp else 6.dp)
+                    .testTag("video_duration_badge_${item.id}")
+            ) {
+                Row(
+                    modifier = Modifier.padding(
+                        horizontal = if (isCompact) 4.dp else 6.dp,
+                        vertical = if (isCompact) 2.dp else 3.dp
+                    ),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(2.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.PlayArrow,
+                        contentDescription = "Video",
+                        tint = Color.White,
+                        modifier = Modifier.size(if (isCompact) 11.dp else 12.dp)
+                    )
+                    Text(
+                        text = DateFormatters.formatDuration(item.durationMillis ?: 0L),
+                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                        color = Color.White
+                    )
+                }
+            }
+        }
+
+        if (countdown != null) {
+            if (isCompact) {
+                Surface(
+                    shape = CircleShape,
+                    color = Color(0xCC070B12),
+                    modifier = Modifier
+                        .align(Alignment.BottomStart)
+                        .padding(4.dp)
+                        .size(20.dp)
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        Icon(
+                            imageVector = Icons.Rounded.Schedule,
+                            contentDescription = countdown.shortText,
+                            tint = countdown.color,
+                            modifier = Modifier.size(12.dp)
+                        )
+                    }
+                }
+            } else {
+                Surface(
+                    shape = RoundedCornerShape(999.dp),
+                    color = Color(0xCC070B12),
+                    modifier = Modifier
+                        .align(Alignment.BottomStart)
+                        .padding(6.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(3.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Schedule,
+                            contentDescription = null,
+                            tint = countdown.color,
+                            modifier = Modifier.size(11.dp)
+                        )
+                        Text(
+                            text = countdown.shortText,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = Color.White,
+                            maxLines = 1
+                        )
+                    }
+                }
+            }
+        }
+
+        if (!isCompact && !inSelectionMode) {
+            Surface(
+                shape = CircleShape,
+                color = Color(0xBF070B12),
+                modifier = Modifier
+                    .align(Alignment.TopStart)
+                    .padding(6.dp)
+                    .size(24.dp)
+            ) {
+                Box(contentAlignment = Alignment.Center) {
+                    Icon(
+                        imageVector = item.categoryEnum.icon,
+                        contentDescription = item.categoryEnum.shortLabel,
+                        tint = item.categoryEnum.accentColor,
+                        modifier = Modifier.size(13.dp)
+                    )
+                }
+            }
+        }
+
+        if (inSelectionMode) {
+            val badgeSize = if (isCompact) 22.dp else 26.dp
+            Surface(
+                shape = CircleShape,
+                color = if (isSelected) MaterialTheme.colorScheme.primary else Color(0x99070B12),
+                border = BorderStroke(
+                    width = 1.5.dp,
+                    color = if (isSelected) Color.White else Color.White.copy(alpha = 0.75f)
+                ),
+                modifier = Modifier
+                    .align(Alignment.TopEnd)
+                    .padding(if (isCompact) 4.dp else 6.dp)
+                    .size(badgeSize)
+                    .testTag("select_badge_${item.id}")
+            ) {
+                Box(contentAlignment = Alignment.Center) {
+                    if (selectionOrder != null) {
+                        Text(
+                            text = selectionOrder.toString(),
+                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                            color = MaterialTheme.colorScheme.onPrimary
+                        )
+                    }
+                }
+            }
+        }
     }
 }
 
@@ -798,7 +1240,7 @@ private fun ScreenshotMasonryCard(
                             .align(Alignment.TopEnd)
                             .padding(8.dp)
                             .size(28.dp)
-                            .testTag("compare_select_badge_${item.id}")
+                            .testTag("select_badge_${item.id}")
                     ) {
                         Box(contentAlignment = Alignment.Center) {
                             if (selectionOrder != null) {

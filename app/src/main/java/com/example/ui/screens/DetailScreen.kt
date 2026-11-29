@@ -118,6 +118,7 @@ import com.example.data.model.QuickActionType
 import com.example.data.model.ScreenshotCategory
 import com.example.domain.cleanup.ItemLifespan
 import com.example.domain.cleanup.SelfDestructPreset
+import com.example.domain.media.MediaClipboardHelper
 import com.example.ui.components.CategoryBadgePill
 import com.example.ui.components.CountdownPill
 import com.example.ui.components.DetailChecklistTabContent
@@ -599,26 +600,87 @@ fun DetailScreen(
                         }
                     }
 
-                    Button(
-                        onClick = onShareSafe,
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Button(
+                            onClick = onShareSafe,
+                            shape = RoundedCornerShape(14.dp),
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = MaterialTheme.colorScheme.primary,
+                                contentColor = MaterialTheme.colorScheme.onPrimary
+                            ),
+                            modifier = Modifier
+                                .weight(1.35f)
+                                .height(50.dp)
+                                .testTag("detail_share_safe_button")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Shield,
+                                contentDescription = null,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text(
+                                text = "Share Safe",
+                                style = MaterialTheme.typography.labelLarge
+                            )
+                        }
+
+                        FilledTonalButton(
+                            onClick = {
+                                val copied = MediaClipboardHelper.copyMediaToClipboard(
+                                    context,
+                                    listOf(screenshot)
+                                )
+                                viewModel.showMessage(
+                                    if (copied > 0) "Copied to clipboard" else "Unable to copy media"
+                                )
+                            },
+                            shape = RoundedCornerShape(14.dp),
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(50.dp)
+                                .testTag("detail_copy_media_button")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.ContentCopy,
+                                contentDescription = null,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text(
+                                text = "Copy",
+                                style = MaterialTheme.typography.labelLarge
+                            )
+                        }
+                    }
+                } else {
+                    FilledTonalButton(
+                        onClick = {
+                            val copied = MediaClipboardHelper.copyMediaToClipboard(
+                                context,
+                                listOf(screenshot)
+                            )
+                            viewModel.showMessage(
+                                if (copied > 0) "Copied to clipboard" else "Unable to copy video"
+                            )
+                        },
                         shape = RoundedCornerShape(14.dp),
-                        colors = ButtonDefaults.buttonColors(
-                            containerColor = MaterialTheme.colorScheme.primary,
-                            contentColor = MaterialTheme.colorScheme.onPrimary
-                        ),
                         modifier = Modifier
                             .fillMaxWidth()
-                            .height(50.dp)
-                            .testTag("detail_share_safe_button")
+                            .height(48.dp)
+                            .testTag("detail_copy_media_button")
                     ) {
                         Icon(
-                            imageVector = Icons.Rounded.Shield,
+                            imageVector = Icons.Rounded.ContentCopy,
                             contentDescription = null,
-                            modifier = Modifier.size(19.dp)
+                            modifier = Modifier.size(18.dp)
                         )
                         Spacer(modifier = Modifier.width(8.dp))
                         Text(
-                            text = "Share Safe (Auto-Redact)",
+                            text = "Copy Video to Clipboard",
                             style = MaterialTheme.typography.labelLarge
                         )
                     }

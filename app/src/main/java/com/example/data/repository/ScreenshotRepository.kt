@@ -7,6 +7,7 @@ import com.example.data.local.ScreenshotDao
 import com.example.data.local.ScreenshotEntity
 import com.example.data.model.ScreenshotCategory
 import com.example.data.preferences.ExpiredHandlingMode
+import com.example.data.preferences.VaultGridLayout
 import com.example.data.preferences.VaultPreferences
 import com.example.data.preferences.VaultSettingsState
 import android.content.IntentSender
@@ -641,6 +642,10 @@ class ScreenshotRepository(
 
     suspend fun updateLockboxAutoPrompt(enabled: Boolean) {
         preferences.setLockboxAutoPromptEnabled(enabled)
+    }
+
+    suspend fun updateVaultGridLayout(layout: VaultGridLayout) {
+        preferences.setVaultGridLayout(layout)
     }
 
     suspend fun updateAutoIndex(enabled: Boolean) {

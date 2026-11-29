@@ -22,11 +22,22 @@ enum class ExpiredHandlingMode(val label: String, val description: String) {
     AUTO_DELETE("Auto-Delete", "Remove expired screenshots from VaultShot index")
 }
 
+enum class VaultGridLayout(
+    val label: String,
+    val subtitle: String,
+    val columns: Int
+) {
+    MASONRY_2("Masonry (2-column)", "Original aspect ratios", 2),
+    COMFORTABLE_3("Comfortable (3-column)", "Uniform square thumbnails", 3),
+    COMPACT_4("Compact (4-column)", "Dense Google Photos grid", 4)
+}
+
 data class VaultSettingsState(
     val indexScreenshots: Boolean = true,
     val indexAllPhotos: Boolean = false,
     val indexVideos: Boolean = false,
     val lockboxAutoPromptEnabled: Boolean = true,
+    val gridLayout: VaultGridLayout = VaultGridLayout.MASONRY_2,
     val autoIndexEnabled: Boolean = true,
     val chargeOnlyIndexing: Boolean = false,
     val expiredHandlingMode: ExpiredHandlingMode = ExpiredHandlingMode.KEEP,
@@ -45,6 +56,7 @@ class VaultPreferences(private val context: Context) {
         val INDEX_ALL_PHOTOS = booleanPreferencesKey("index_all_photos")
         val INDEX_VIDEOS = booleanPreferencesKey("index_videos")
         val LOCKBOX_AUTO_PROMPT = booleanPreferencesKey("lockbox_auto_prompt_enabled")
+        val VAULT_GRID_LAYOUT = stringPreferencesKey("vault_grid_layout")
         val AUTO_INDEX = booleanPreferencesKey("auto_index_enabled")
         val CHARGE_ONLY = booleanPreferencesKey("charge_only_indexing")
         val EXPIRED_MODE = stringPreferencesKey("expired_handling_mode")
@@ -60,11 +72,15 @@ class VaultPreferences(private val context: Context) {
         val modeName = prefs[Keys.EXPIRED_MODE] ?: ExpiredHandlingMode.KEEP.name
         val mode = ExpiredHandlingMode.entries.firstOrNull { it.name == modeName }
             ?: ExpiredHandlingMode.KEEP
+        val layoutName = prefs[Keys.VAULT_GRID_LAYOUT] ?: VaultGridLayout.MASONRY_2.name
+        val layout = VaultGridLayout.entries.firstOrNull { it.name == layoutName }
+            ?: VaultGridLayout.MASONRY_2
         VaultSettingsState(
             indexScreenshots = prefs[Keys.INDEX_SCREENSHOTS] ?: true,
             indexAllPhotos = prefs[Keys.INDEX_ALL_PHOTOS] ?: false,
             indexVideos = prefs[Keys.INDEX_VIDEOS] ?: false,
             lockboxAutoPromptEnabled = prefs[Keys.LOCKBOX_AUTO_PROMPT] ?: true,
+            gridLayout = layout,
             autoIndexEnabled = prefs[Keys.AUTO_INDEX] ?: true,
             chargeOnlyIndexing = prefs[Keys.CHARGE_ONLY] ?: false,
             expiredHandlingMode = mode,
@@ -91,6 +107,10 @@ class VaultPreferences(private val context: Context) {
 
     suspend fun setLockboxAutoPromptEnabled(enabled: Boolean) {
         context.vaultDataStore.edit { it[Keys.LOCKBOX_AUTO_PROMPT] = enabled }
+    }
+
+    suspend fun setVaultGridLayout(layout: VaultGridLayout) {
+        context.vaultDataStore.edit { it[Keys.VAULT_GRID_LAYOUT] = layout.name }
     }
 
     suspend fun setAutoIndexEnabled(enabled: Boolean) {
