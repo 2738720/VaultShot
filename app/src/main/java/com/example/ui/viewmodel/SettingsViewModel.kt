@@ -26,6 +26,7 @@ data class SettingsUiState(
     val totalIndexedCount: Int = 0,
     val archivedCount: Int = 0,
     val hasMediaPermission: Boolean = false,
+    val hasVideoPermission: Boolean = false,
     val snackbarMessage: String? = null
 )
 
@@ -70,7 +71,8 @@ class SettingsViewModel(
             indexingProgress = progress,
             totalIndexedCount = active.size,
             archivedCount = archived.size,
-            hasMediaPermission = repository.hasMediaPermission(),
+            hasMediaPermission = repository.hasPermissionForEnabledSources(settings),
+            hasVideoPermission = repository.hasVideoPermission(),
             snackbarMessage = message
         )
     }.stateIn(
@@ -81,6 +83,29 @@ class SettingsViewModel(
 
     fun refreshPermissionState() {
         permissionRefreshTrigger.value++
+    }
+
+    fun setIndexScreenshots(enabled: Boolean) {
+        viewModelScope.launch {
+            repository.updateIndexScreenshots(enabled)
+        }
+    }
+
+    fun setIndexAllPhotos(enabled: Boolean) {
+        viewModelScope.launch {
+            repository.updateIndexAllPhotos(enabled)
+        }
+    }
+
+    fun setIndexVideos(enabled: Boolean) {
+        viewModelScope.launch {
+            repository.updateIndexVideos(enabled)
+            permissionRefreshTrigger.value++
+        }
+    }
+
+    fun showMessage(message: String) {
+        snackbarMessage.value = message
     }
 
     fun setAutoIndex(enabled: Boolean) {
@@ -146,15 +171,23 @@ class SettingsViewModel(
 
     fun scanNow() {
         viewModelScope.launch {
-            if (!repository.hasMediaPermission()) {
-                snackbarMessage.value = "Grant media access first to scan device Screenshots"
+            val currentSettings = uiState.value.settings
+            val anySourceEnabled = currentSettings.indexScreenshots ||
+                currentSettings.indexAllPhotos ||
+                currentSettings.indexVideos
+            if (!anySourceEnabled) {
+                snackbarMessage.value = "Enable at least one Media Source above to scan"
+                return@launch
+            }
+            if (!repository.hasPermissionForEnabledSources(currentSettings)) {
+                snackbarMessage.value = "Grant media access first to scan selected sources"
                 return@launch
             }
             val count = repository.scanAndIndexDeviceScreenshots()
             snackbarMessage.value = if (count > 0) {
-                "Indexed $count new screenshots on-device"
+                "Indexed $count new media item${if (count == 1) "" else "s"} on-device"
             } else {
-                "No new screenshots found in Screenshots folder"
+                "No new items found in enabled media sources"
             }
         }
     }

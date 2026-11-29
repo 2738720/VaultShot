@@ -23,6 +23,9 @@ enum class ExpiredHandlingMode(val label: String, val description: String) {
 }
 
 data class VaultSettingsState(
+    val indexScreenshots: Boolean = true,
+    val indexAllPhotos: Boolean = false,
+    val indexVideos: Boolean = false,
     val autoIndexEnabled: Boolean = true,
     val chargeOnlyIndexing: Boolean = false,
     val expiredHandlingMode: ExpiredHandlingMode = ExpiredHandlingMode.KEEP,
@@ -37,6 +40,9 @@ data class VaultSettingsState(
 class VaultPreferences(private val context: Context) {
 
     private object Keys {
+        val INDEX_SCREENSHOTS = booleanPreferencesKey("index_screenshots")
+        val INDEX_ALL_PHOTOS = booleanPreferencesKey("index_all_photos")
+        val INDEX_VIDEOS = booleanPreferencesKey("index_videos")
         val AUTO_INDEX = booleanPreferencesKey("auto_index_enabled")
         val CHARGE_ONLY = booleanPreferencesKey("charge_only_indexing")
         val EXPIRED_MODE = stringPreferencesKey("expired_handling_mode")
@@ -53,6 +59,9 @@ class VaultPreferences(private val context: Context) {
         val mode = ExpiredHandlingMode.entries.firstOrNull { it.name == modeName }
             ?: ExpiredHandlingMode.KEEP
         VaultSettingsState(
+            indexScreenshots = prefs[Keys.INDEX_SCREENSHOTS] ?: true,
+            indexAllPhotos = prefs[Keys.INDEX_ALL_PHOTOS] ?: false,
+            indexVideos = prefs[Keys.INDEX_VIDEOS] ?: false,
             autoIndexEnabled = prefs[Keys.AUTO_INDEX] ?: true,
             chargeOnlyIndexing = prefs[Keys.CHARGE_ONLY] ?: false,
             expiredHandlingMode = mode,
@@ -63,6 +72,18 @@ class VaultPreferences(private val context: Context) {
             installedModelName = prefs[Keys.MODEL_NAME],
             lastScanMillis = prefs[Keys.LAST_SCAN_MILLIS] ?: 0L
         )
+    }
+
+    suspend fun setIndexScreenshots(enabled: Boolean) {
+        context.vaultDataStore.edit { it[Keys.INDEX_SCREENSHOTS] = enabled }
+    }
+
+    suspend fun setIndexAllPhotos(enabled: Boolean) {
+        context.vaultDataStore.edit { it[Keys.INDEX_ALL_PHOTOS] = enabled }
+    }
+
+    suspend fun setIndexVideos(enabled: Boolean) {
+        context.vaultDataStore.edit { it[Keys.INDEX_VIDEOS] = enabled }
     }
 
     suspend fun setAutoIndexEnabled(enabled: Boolean) {

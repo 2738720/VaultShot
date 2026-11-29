@@ -44,7 +44,13 @@ data class ScreenshotEntity(
     @ColumnInfo(name = "width")
     val width: Int = 900,
     @ColumnInfo(name = "height")
-    val height: Int = 1200
+    val height: Int = 1200,
+    @ColumnInfo(name = "media_type")
+    val mediaType: String = MEDIA_TYPE_IMAGE,
+    @ColumnInfo(name = "duration_millis")
+    val durationMillis: Long? = null,
+    @ColumnInfo(name = "thumbnail_uri")
+    val thumbnailUri: String? = null
 ) {
     val categoryEnum: ScreenshotCategory
         get() = ScreenshotCategory.fromStored(category)
@@ -52,10 +58,21 @@ data class ScreenshotEntity(
     val tagList: List<String>
         get() = tags.split(",").map { it.trim() }.filter { it.isNotEmpty() }
 
+    val isVideo: Boolean
+        get() = mediaType == MEDIA_TYPE_VIDEO
+
+    val previewUri: String
+        get() = thumbnailUri?.takeIf { it.isNotBlank() } ?: contentUri
+
     val aspectRatio: Float
         get() = if (width > 0 && height > 0) {
             (width.toFloat() / height.toFloat()).coerceIn(0.55f, 1.35f)
         } else {
             0.75f
         }
+
+    companion object {
+        const val MEDIA_TYPE_IMAGE = "IMAGE"
+        const val MEDIA_TYPE_VIDEO = "VIDEO"
+    }
 }

@@ -5,6 +5,7 @@ import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
 import com.example.data.local.ScreenshotEntity
 import com.example.data.model.VaultFilter
+import com.example.data.preferences.VaultSettingsState
 import com.example.data.repository.IndexingProgress
 import com.example.data.repository.ScreenshotRepository
 import com.example.domain.ai.ModelStatus
@@ -26,6 +27,7 @@ data class VaultUiState(
     val totalVaultCount: Int = 0,
     val indexingProgress: IndexingProgress = IndexingProgress(),
     val modelStatus: ModelStatus = ModelStatus.NOT_INSTALLED,
+    val settings: VaultSettingsState = VaultSettingsState(),
     val hasMediaPermission: Boolean = false,
     val snackbarMessage: String? = null
 )
@@ -62,6 +64,7 @@ class VaultViewModel(
         repository.activeScreenshots,
         repository.indexingProgress,
         repository.aiAnalyzer.modelStatus,
+        repository.settings,
         permissionRefreshTrigger,
         snackbarMessage
     ) { values ->
@@ -73,7 +76,8 @@ class VaultViewModel(
         val allActive = values[3] as List<ScreenshotEntity>
         val progress = values[4] as IndexingProgress
         val modelStatus = values[5] as ModelStatus
-        val message = values[7] as String?
+        val settings = values[6] as VaultSettingsState
+        val message = values[8] as String?
 
         val filtered = when (filter) {
             VaultFilter.ALL -> searched
@@ -93,7 +97,8 @@ class VaultViewModel(
             totalVaultCount = allActive.size,
             indexingProgress = progress,
             modelStatus = modelStatus,
-            hasMediaPermission = repository.hasMediaPermission(),
+            settings = settings,
+            hasMediaPermission = repository.hasPermissionForEnabledSources(settings),
             snackbarMessage = message
         )
     }.stateIn(
@@ -121,15 +126,23 @@ class VaultViewModel(
     fun scanDeviceScreenshots() {
         viewModelScope.launch {
             permissionRefreshTrigger.value++
-            if (!repository.hasMediaPermission()) {
-                snackbarMessage.value = "Media permission needed to scan your Screenshots folder"
+            val currentSettings = uiState.value.settings
+            val anySourceEnabled = currentSettings.indexScreenshots ||
+                currentSettings.indexAllPhotos ||
+                currentSettings.indexVideos
+            if (!anySourceEnabled) {
+                snackbarMessage.value = "Enable a Media Source in Settings to scan"
+                return@launch
+            }
+            if (!repository.hasPermissionForEnabledSources(currentSettings)) {
+                snackbarMessage.value = "Media permission needed to scan your enabled sources"
                 return@launch
             }
             val indexed = repository.scanAndIndexDeviceScreenshots()
             snackbarMessage.value = if (indexed > 0) {
-                "Indexed $indexed new screenshot${if (indexed == 1) "" else "s"} on-device"
+                "Indexed $indexed new item${if (indexed == 1) "" else "s"} on-device"
             } else {
-                "Vault is up to date — no new screenshots found"
+                "Vault is up to date — no new items found"
             }
         }
     }

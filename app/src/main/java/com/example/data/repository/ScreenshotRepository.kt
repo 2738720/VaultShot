@@ -11,6 +11,7 @@ import com.example.data.preferences.VaultPreferences
 import com.example.data.preferences.VaultSettingsState
 import com.example.domain.ai.LocalAiAnalyzer
 import com.example.domain.media.MediaStoreScreenshotScanner
+import com.example.domain.media.VideoKeyframeExtractor
 import com.example.domain.ocr.MlKitOcrEngine
 import com.example.domain.search.SemanticSearchRanker
 import com.example.domain.worker.ReminderScheduler
@@ -117,6 +118,11 @@ class ScreenshotRepository(
 
     fun hasMediaPermission(): Boolean = mediaScanner.hasMediaPermission()
 
+    fun hasVideoPermission(): Boolean = mediaScanner.hasVideoPermission()
+
+    fun hasPermissionForEnabledSources(settings: VaultSettingsState): Boolean =
+        mediaScanner.hasPermissionForEnabledSources(settings)
+
     suspend fun searchActive(query: String): List<ScreenshotEntity> = withContext(Dispatchers.IO) {
         val allActive = dao.getAllActiveOnce()
         val trimmed = query.trim()
@@ -132,47 +138,138 @@ class ScreenshotRepository(
     }
 
     suspend fun scanAndIndexDeviceScreenshots(): Int = withContext(Dispatchers.IO) {
-        if (!mediaScanner.hasMediaPermission()) return@withContext 0
+        val currentSettings = preferences.settingsFlow.first()
+        val anySourceEnabled = currentSettings.indexScreenshots ||
+            currentSettings.indexAllPhotos ||
+            currentSettings.indexVideos
+        if (!anySourceEnabled || !mediaScanner.hasPermissionForEnabledSources(currentSettings)) {
+            return@withContext 0
+        }
+
+        val scanLabel = when {
+            currentSettings.indexAllPhotos && currentSettings.indexVideos -> "Scanning photos & videos…"
+            currentSettings.indexAllPhotos -> "Scanning photo library…"
+            currentSettings.indexVideos && !currentSettings.indexScreenshots -> "Scanning videos…"
+            currentSettings.indexVideos -> "Scanning screenshots & videos…"
+            else -> "Scanning Screenshots folder…"
+        }
 
         _indexingProgress.value = IndexingProgress(
             isRunning = true,
-            label = "Scanning Screenshots folder…",
+            label = scanLabel,
             processed = 0,
             total = 0
         )
+        val keyframeExtractor = VideoKeyframeExtractor(context)
         try {
             val existingUris = dao.getAllContentUris().toSet()
-            val newItems = mediaScanner.scanNewScreenshots(existingUris)
-            val defaultLead = preferences.settingsFlow.first().defaultReminderLeadHours
+            val newItems = mediaScanner.scanNewMedia(
+                alreadyIndexedUris = existingUris,
+                includeScreenshots = currentSettings.indexScreenshots,
+                includeAllPhotos = currentSettings.indexAllPhotos,
+                includeVideos = currentSettings.indexVideos
+            )
+            val defaultLead = currentSettings.defaultReminderLeadHours
 
             newItems.forEachIndexed { index, item ->
+                val itemKind = if (item.isVideo) "video keyframe" else "item"
                 _indexingProgress.value = IndexingProgress(
                     isRunning = true,
-                    label = "Indexing screenshot ${index + 1} of ${newItems.size}…",
+                    label = "Indexing $itemKind ${index + 1} of ${newItems.size}…",
                     processed = index,
                     total = newItems.size
                 )
-                val ocrText = ocrEngine.extractText(item.contentUri)
-                val analysis = aiAnalyzer.analyze(ocrText, item.displayName, item.capturedAtMillis)
-                val entity = ScreenshotEntity(
-                    contentUri = item.contentUri,
-                    displayName = item.displayName,
-                    capturedAtMillis = item.capturedAtMillis,
-                    indexedAtMillis = System.currentTimeMillis(),
-                    ocrText = ocrText,
-                    aiSummary = analysis.summary,
-                    category = analysis.category.name,
-                    tags = analysis.tags.joinToString(", "),
-                    expirationDateMillis = analysis.expirationDateMillis,
-                    expirationLabel = analysis.expirationLabel,
-                    reminderEnabled = false,
-                    reminderLeadHours = defaultLead,
-                    isArchived = false,
-                    analyzedByLlm = analysis.analyzedByLlm,
-                    width = item.width,
-                    height = item.height
-                )
-                dao.upsert(entity)
+
+                if (item.isVideo) {
+                    val keyframe = keyframeExtractor.extractKeyframe(item.contentUri, item.durationMillis)
+                    val ocrText = if (keyframe != null) {
+                        try {
+                            ocrEngine.extractText(keyframe.bitmap)
+                        } finally {
+                            keyframe.bitmap.recycle()
+                        }
+                    } else {
+                        ""
+                    }
+
+                    val resolvedDuration = keyframe?.durationMillis ?: item.durationMillis ?: 0L
+                    val durationFormatted = com.example.ui.util.DateFormatters.formatDuration(resolvedDuration)
+                    val dateFormatted = com.example.ui.util.DateFormatters.formatShortDate(item.capturedAtMillis)
+                    val cleanTitle = item.displayName.substringBeforeLast('.')
+                        .replace('_', ' ')
+                        .replace('-', ' ')
+                        .trim()
+
+                    val analysis = aiAnalyzer.analyze(
+                        ocrText = ocrText.ifBlank { "Video $cleanTitle ($durationFormatted) recorded $dateFormatted" },
+                        displayName = item.displayName,
+                        capturedAtMillis = item.capturedAtMillis
+                    )
+
+                    val summary = if (ocrText.isNotBlank()) {
+                        analysis.summary
+                    } else {
+                        "Video ($durationFormatted) — ${cleanTitle.ifBlank { item.displayName }} • $dateFormatted"
+                    }
+
+                    val mergedTags = buildList {
+                        add("video")
+                        addAll(analysis.tags)
+                        cleanTitle.split(" ")
+                            .map { it.lowercase().filter(Char::isLetterOrDigit) }
+                            .filter { it.length >= 3 }
+                            .take(3)
+                            .forEach { add(it) }
+                    }.distinct().take(6)
+
+                    val entity = ScreenshotEntity(
+                        contentUri = item.contentUri,
+                        displayName = item.displayName,
+                        capturedAtMillis = item.capturedAtMillis,
+                        indexedAtMillis = System.currentTimeMillis(),
+                        ocrText = ocrText,
+                        aiSummary = summary,
+                        category = analysis.category.name,
+                        tags = mergedTags.joinToString(", "),
+                        expirationDateMillis = analysis.expirationDateMillis,
+                        expirationLabel = analysis.expirationLabel,
+                        reminderEnabled = false,
+                        reminderLeadHours = defaultLead,
+                        isArchived = false,
+                        analyzedByLlm = analysis.analyzedByLlm,
+                        width = keyframe?.width ?: item.width,
+                        height = keyframe?.height ?: item.height,
+                        mediaType = ScreenshotEntity.MEDIA_TYPE_VIDEO,
+                        durationMillis = resolvedDuration,
+                        thumbnailUri = keyframe?.thumbnailUri
+                    )
+                    dao.upsert(entity)
+                } else {
+                    val ocrText = ocrEngine.extractText(item.contentUri)
+                    val analysis = aiAnalyzer.analyze(ocrText, item.displayName, item.capturedAtMillis)
+                    val entity = ScreenshotEntity(
+                        contentUri = item.contentUri,
+                        displayName = item.displayName,
+                        capturedAtMillis = item.capturedAtMillis,
+                        indexedAtMillis = System.currentTimeMillis(),
+                        ocrText = ocrText,
+                        aiSummary = analysis.summary,
+                        category = analysis.category.name,
+                        tags = analysis.tags.joinToString(", "),
+                        expirationDateMillis = analysis.expirationDateMillis,
+                        expirationLabel = analysis.expirationLabel,
+                        reminderEnabled = false,
+                        reminderLeadHours = defaultLead,
+                        isArchived = false,
+                        analyzedByLlm = analysis.analyzedByLlm,
+                        width = item.width,
+                        height = item.height,
+                        mediaType = ScreenshotEntity.MEDIA_TYPE_IMAGE,
+                        durationMillis = null,
+                        thumbnailUri = null
+                    )
+                    dao.upsert(entity)
+                }
             }
             preferences.setLastScanMillis(System.currentTimeMillis())
             newItems.size
@@ -247,7 +344,9 @@ class ScreenshotRepository(
     }
 
     suspend fun deleteScreenshot(id: Long) = withContext(Dispatchers.IO) {
+        val current = dao.getById(id)
         ReminderScheduler.cancelReminder(context, id)
+        VideoKeyframeExtractor(context).deleteCachedThumbnail(current?.thumbnailUri)
         dao.deleteById(id)
     }
 
@@ -321,6 +420,18 @@ class ScreenshotRepository(
     suspend fun removeInstalledModel() = withContext(Dispatchers.IO) {
         aiAnalyzer.unloadModel()
         preferences.setInstalledModel(null, null)
+    }
+
+    suspend fun updateIndexScreenshots(enabled: Boolean) {
+        preferences.setIndexScreenshots(enabled)
+    }
+
+    suspend fun updateIndexAllPhotos(enabled: Boolean) {
+        preferences.setIndexAllPhotos(enabled)
+    }
+
+    suspend fun updateIndexVideos(enabled: Boolean) {
+        preferences.setIndexVideos(enabled)
     }
 
     suspend fun updateAutoIndex(enabled: Boolean) {

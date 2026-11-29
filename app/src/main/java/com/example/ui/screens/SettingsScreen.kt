@@ -32,7 +32,11 @@ import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.FolderOpen
 import androidx.compose.material.icons.rounded.Memory
 import androidx.compose.material.icons.rounded.Palette
+import androidx.compose.material.icons.rounded.PhotoLibrary
+import androidx.compose.material.icons.rounded.Screenshot
 import androidx.compose.material.icons.rounded.Shield
+import androidx.compose.material.icons.rounded.VideoLibrary
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -47,10 +51,13 @@ import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
@@ -81,6 +88,8 @@ fun SettingsScreen(
     val context = LocalContext.current
     val snackbarHostState = remember { SnackbarHostState() }
 
+    var showAllPhotosWarning by remember { mutableStateOf(false) }
+
     val modelFilePicker = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenDocument()
     ) { uri ->
@@ -90,20 +99,49 @@ fun SettingsScreen(
     }
 
     val mediaPermissionLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.RequestPermission()
-    ) { granted ->
+        contract = ActivityResultContracts.RequestMultiplePermissions()
+    ) { results ->
         viewModel.refreshPermissionState()
-        if (granted) {
+        if (results.values.any { it }) {
             viewModel.scanNow()
         }
     }
 
+    val videoPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        viewModel.refreshPermissionState()
+        if (granted) {
+            viewModel.setIndexVideos(true)
+            viewModel.showMessage("Video keyframe indexing enabled")
+        } else {
+            viewModel.setIndexVideos(false)
+            viewModel.showMessage("Video access permission is required to index videos")
+        }
+    }
+
+    fun onToggleVideos(enabled: Boolean) {
+        if (!enabled) {
+            viewModel.setIndexVideos(false)
+            return
+        }
+        val videoPerm = MediaStoreScreenshotScanner.requiredVideoPermission()
+        if (ContextCompat.checkSelfPermission(context, videoPerm) == PackageManager.PERMISSION_GRANTED) {
+            viewModel.setIndexVideos(true)
+        } else {
+            videoPermissionLauncher.launch(videoPerm)
+        }
+    }
+
     fun scanWithPermission() {
-        val perm = MediaStoreScreenshotScanner.requiredMediaPermission()
-        if (ContextCompat.checkSelfPermission(context, perm) == PackageManager.PERMISSION_GRANTED) {
+        val perms = MediaStoreScreenshotScanner.requiredPermissionsFor(uiState.settings)
+        val missing = perms.filter {
+            ContextCompat.checkSelfPermission(context, it) != PackageManager.PERMISSION_GRANTED
+        }
+        if (missing.isEmpty()) {
             viewModel.scanNow()
         } else {
-            mediaPermissionLauncher.launch(perm)
+            mediaPermissionLauncher.launch(missing.toTypedArray())
         }
     }
 
@@ -186,11 +224,49 @@ fun SettingsScreen(
                 IndexingBanner(progress = uiState.indexingProgress)
 
                 SettingsSectionCard(
-                    title = "Automatic Screenshot Indexing",
+                    title = "Media Sources",
+                    icon = Icons.Rounded.PhotoLibrary
+                ) {
+                    SettingsSwitchRow(
+                        title = "Screenshots",
+                        subtitle = "Index images from your device Screenshots folder",
+                        icon = Icons.Rounded.Screenshot,
+                        checked = uiState.settings.indexScreenshots,
+                        onCheckedChange = { viewModel.setIndexScreenshots(it) },
+                        testTag = "switch_source_screenshots"
+                    )
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                    SettingsSwitchRow(
+                        title = "All Photos / Camera Roll",
+                        subtitle = "Scan your entire photo library (initial indexing may take longer)",
+                        icon = Icons.Rounded.PhotoLibrary,
+                        checked = uiState.settings.indexAllPhotos,
+                        onCheckedChange = { enabled ->
+                            if (enabled) {
+                                showAllPhotosWarning = true
+                            } else {
+                                viewModel.setIndexAllPhotos(false)
+                            }
+                        },
+                        testTag = "switch_source_all_photos"
+                    )
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                    SettingsSwitchRow(
+                        title = "Videos (Smart Keyframe Indexing)",
+                        subtitle = "Extracts a single 1s keyframe for OCR plus filename, duration & date",
+                        icon = Icons.Rounded.VideoLibrary,
+                        checked = uiState.settings.indexVideos,
+                        onCheckedChange = { onToggleVideos(it) },
+                        testTag = "switch_source_videos"
+                    )
+                }
+
+                SettingsSectionCard(
+                    title = "Automatic Media Indexing",
                     icon = Icons.Rounded.DocumentScanner
                 ) {
                     SettingsSwitchRow(
-                        title = "Auto-Index Screenshots",
+                        title = "Auto-Index Enabled Sources",
                         subtitle = "Run on-device ML Kit OCR periodically via WorkManager",
                         checked = uiState.settings.autoIndexEnabled,
                         onCheckedChange = { viewModel.setAutoIndex(it) },
@@ -223,7 +299,7 @@ fun SettingsScreen(
                         Spacer(modifier = Modifier.width(8.dp))
                         Text(
                             text = if (uiState.hasMediaPermission) {
-                                "Scan Screenshots Now"
+                                "Scan Media Now"
                             } else {
                                 "Grant Media Access & Scan"
                             }
@@ -459,6 +535,34 @@ fun SettingsScreen(
             modifier = Modifier
                 .align(Alignment.BottomCenter)
                 .padding(bottom = 12.dp)
+        )
+    }
+
+    if (showAllPhotosWarning) {
+        AlertDialog(
+            onDismissRequest = { showAllPhotosWarning = false },
+            title = { Text("Index All Photos?") },
+            text = {
+                Text(
+                    "Scanning your entire Camera Roll runs 100% on-device, so initial indexing may take longer if you have thousands of photos. Consider enabling \"Index Only While Charging\" to save battery."
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        showAllPhotosWarning = false
+                        viewModel.setIndexAllPhotos(true)
+                    },
+                    modifier = Modifier.testTag("confirm_enable_all_photos_button")
+                ) {
+                    Text("Enable All Photos")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showAllPhotosWarning = false }) {
+                    Text("Cancel")
+                }
+            }
         )
     }
 }

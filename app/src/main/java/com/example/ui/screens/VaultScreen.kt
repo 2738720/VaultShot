@@ -41,6 +41,7 @@ import androidx.compose.material.icons.rounded.DocumentScanner
 import androidx.compose.material.icons.rounded.Memory
 import androidx.compose.material.icons.rounded.NotificationsActive
 import androidx.compose.material.icons.rounded.PhotoLibrary
+import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.SearchOff
 import com.example.domain.ai.ModelStatus
@@ -127,10 +128,10 @@ fun VaultScreen(
     var dismissedModelBanner by rememberSaveable { mutableStateOf(false) }
 
     val mediaPermissionLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.RequestPermission()
-    ) { granted ->
+        contract = ActivityResultContracts.RequestMultiplePermissions()
+    ) { results ->
         viewModel.refreshMediaPermission()
-        if (granted) {
+        if (results.values.any { it }) {
             viewModel.scanDeviceScreenshots()
         }
     }
@@ -140,11 +141,14 @@ fun VaultScreen(
     }
 
     fun triggerScanWithPermission() {
-        val perm = MediaStoreScreenshotScanner.requiredMediaPermission()
-        if (ContextCompat.checkSelfPermission(context, perm) == PackageManager.PERMISSION_GRANTED) {
+        val perms = MediaStoreScreenshotScanner.requiredPermissionsFor(uiState.settings)
+        val missing = perms.filter {
+            ContextCompat.checkSelfPermission(context, it) != PackageManager.PERMISSION_GRANTED
+        }
+        if (missing.isEmpty()) {
             viewModel.scanDeviceScreenshots()
         } else {
-            mediaPermissionLauncher.launch(perm)
+            mediaPermissionLauncher.launch(missing.toTypedArray())
         }
     }
 
@@ -345,7 +349,7 @@ fun VaultScreen(
                                 ) {
                                     AsyncImage(
                                         model = ImageRequest.Builder(context)
-                                            .data(match.contentUri)
+                                            .data(match.previewUri)
                                             .crossfade(true)
                                             .build(),
                                         contentDescription = match.displayName,
@@ -362,7 +366,11 @@ fun VaultScreen(
                                             overflow = TextOverflow.Ellipsis
                                         )
                                         Text(
-                                            text = match.categoryEnum.displayName,
+                                            text = if (match.isVideo && match.durationMillis != null) {
+                                                "${match.categoryEnum.displayName} • Video ${DateFormatters.formatDuration(match.durationMillis)}"
+                                            } else {
+                                                match.categoryEnum.displayName
+                                            },
                                             style = MaterialTheme.typography.labelSmall,
                                             color = match.categoryEnum.accentColor
                                         )
@@ -588,7 +596,7 @@ private fun ScreenshotMasonryCard(
             ) {
                 AsyncImage(
                     model = ImageRequest.Builder(context)
-                        .data(item.contentUri)
+                        .data(item.previewUri)
                         .crossfade(true)
                         .build(),
                     contentDescription = item.aiSummary,
@@ -636,6 +644,36 @@ private fun ScreenshotMasonryCard(
                             .align(Alignment.BottomStart)
                             .padding(8.dp)
                     )
+                }
+
+                if (item.isVideo) {
+                    Surface(
+                        shape = RoundedCornerShape(999.dp),
+                        color = Color(0xCC070B12),
+                        border = BorderStroke(1.dp, Color.White.copy(alpha = 0.2f)),
+                        modifier = Modifier
+                            .align(Alignment.BottomEnd)
+                            .padding(8.dp)
+                            .testTag("video_duration_badge_${item.id}")
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(2.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.PlayArrow,
+                                contentDescription = "Video",
+                                tint = Color.White,
+                                modifier = Modifier.size(13.dp)
+                            )
+                            Text(
+                                text = DateFormatters.formatDuration(item.durationMillis ?: 0L),
+                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                                color = Color.White
+                            )
+                        }
+                    }
                 }
 
                 if (item.reminderEnabled) {

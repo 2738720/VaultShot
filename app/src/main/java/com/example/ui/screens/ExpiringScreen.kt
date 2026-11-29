@@ -328,7 +328,7 @@ private fun ExpiringTimelineCard(
             ) {
                 AsyncImage(
                     model = ImageRequest.Builder(context)
-                        .data(item.contentUri)
+                        .data(item.previewUri)
                         .crossfade(true)
                         .build(),
                     contentDescription = item.displayName,
