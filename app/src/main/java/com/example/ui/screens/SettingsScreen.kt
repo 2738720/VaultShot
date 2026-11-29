@@ -1,0 +1,561 @@
+package com.example.ui.screens
+
+import android.content.pm.PackageManager
+import android.os.Build
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ColumnScope
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.AutoAwesome
+import androidx.compose.material.icons.rounded.BatteryChargingFull
+import androidx.compose.material.icons.rounded.DarkMode
+import androidx.compose.material.icons.rounded.DeleteSweep
+import androidx.compose.material.icons.rounded.DocumentScanner
+import androidx.compose.material.icons.rounded.FolderOpen
+import androidx.compose.material.icons.rounded.Memory
+import androidx.compose.material.icons.rounded.Palette
+import androidx.compose.material.icons.rounded.Shield
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.RadioButton
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import androidx.core.content.ContextCompat
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.example.R
+import com.example.data.preferences.ExpiredHandlingMode
+import com.example.domain.ai.ModelStatus
+import com.example.domain.media.MediaStoreScreenshotScanner
+import com.example.ui.components.IndexingBanner
+import com.example.ui.components.PrivacyBadgePill
+import com.example.ui.util.DateFormatters
+import com.example.ui.viewmodel.SettingsViewModel
+
+@Composable
+fun SettingsScreen(
+    viewModel: SettingsViewModel,
+    modifier: Modifier = Modifier
+) {
+    val uiState by viewModel.uiState.collectAsStateWithLifecycle()
+    val context = LocalContext.current
+    val snackbarHostState = remember { SnackbarHostState() }
+
+    val modelFilePicker = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri != null) {
+            viewModel.importLocalModel(uri)
+        }
+    }
+
+    val mediaPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        viewModel.refreshPermissionState()
+        if (granted) {
+            viewModel.scanNow()
+        }
+    }
+
+    fun scanWithPermission() {
+        val perm = MediaStoreScreenshotScanner.requiredMediaPermission()
+        if (ContextCompat.checkSelfPermission(context, perm) == PackageManager.PERMISSION_GRANTED) {
+            viewModel.scanNow()
+        } else {
+            mediaPermissionLauncher.launch(perm)
+        }
+    }
+
+    LaunchedEffect(uiState.snackbarMessage) {
+        uiState.snackbarMessage?.let { msg ->
+            snackbarHostState.showSnackbar(msg)
+            viewModel.clearSnackbar()
+        }
+    }
+
+    Box(
+        modifier = modifier
+            .fillMaxSize()
+            .background(MaterialTheme.colorScheme.background)
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .statusBarsPadding()
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = 16.dp, vertical = 12.dp),
+            horizontalAlignment = Alignment.CenterHorizontally
+        ) {
+            Column(
+                modifier = Modifier.widthIn(max = 600.dp),
+                verticalArrangement = Arrangement.spacedBy(16.dp)
+            ) {
+                // Header
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = stringResource(R.string.tab_settings),
+                        style = MaterialTheme.typography.headlineSmall,
+                        color = MaterialTheme.colorScheme.onBackground
+                    )
+                    PrivacyBadgePill(compact = true)
+                }
+
+                // Privacy Architecture Card
+                Surface(
+                    shape = RoundedCornerShape(20.dp),
+                    color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.4f),
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.35f))
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(16.dp),
+                        horizontalArrangement = Arrangement.spacedBy(14.dp),
+                        verticalAlignment = Alignment.Top
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Shield,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(28.dp)
+                        )
+                        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            Text(
+                                text = "Zero-Cloud Architecture",
+                                style = MaterialTheme.typography.titleMedium,
+                                color = MaterialTheme.colorScheme.onSurface
+                            )
+                            Text(
+                                text = "VaultShot declares no internet permission. ML Kit OCR, Room FTS4 search, LiteRT-LM inference, and deadline notifications run 100% locally on this device.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                            Spacer(modifier = Modifier.height(4.dp))
+                            Text(
+                                text = "${uiState.totalIndexedCount} active • ${uiState.archivedCount} archived • Last scan: ${DateFormatters.formatTimestamp(uiState.settings.lastScanMillis)}",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.primary
+                            )
+                        }
+                    }
+                }
+
+                IndexingBanner(progress = uiState.indexingProgress)
+
+                // 1. Background Indexing Section
+                SettingsSectionCard(
+                    title = "Automatic Screenshot Indexing",
+                    icon = Icons.Rounded.DocumentScanner
+                ) {
+                    SettingsSwitchRow(
+                        title = "Auto-Index Screenshots",
+                        subtitle = "Run on-device ML Kit OCR periodically via WorkManager",
+                        checked = uiState.settings.autoIndexEnabled,
+                        onCheckedChange = { viewModel.setAutoIndex(it) },
+                        testTag = "switch_auto_index"
+                    )
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                    SettingsSwitchRow(
+                        title = "Index Only While Charging",
+                        subtitle = "Conserve battery by running background OCR on charger",
+                        icon = Icons.Rounded.BatteryChargingFull,
+                        checked = uiState.settings.chargeOnlyIndexing,
+                        onCheckedChange = { viewModel.setChargeOnly(it) },
+                        testTag = "switch_charging_only"
+                    )
+                    Spacer(modifier = Modifier.height(8.dp))
+                    Button(
+                        onClick = { scanWithPermission() },
+                        enabled = !uiState.indexingProgress.isRunning,
+                        shape = RoundedCornerShape(14.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(48.dp)
+                            .testTag("settings_scan_now_button")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.DocumentScanner,
+                            contentDescription = null,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text(
+                            text = if (uiState.hasMediaPermission) {
+                                "Scan Screenshots Now"
+                            } else {
+                                "Grant Media Access & Scan"
+                            }
+                        )
+                    }
+                }
+
+                // 2. Local AI Model (LiteRT-LM) Section
+                SettingsSectionCard(
+                    title = "Local AI Model (LiteRT-LM)",
+                    icon = Icons.Rounded.Memory
+                ) {
+                    val (statusText, statusColor) = when (uiState.modelStatus) {
+                        ModelStatus.NOT_INSTALLED -> "Not Installed" to MaterialTheme.colorScheme.onSurfaceVariant
+                        ModelStatus.INITIALIZING -> "Initializing…" to MaterialTheme.colorScheme.tertiary
+                        ModelStatus.READY -> "Ready" to MaterialTheme.colorScheme.primary
+                        ModelStatus.ERROR -> "Load Error" to MaterialTheme.colorScheme.error
+                    }
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "Engine Status",
+                                style = MaterialTheme.typography.titleSmall
+                            )
+                            Text(
+                                text = uiState.loadedModelName ?: "Heuristic NLP Fallback Active",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+
+                        Surface(
+                            shape = RoundedCornerShape(999.dp),
+                            color = statusColor.copy(alpha = 0.16f),
+                            border = BorderStroke(1.dp, statusColor.copy(alpha = 0.5f))
+                        ) {
+                            Text(
+                                text = statusText,
+                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                                color = statusColor,
+                                modifier = Modifier
+                                    .padding(horizontal = 10.dp, vertical = 5.dp)
+                                    .testTag("model_status_badge")
+                            )
+                        }
+                    }
+
+                    uiState.modelStatusMessage?.let { msg ->
+                        Spacer(modifier = Modifier.height(6.dp))
+                        Text(
+                            text = msg,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+
+                    Spacer(modifier = Modifier.height(12.dp))
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Button(
+                            onClick = { modelFilePicker.launch(arrayOf("*/*")) },
+                            enabled = !uiState.isImportingModel,
+                            shape = RoundedCornerShape(14.dp),
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(48.dp)
+                                .testTag("import_litertlm_button")
+                        ) {
+                            if (uiState.isImportingModel) {
+                                CircularProgressIndicator(
+                                    modifier = Modifier.size(18.dp),
+                                    strokeWidth = 2.dp,
+                                    color = MaterialTheme.colorScheme.onPrimary
+                                )
+                            } else {
+                                Icon(
+                                    imageVector = Icons.Rounded.FolderOpen,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            }
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Text(
+                                text = if (uiState.isImportingModel) "Loading…" else "Load .litertlm"
+                            )
+                        }
+
+                        if (uiState.loadedModelName != null) {
+                            OutlinedButton(
+                                onClick = { viewModel.removeLocalModel() },
+                                shape = RoundedCornerShape(14.dp),
+                                colors = ButtonDefaults.outlinedButtonColors(
+                                    contentColor = MaterialTheme.colorScheme.error
+                                ),
+                                border = BorderStroke(1.dp, MaterialTheme.colorScheme.error.copy(alpha = 0.5f)),
+                                modifier = Modifier
+                                    .height(48.dp)
+                                    .testTag("remove_litertlm_button")
+                            ) {
+                                Text("Unload")
+                            }
+                        }
+                    }
+                }
+
+                // 3. Expiration & Reminder Policy
+                SettingsSectionCard(
+                    title = "Deadlines & Expired Items",
+                    icon = Icons.Rounded.DeleteSweep
+                ) {
+                    Text(
+                        text = "Default Reminder Lead Time",
+                        style = MaterialTheme.typography.titleSmall
+                    )
+                    Spacer(modifier = Modifier.height(6.dp))
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        listOf(24, 48).forEach { hours ->
+                            FilterChip(
+                                selected = uiState.settings.defaultReminderLeadHours == hours,
+                                onClick = { viewModel.setDefaultReminderLeadHours(hours) },
+                                label = { Text("$hours hours before") }
+                            )
+                        }
+                    }
+
+                    Spacer(modifier = Modifier.height(10.dp))
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                    Spacer(modifier = Modifier.height(10.dp))
+
+                    Text(
+                        text = "When Screenshots Expire",
+                        style = MaterialTheme.typography.titleSmall
+                    )
+                    Spacer(modifier = Modifier.height(4.dp))
+                    ExpiredHandlingMode.entries.forEach { mode ->
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(vertical = 2.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            RadioButton(
+                                selected = uiState.settings.expiredHandlingMode == mode,
+                                onClick = { viewModel.setExpiredHandlingMode(mode) },
+                                modifier = Modifier.testTag("expired_mode_${mode.name.lowercase()}")
+                            )
+                            Column(modifier = Modifier.padding(start = 6.dp)) {
+                                Text(
+                                    text = mode.label,
+                                    style = MaterialTheme.typography.bodyMedium
+                                )
+                                Text(
+                                    text = mode.description,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                        }
+                    }
+                }
+
+                // 4. Appearance Section
+                SettingsSectionCard(
+                    title = "Appearance",
+                    icon = Icons.Rounded.Palette
+                ) {
+                    SettingsSwitchRow(
+                        title = "Dark Mode",
+                        subtitle = "Crisp Obsidian Vault dark theme",
+                        icon = Icons.Rounded.DarkMode,
+                        checked = uiState.settings.darkModeEnabled,
+                        onCheckedChange = { viewModel.setDarkMode(it) },
+                        testTag = "switch_dark_mode"
+                    )
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                        SettingsSwitchRow(
+                            title = "Dynamic Color (Material You)",
+                            subtitle = "Adapt VaultShot accents to your device wallpaper",
+                            checked = uiState.settings.dynamicColorEnabled,
+                            onCheckedChange = { viewModel.setDynamicColor(it) },
+                            testTag = "switch_dynamic_color"
+                        )
+                    }
+                }
+
+                // 5. Demo Data Loader Section
+                SettingsSectionCard(
+                    title = "Demo Data & Testing",
+                    icon = Icons.Rounded.AutoAwesome
+                ) {
+                    Text(
+                        text = "Generate 6 realistic local screenshot bitmaps (Wi-Fi card, P3 - Blue parking, 30-day receipt, concert ticket, lemon pasta recipe, tracking number) and run the real on-device ML Kit OCR + AI pipeline.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Spacer(modifier = Modifier.height(12.dp))
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Button(
+                            onClick = { viewModel.loadDemoScreenshots() },
+                            enabled = !uiState.indexingProgress.isRunning,
+                            shape = RoundedCornerShape(14.dp),
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(48.dp)
+                                .testTag("settings_load_demo_button")
+                        ) {
+                            Text("Load 6 Demo Shots")
+                        }
+                        OutlinedButton(
+                            onClick = { viewModel.clearDemoScreenshots() },
+                            shape = RoundedCornerShape(14.dp),
+                            contentPadding = PaddingValues(horizontal = 14.dp),
+                            modifier = Modifier
+                                .height(48.dp)
+                                .testTag("settings_clear_demo_button")
+                        ) {
+                            Text("Clear Demo")
+                        }
+                    }
+                }
+
+                Spacer(modifier = Modifier.height(18.dp))
+            }
+        }
+
+        SnackbarHost(
+            hostState = snackbarHostState,
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .padding(bottom = 12.dp)
+        )
+    }
+}
+
+@Composable
+private fun SettingsSectionCard(
+    title: String,
+    icon: ImageVector,
+    content: @Composable ColumnScope.() -> Unit
+) {
+    Surface(
+        shape = RoundedCornerShape(20.dp),
+        color = MaterialTheme.colorScheme.surfaceContainerLow,
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.7f)),
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Column(modifier = Modifier.padding(16.dp)) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Icon(
+                    imageVector = icon,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.size(20.dp)
+                )
+                Text(
+                    text = title,
+                    style = MaterialTheme.typography.titleMedium,
+                    color = MaterialTheme.colorScheme.onSurface
+                )
+            }
+            Spacer(modifier = Modifier.height(12.dp))
+            content()
+        }
+    }
+}
+
+@Composable
+private fun SettingsSwitchRow(
+    title: String,
+    subtitle: String,
+    checked: Boolean,
+    onCheckedChange: (Boolean) -> Unit,
+    testTag: String,
+    icon: ImageVector? = null
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(vertical = 8.dp),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Row(
+            modifier = Modifier
+                .weight(1f)
+                .padding(end = 12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            if (icon != null) {
+                Icon(
+                    imageVector = icon,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.size(20.dp)
+                )
+            }
+            Column {
+                Text(
+                    text = title,
+                    style = MaterialTheme.typography.bodyLarge,
+                    color = MaterialTheme.colorScheme.onSurface
+                )
+                Text(
+                    text = subtitle,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+        }
+        Switch(
+            checked = checked,
+            onCheckedChange = onCheckedChange,
+            modifier = Modifier.testTag(testTag)
+        )
+    }
+}

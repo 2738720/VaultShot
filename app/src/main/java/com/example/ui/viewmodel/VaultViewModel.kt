@@ -1,0 +1,141 @@
+package com.example.ui.viewmodel
+
+import androidx.lifecycle.ViewModel
+import androidx.lifecycle.ViewModelProvider
+import androidx.lifecycle.viewModelScope
+import com.example.data.local.ScreenshotEntity
+import com.example.data.model.VaultFilter
+import com.example.data.repository.IndexingProgress
+import com.example.data.repository.ScreenshotRepository
+import com.example.domain.ai.ModelStatus
+import com.example.ui.util.DateFormatters
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.flatMapLatest
+import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.launch
+
+data class VaultUiState(
+    val searchQuery: String = "",
+    val selectedFilter: VaultFilter = VaultFilter.ALL,
+    val screenshots: List<ScreenshotEntity> = emptyList(),
+    val totalVaultCount: Int = 0,
+    val indexingProgress: IndexingProgress = IndexingProgress(),
+    val modelStatus: ModelStatus = ModelStatus.NOT_INSTALLED,
+    val snackbarMessage: String? = null
+)
+
+@OptIn(ExperimentalCoroutinesApi::class)
+class VaultViewModel(
+    private val repository: ScreenshotRepository
+) : ViewModel() {
+
+    private val searchQuery = MutableStateFlow("")
+    private val selectedFilter = MutableStateFlow(VaultFilter.ALL)
+    private val snackbarMessage = MutableStateFlow<String?>(null)
+
+    private val searchResultsFlow = combine(
+        searchQuery,
+        repository.activeScreenshots
+    ) { query, allActive ->
+        query to allActive
+    }.flatMapLatest { (query, allActive) ->
+        flow {
+            if (query.isBlank()) {
+                emit(allActive)
+            } else {
+                emit(repository.searchActive(query))
+            }
+        }
+    }
+
+    val uiState: StateFlow<VaultUiState> = combine(
+        searchQuery,
+        selectedFilter,
+        searchResultsFlow,
+        repository.activeScreenshots,
+        repository.indexingProgress,
+        repository.aiAnalyzer.modelStatus,
+        snackbarMessage
+    ) { values ->
+        val query = values[0] as String
+        val filter = values[1] as VaultFilter
+        @Suppress("UNCHECKED_CAST")
+        val searched = values[2] as List<ScreenshotEntity>
+        @Suppress("UNCHECKED_CAST")
+        val allActive = values[3] as List<ScreenshotEntity>
+        val progress = values[4] as IndexingProgress
+        val modelStatus = values[5] as ModelStatus
+        val message = values[6] as String?
+
+        val filtered = when (filter) {
+            VaultFilter.ALL -> searched
+            VaultFilter.EXPIRING_SOON -> searched
+                .filter { DateFormatters.isExpiringSoon(it.expirationDateMillis) }
+                .sortedBy { it.expirationDateMillis ?: Long.MAX_VALUE }
+            else -> {
+                val targetCategory = filter.toCategoryOrNull()
+                searched.filter { it.categoryEnum == targetCategory }
+            }
+        }
+
+        VaultUiState(
+            searchQuery = query,
+            selectedFilter = filter,
+            screenshots = filtered,
+            totalVaultCount = allActive.size,
+            indexingProgress = progress,
+            modelStatus = modelStatus,
+            snackbarMessage = message
+        )
+    }.stateIn(
+        scope = viewModelScope,
+        started = SharingStarted.WhileSubscribed(5000),
+        initialValue = VaultUiState()
+    )
+
+    fun onSearchQueryChange(newQuery: String) {
+        searchQuery.value = newQuery
+    }
+
+    fun onFilterSelected(filter: VaultFilter) {
+        selectedFilter.value = filter
+    }
+
+    fun clearSnackbar() {
+        snackbarMessage.value = null
+    }
+
+    fun loadDemoScreenshots() {
+        viewModelScope.launch {
+            val count = repository.loadDemoScreenshots()
+            snackbarMessage.value = "Indexed $count demo screenshots locally with ML Kit OCR"
+        }
+    }
+
+    fun scanDeviceScreenshots() {
+        viewModelScope.launch {
+            if (!repository.hasMediaPermission()) {
+                snackbarMessage.value = "Media permission needed to scan your Screenshots folder"
+                return@launch
+            }
+            val indexed = repository.scanAndIndexDeviceScreenshots()
+            snackbarMessage.value = if (indexed > 0) {
+                "Indexed $indexed new screenshot${if (indexed == 1) "" else "s"} on-device"
+            } else {
+                "Vault is up to date — no new screenshots found"
+            }
+        }
+    }
+
+    class Factory(private val repository: ScreenshotRepository) : ViewModelProvider.Factory {
+        @Suppress("UNCHECKED_CAST")
+        override fun <T : ViewModel> create(modelClass: Class<T>): T {
+            return VaultViewModel(repository) as T
+        }
+    }
+}

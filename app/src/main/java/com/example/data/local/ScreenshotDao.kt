@@ -1,0 +1,80 @@
+package com.example.data.local
+
+import androidx.room.Dao
+import androidx.room.Insert
+import androidx.room.OnConflictStrategy
+import androidx.room.Query
+import androidx.room.Update
+import kotlinx.coroutines.flow.Flow
+
+@Dao
+interface ScreenshotDao {
+
+    @Query("SELECT * FROM screenshots WHERE is_archived = 0 ORDER BY captured_at_millis DESC")
+    fun observeActiveScreenshots(): Flow<List<ScreenshotEntity>>
+
+    @Query("SELECT * FROM screenshots WHERE is_archived = 1 ORDER BY captured_at_millis DESC")
+    fun observeArchivedScreenshots(): Flow<List<ScreenshotEntity>>
+
+    @Query(
+        """
+        SELECT * FROM screenshots
+        WHERE is_archived = 0 AND expiration_date_millis IS NOT NULL
+        ORDER BY expiration_date_millis ASC
+        """
+    )
+    fun observeExpiringScreenshots(): Flow<List<ScreenshotEntity>>
+
+    @Query("SELECT * FROM screenshots WHERE id = :id LIMIT 1")
+    fun observeById(id: Long): Flow<ScreenshotEntity?>
+
+    @Query("SELECT * FROM screenshots WHERE id = :id LIMIT 1")
+    suspend fun getById(id: Long): ScreenshotEntity?
+
+    @Query(
+        """
+        SELECT s.* FROM screenshots s
+        JOIN screenshots_fts fts ON s.id = fts.rowid
+        WHERE s.is_archived = 0 AND screenshots_fts MATCH :ftsQuery
+        ORDER BY s.captured_at_millis DESC
+        """
+    )
+    suspend fun searchFtsOnce(ftsQuery: String): List<ScreenshotEntity>
+
+    @Query("SELECT * FROM screenshots WHERE is_archived = 0")
+    suspend fun getAllActiveOnce(): List<ScreenshotEntity>
+
+    @Query("SELECT content_uri FROM screenshots")
+    suspend fun getAllContentUris(): List<String>
+
+    @Query("SELECT COUNT(*) FROM screenshots WHERE is_demo = 1")
+    suspend fun countDemoScreenshots(): Int
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsert(entity: ScreenshotEntity): Long
+
+    @Update
+    suspend fun update(entity: ScreenshotEntity)
+
+    @Query("DELETE FROM screenshots WHERE id = :id")
+    suspend fun deleteById(id: Long)
+
+    @Query("DELETE FROM screenshots WHERE is_demo = 1")
+    suspend fun deleteAllDemo()
+
+    @Query(
+        """
+        UPDATE screenshots SET is_archived = 1, reminder_enabled = 0
+        WHERE is_archived = 0 AND expiration_date_millis IS NOT NULL AND expiration_date_millis < :nowMillis
+        """
+    )
+    suspend fun archiveExpired(nowMillis: Long)
+
+    @Query(
+        """
+        DELETE FROM screenshots
+        WHERE expiration_date_millis IS NOT NULL AND expiration_date_millis < :nowMillis
+        """
+    )
+    suspend fun deleteExpired(nowMillis: Long)
+}

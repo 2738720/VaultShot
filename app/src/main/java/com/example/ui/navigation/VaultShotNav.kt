@@ -1,0 +1,281 @@
+package com.example.ui.navigation
+
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.padding
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.PhotoLibrary
+import androidx.compose.material.icons.outlined.Schedule
+import androidx.compose.material.icons.outlined.Settings
+import androidx.compose.material.icons.rounded.PhotoLibrary
+import androidx.compose.material.icons.rounded.Schedule
+import androidx.compose.material.icons.rounded.Settings
+import androidx.compose.material3.Badge
+import androidx.compose.material3.BadgedBox
+import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.NavigationBar
+import androidx.compose.material3.NavigationBarItem
+import androidx.compose.material3.NavigationBarItemDefaults
+import androidx.compose.material3.NavigationRail
+import androidx.compose.material3.NavigationRailItem
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.viewmodel.compose.viewModel
+import androidx.navigation.NavDestination.Companion.hasRoute
+import androidx.navigation.NavGraph.Companion.findStartDestination
+import androidx.navigation.compose.NavHost
+import androidx.navigation.compose.composable
+import androidx.navigation.compose.currentBackStackEntryAsState
+import androidx.navigation.compose.rememberNavController
+import androidx.navigation.toRoute
+import com.example.AppContainer
+import com.example.ui.screens.DetailScreen
+import com.example.ui.screens.ExpiringScreen
+import com.example.ui.screens.SettingsScreen
+import com.example.ui.screens.VaultScreen
+import com.example.ui.viewmodel.DetailViewModel
+import com.example.ui.viewmodel.ExpiringViewModel
+import com.example.ui.viewmodel.SettingsViewModel
+import com.example.ui.viewmodel.VaultViewModel
+import kotlinx.serialization.Serializable
+
+@Serializable
+data object VaultRoute
+
+@Serializable
+data object ExpiringRoute
+
+@Serializable
+data object SettingsRoute
+
+@Serializable
+data class DetailRoute(val screenshotId: Long)
+
+private data class TopLevelDestination(
+    val label: String,
+    val route: Any,
+    val selectedIcon: ImageVector,
+    val unselectedIcon: ImageVector,
+    val testTag: String
+)
+
+private val TOP_LEVEL_DESTINATIONS = listOf(
+    TopLevelDestination(
+        label = "Vault",
+        route = VaultRoute,
+        selectedIcon = Icons.Rounded.PhotoLibrary,
+        unselectedIcon = Icons.Outlined.PhotoLibrary,
+        testTag = "nav_tab_vault"
+    ),
+    TopLevelDestination(
+        label = "Expiring",
+        route = ExpiringRoute,
+        selectedIcon = Icons.Rounded.Schedule,
+        unselectedIcon = Icons.Outlined.Schedule,
+        testTag = "nav_tab_expiring"
+    ),
+    TopLevelDestination(
+        label = "Settings",
+        route = SettingsRoute,
+        selectedIcon = Icons.Rounded.Settings,
+        unselectedIcon = Icons.Outlined.Settings,
+        testTag = "nav_tab_settings"
+    )
+)
+
+@Composable
+fun VaultShotApp(
+    container: AppContainer,
+    initialScreenshotId: Long? = null
+) {
+    val navController = rememberNavController()
+    val backStackEntry by navController.currentBackStackEntryAsState()
+    val currentDestination = backStackEntry?.destination
+
+    val expiringItems by container.repository.expiringScreenshots
+        .collectAsStateWithLifecycle(initialValue = emptyList())
+    val upcomingCount = expiringItems.count { (it.expirationDateMillis ?: 0L) >= System.currentTimeMillis() }
+
+    val showChrome = currentDestination == null ||
+        currentDestination.hasRoute<VaultRoute>() ||
+        currentDestination.hasRoute<ExpiringRoute>() ||
+        currentDestination.hasRoute<SettingsRoute>()
+
+    LaunchedEffect(initialScreenshotId) {
+        if (initialScreenshotId != null && initialScreenshotId > 0L) {
+            navController.navigate(DetailRoute(initialScreenshotId))
+        }
+    }
+
+    fun navigateTopLevel(route: Any) {
+        navController.navigate(route) {
+            popUpTo(navController.graph.findStartDestination().id) {
+                saveState = true
+            }
+            launchSingleTop = true
+            restoreState = true
+        }
+    }
+
+    BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
+        val useRail = maxWidth >= 600.dp
+
+        Row(modifier = Modifier.fillMaxSize()) {
+            if (useRail && showChrome) {
+                NavigationRail(
+                    containerColor = MaterialTheme.colorScheme.surfaceContainerLow
+                ) {
+                    TOP_LEVEL_DESTINATIONS.forEach { dest ->
+                        val selected = currentDestination?.hasRoute(dest.route::class) == true
+                        NavigationRailItem(
+                            selected = selected,
+                            onClick = { navigateTopLevel(dest.route) },
+                            icon = {
+                                NavItemIcon(
+                                    dest = dest,
+                                    selected = selected,
+                                    upcomingCount = upcomingCount
+                                )
+                            },
+                            label = { Text(dest.label) },
+                            modifier = Modifier.testTag(dest.testTag)
+                        )
+                    }
+                }
+            }
+
+            Scaffold(
+                modifier = Modifier.weight(1f),
+                contentWindowInsets = WindowInsets(0, 0, 0, 0),
+                bottomBar = {
+                    if (!useRail && showChrome) {
+                        NavigationBar(
+                            containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+                            tonalElevation = 4.dp
+                        ) {
+                            TOP_LEVEL_DESTINATIONS.forEach { dest ->
+                                val selected = currentDestination?.hasRoute(dest.route::class) == true
+                                NavigationBarItem(
+                                    selected = selected,
+                                    onClick = { navigateTopLevel(dest.route) },
+                                    icon = {
+                                        NavItemIcon(
+                                            dest = dest,
+                                            selected = selected,
+                                            upcomingCount = upcomingCount
+                                        )
+                                    },
+                                    label = {
+                                        Text(
+                                            text = dest.label,
+                                            style = MaterialTheme.typography.labelMedium
+                                        )
+                                    },
+                                    colors = NavigationBarItemDefaults.colors(
+                                        selectedIconColor = MaterialTheme.colorScheme.onPrimaryContainer,
+                                        selectedTextColor = MaterialTheme.colorScheme.primary,
+                                        indicatorColor = MaterialTheme.colorScheme.primaryContainer,
+                                        unselectedIconColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        unselectedTextColor = MaterialTheme.colorScheme.onSurfaceVariant
+                                    ),
+                                    modifier = Modifier.testTag(dest.testTag)
+                                )
+                            }
+                        }
+                    }
+                }
+            ) { innerPadding ->
+                NavHost(
+                    navController = navController,
+                    startDestination = VaultRoute,
+                    enterTransition = { fadeIn() },
+                    exitTransition = { fadeOut() },
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(innerPadding)
+                ) {
+                    composable<VaultRoute> {
+                        val vm: VaultViewModel = viewModel(
+                            factory = VaultViewModel.Factory(container.repository)
+                        )
+                        VaultScreen(
+                            viewModel = vm,
+                            onScreenshotClick = { id ->
+                                navController.navigate(DetailRoute(id))
+                            }
+                        )
+                    }
+
+                    composable<ExpiringRoute> {
+                        val vm: ExpiringViewModel = viewModel(
+                            factory = ExpiringViewModel.Factory(container.repository)
+                        )
+                        ExpiringScreen(
+                            viewModel = vm,
+                            onScreenshotClick = { id ->
+                                navController.navigate(DetailRoute(id))
+                            }
+                        )
+                    }
+
+                    composable<SettingsRoute> {
+                        val vm: SettingsViewModel = viewModel(
+                            factory = SettingsViewModel.Factory(container.repository)
+                        )
+                        SettingsScreen(viewModel = vm)
+                    }
+
+                    composable<DetailRoute> { entry ->
+                        val route = entry.toRoute<DetailRoute>()
+                        val vm: DetailViewModel = viewModel(
+                            key = "detail_${route.screenshotId}",
+                            factory = DetailViewModel.Factory(route.screenshotId, container.repository)
+                        )
+                        DetailScreen(
+                            viewModel = vm,
+                            onNavigateBack = { navController.popBackStack() }
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun NavItemIcon(
+    dest: TopLevelDestination,
+    selected: Boolean,
+    upcomingCount: Int
+) {
+    val icon = if (selected) dest.selectedIcon else dest.unselectedIcon
+    if (dest.route == ExpiringRoute && upcomingCount > 0) {
+        BadgedBox(
+            badge = {
+                Badge(
+                    containerColor = MaterialTheme.colorScheme.tertiary,
+                    contentColor = MaterialTheme.colorScheme.onTertiary
+                ) {
+                    Text(if (upcomingCount > 9) "9+" else upcomingCount.toString())
+                }
+            }
+        ) {
+            Icon(imageVector = icon, contentDescription = dest.label)
+        }
+    } else {
+        Icon(imageVector = icon, contentDescription = dest.label)
+    }
+}

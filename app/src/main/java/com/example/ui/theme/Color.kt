@@ -1,0 +1,76 @@
+package com.example.ui.theme
+
+import androidx.compose.ui.graphics.Color
+
+// VaultShot Obsidian Vault Palette (Dark Default)
+val ObsidianBackground = Color(0xFF0A0F18)
+val ObsidianSurface = Color(0xFF0E1522)
+val ObsidianSurfaceContainerLowest = Color(0xFF080C14)
+val ObsidianSurfaceContainerLow = Color(0xFF121B2B)
+val ObsidianSurfaceContainer = Color(0xFF162133)
+val ObsidianSurfaceContainerHigh = Color(0xFF1D2B42)
+val ObsidianSurfaceContainerHighest = Color(0xFF263650)
+
+val VaultTealPrimary = Color(0xFF2DD4BF)
+val VaultTealOnPrimary = Color(0xFF042F2E)
+val VaultTealContainer = Color(0xFF0F3D3E)
+val VaultTealOnContainer = Color(0xFF99F6E4)
+
+val VaultIndigoSecondary = Color(0xFF818CF8)
+val VaultIndigoOnSecondary = Color(0xFF1E1B4B)
+val VaultIndigoContainer = Color(0xFF252A54)
+val VaultIndigoOnContainer = Color(0xFFC7D2FE)
+
+val VaultAmberTertiary = Color(0xFFFBBF24)
+val VaultAmberOnTertiary = Color(0xFF3A2502)
+val VaultAmberContainer = Color(0xFF422F0A)
+val VaultAmberOnContainer = Color(0xFFFDE68A)
+
+val VaultCoralError = Color(0xFFFB7185)
+val VaultCoralOnError = Color(0xFF4C0519)
+val VaultCoralContainer = Color(0xFF521226)
+val VaultCoralOnContainer = Color(0xFFFFE4E6)
+
+val ObsidianOnSurface = Color(0xFFF1F5F9)
+val ObsidianOnSurfaceVariant = Color(0xFF94A3B8)
+val ObsidianOutline = Color(0xFF334155)
+val ObsidianOutlineVariant = Color(0xFF1E293B)
+
+// Crisp Light Mode Palette
+val LightVaultBackground = Color(0xFFF4F7FB)
+val LightVaultSurface = Color(0xFFFFFFFF)
+val LightVaultSurfaceContainerLow = Color(0xFFEDF2F8)
+val LightVaultSurfaceContainer = Color(0xFFE4ECF5)
+val LightVaultSurfaceContainerHigh = Color(0xFFD8E3F0)
+val LightVaultPrimary = Color(0xFF0F766E)
+val LightVaultOnPrimary = Color(0xFFFFFFFF)
+val LightVaultPrimaryContainer = Color(0xFFCCFBF1)
+val LightVaultOnPrimaryContainer = Color(0xFF042F2E)
+val LightVaultSecondary = Color(0xFF4F46E5)
+val LightVaultOnSecondary = Color(0xFFFFFFFF)
+val LightVaultSecondaryContainer = Color(0xFFE0E7FF)
+val LightVaultOnSecondaryContainer = Color(0xFF1E1B4B)
+val LightVaultTertiary = Color(0xFFB45309)
+val LightVaultOnTertiary = Color(0xFFFFFFFF)
+val LightVaultTertiaryContainer = Color(0xFFFEF3C7)
+val LightVaultOnTertiaryContainer = Color(0xFF451A03)
+val LightVaultError = Color(0xFFE11D48)
+val LightVaultOnError = Color(0xFFFFFFFF)
+val LightVaultErrorContainer = Color(0xFFFFE4E6)
+val LightVaultOnErrorContainer = Color(0xFF4C0519)
+val LightVaultOnSurface = Color(0xFF0F172A)
+val LightVaultOnSurfaceVariant = Color(0xFF475569)
+val LightVaultOutline = Color(0xFF94A3B8)
+val LightVaultOutlineVariant = Color(0xFFCBD5E1)
+
+// Category & Status Semantic Accents
+val CategoryReceiptsColor = Color(0xFFF59E0B)
+val CategoryPasswordsColor = Color(0xFF2DD4BF)
+val CategoryTicketsColor = Color(0xFFA78BFA)
+val CategoryRecipesColor = Color(0xFF4ADE80)
+val CategoryParkingColor = Color(0xFF38BDF8)
+val CategoryGeneralColor = Color(0xFF94A3B8)
+
+val UrgentExpiryColor = Color(0xFFFB7185)
+val SoonExpiryColor = Color(0xFFFBBF24)
+val SafeExpiryColor = Color(0xFF2DD4BF)

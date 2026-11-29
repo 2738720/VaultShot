@@ -1,0 +1,6 @@
+{
+  "name": "VaultShot",
+  "description": "100% offline, privacy-first AI Screenshot Memory Vault with on-device ML Kit OCR, LiteRT-LM local AI analysis, natural-language search, and expiration reminders.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

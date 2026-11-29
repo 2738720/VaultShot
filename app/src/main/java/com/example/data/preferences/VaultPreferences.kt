@@ -1,0 +1,107 @@
+package com.example.data.preferences
+
+import android.content.Context
+import androidx.datastore.core.DataStore
+import androidx.datastore.preferences.core.Preferences
+import androidx.datastore.preferences.core.booleanPreferencesKey
+import androidx.datastore.preferences.core.edit
+import androidx.datastore.preferences.core.intPreferencesKey
+import androidx.datastore.preferences.core.longPreferencesKey
+import androidx.datastore.preferences.core.stringPreferencesKey
+import androidx.datastore.preferences.preferencesDataStore
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.map
+
+private val Context.vaultDataStore: DataStore<Preferences> by preferencesDataStore(
+    name = "vaultshot_prefs"
+)
+
+enum class ExpiredHandlingMode(val label: String, val description: String) {
+    KEEP("Keep in Vault", "Leave expired items visible in the Expiring tab"),
+    AUTO_ARCHIVE("Auto-Archive", "Move expired screenshots out of the main grid"),
+    AUTO_DELETE("Auto-Delete", "Remove expired screenshots from VaultShot index")
+}
+
+data class VaultSettingsState(
+    val autoIndexEnabled: Boolean = true,
+    val chargeOnlyIndexing: Boolean = false,
+    val expiredHandlingMode: ExpiredHandlingMode = ExpiredHandlingMode.KEEP,
+    val defaultReminderLeadHours: Int = 24,
+    val darkModeEnabled: Boolean = true,
+    val dynamicColorEnabled: Boolean = false,
+    val installedModelPath: String? = null,
+    val installedModelName: String? = null,
+    val lastScanMillis: Long = 0L
+)
+
+class VaultPreferences(private val context: Context) {
+
+    private object Keys {
+        val AUTO_INDEX = booleanPreferencesKey("auto_index_enabled")
+        val CHARGE_ONLY = booleanPreferencesKey("charge_only_indexing")
+        val EXPIRED_MODE = stringPreferencesKey("expired_handling_mode")
+        val REMINDER_LEAD_HOURS = intPreferencesKey("default_reminder_lead_hours")
+        val DARK_MODE = booleanPreferencesKey("dark_mode_enabled")
+        val DYNAMIC_COLOR = booleanPreferencesKey("dynamic_color_enabled")
+        val MODEL_PATH = stringPreferencesKey("installed_model_path")
+        val MODEL_NAME = stringPreferencesKey("installed_model_name")
+        val LAST_SCAN_MILLIS = longPreferencesKey("last_scan_millis")
+    }
+
+    val settingsFlow: Flow<VaultSettingsState> = context.vaultDataStore.data.map { prefs ->
+        val modeName = prefs[Keys.EXPIRED_MODE] ?: ExpiredHandlingMode.KEEP.name
+        val mode = ExpiredHandlingMode.entries.firstOrNull { it.name == modeName }
+            ?: ExpiredHandlingMode.KEEP
+        VaultSettingsState(
+            autoIndexEnabled = prefs[Keys.AUTO_INDEX] ?: true,
+            chargeOnlyIndexing = prefs[Keys.CHARGE_ONLY] ?: false,
+            expiredHandlingMode = mode,
+            defaultReminderLeadHours = prefs[Keys.REMINDER_LEAD_HOURS] ?: 24,
+            darkModeEnabled = prefs[Keys.DARK_MODE] ?: true,
+            dynamicColorEnabled = prefs[Keys.DYNAMIC_COLOR] ?: false,
+            installedModelPath = prefs[Keys.MODEL_PATH],
+            installedModelName = prefs[Keys.MODEL_NAME],
+            lastScanMillis = prefs[Keys.LAST_SCAN_MILLIS] ?: 0L
+        )
+    }
+
+    suspend fun setAutoIndexEnabled(enabled: Boolean) {
+        context.vaultDataStore.edit { it[Keys.AUTO_INDEX] = enabled }
+    }
+
+    suspend fun setChargeOnlyIndexing(enabled: Boolean) {
+        context.vaultDataStore.edit { it[Keys.CHARGE_ONLY] = enabled }
+    }
+
+    suspend fun setExpiredHandlingMode(mode: ExpiredHandlingMode) {
+        context.vaultDataStore.edit { it[Keys.EXPIRED_MODE] = mode.name }
+    }
+
+    suspend fun setDefaultReminderLeadHours(hours: Int) {
+        context.vaultDataStore.edit { it[Keys.REMINDER_LEAD_HOURS] = hours }
+    }
+
+    suspend fun setDarkModeEnabled(enabled: Boolean) {
+        context.vaultDataStore.edit { it[Keys.DARK_MODE] = enabled }
+    }
+
+    suspend fun setDynamicColorEnabled(enabled: Boolean) {
+        context.vaultDataStore.edit { it[Keys.DYNAMIC_COLOR] = enabled }
+    }
+
+    suspend fun setInstalledModel(path: String?, name: String?) {
+        context.vaultDataStore.edit { prefs ->
+            if (path == null || name == null) {
+                prefs.remove(Keys.MODEL_PATH)
+                prefs.remove(Keys.MODEL_NAME)
+            } else {
+                prefs[Keys.MODEL_PATH] = path
+                prefs[Keys.MODEL_NAME] = name
+            }
+        }
+    }
+
+    suspend fun setLastScanMillis(millis: Long) {
+        context.vaultDataStore.edit { it[Keys.LAST_SCAN_MILLIS] = millis }
+    }
+}

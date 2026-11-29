@@ -1,0 +1,349 @@
+package com.example.data.repository
+
+import android.content.Context
+import android.net.Uri
+import android.provider.OpenableColumns
+import com.example.data.local.ScreenshotDao
+import com.example.data.local.ScreenshotEntity
+import com.example.data.model.ScreenshotCategory
+import com.example.data.preferences.ExpiredHandlingMode
+import com.example.data.preferences.VaultPreferences
+import com.example.data.preferences.VaultSettingsState
+import com.example.domain.ai.LocalAiAnalyzer
+import com.example.domain.demo.DemoScreenshotGenerator
+import com.example.domain.media.MediaStoreScreenshotScanner
+import com.example.domain.ocr.MlKitOcrEngine
+import com.example.domain.search.SemanticSearchRanker
+import com.example.domain.worker.ReminderScheduler
+import com.example.domain.worker.ScreenshotIndexWorker
+import java.io.File
+import java.io.FileOutputStream
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.withContext
+
+data class IndexingProgress(
+    val isRunning: Boolean = false,
+    val label: String = "",
+    val processed: Int = 0,
+    val total: Int = 0
+)
+
+class ScreenshotRepository(
+    private val context: Context,
+    private val dao: ScreenshotDao,
+    private val preferences: VaultPreferences,
+    private val ocrEngine: MlKitOcrEngine,
+    val aiAnalyzer: LocalAiAnalyzer,
+    private val mediaScanner: MediaStoreScreenshotScanner,
+    private val demoGenerator: DemoScreenshotGenerator
+) {
+    val activeScreenshots: Flow<List<ScreenshotEntity>> = dao.observeActiveScreenshots()
+    val archivedScreenshots: Flow<List<ScreenshotEntity>> = dao.observeArchivedScreenshots()
+    val expiringScreenshots: Flow<List<ScreenshotEntity>> = dao.observeExpiringScreenshots()
+    val settings: Flow<VaultSettingsState> = preferences.settingsFlow
+
+    private val _indexingProgress = MutableStateFlow(IndexingProgress())
+    val indexingProgress: StateFlow<IndexingProgress> = _indexingProgress.asStateFlow()
+
+    fun observeById(id: Long): Flow<ScreenshotEntity?> = dao.observeById(id)
+
+    fun hasMediaPermission(): Boolean = mediaScanner.hasMediaPermission()
+
+    suspend fun searchActive(query: String): List<ScreenshotEntity> = withContext(Dispatchers.IO) {
+        val allActive = dao.getAllActiveOnce()
+        val trimmed = query.trim()
+        if (trimmed.isEmpty()) return@withContext allActive
+
+        val ftsQuery = SemanticSearchRanker.buildFtsQuery(trimmed)
+        val ftsCandidates = if (ftsQuery.isNotEmpty()) {
+            runCatching { dao.searchFtsOnce(ftsQuery) }.getOrDefault(emptyList())
+        } else {
+            emptyList()
+        }
+        SemanticSearchRanker.rank(trimmed, ftsCandidates, allActive)
+    }
+
+    suspend fun loadDemoScreenshots(): Int = withContext(Dispatchers.IO) {
+        _indexingProgress.value = IndexingProgress(
+            isRunning = true,
+            label = "Generating 6 demo screenshots…",
+            processed = 0,
+            total = 6
+        )
+        try {
+            val generated = demoGenerator.generateAll()
+            var count = 0
+            generated.forEachIndexed { index, item ->
+                _indexingProgress.value = IndexingProgress(
+                    isRunning = true,
+                    label = "Running on-device OCR (${index + 1}/${generated.size})…",
+                    processed = index,
+                    total = generated.size
+                )
+                val ocrText = ocrEngine.extractText(item.contentUri).ifBlank { item.fallbackOcrText }
+                val analysis = aiAnalyzer.analyze(ocrText, item.displayName, item.capturedAtMillis)
+                val entity = ScreenshotEntity(
+                    contentUri = item.contentUri,
+                    displayName = item.displayName,
+                    capturedAtMillis = item.capturedAtMillis,
+                    indexedAtMillis = System.currentTimeMillis(),
+                    ocrText = ocrText,
+                    aiSummary = analysis.summary,
+                    category = analysis.category.name,
+                    tags = analysis.tags.joinToString(", "),
+                    expirationDateMillis = analysis.expirationDateMillis,
+                    expirationLabel = analysis.expirationLabel,
+                    reminderEnabled = false,
+                    reminderLeadHours = preferences.settingsFlow.first().defaultReminderLeadHours,
+                    isArchived = false,
+                    isDemo = true,
+                    analyzedByLlm = analysis.analyzedByLlm,
+                    width = item.width,
+                    height = item.height
+                )
+                dao.upsert(entity)
+                count++
+            }
+            preferences.setLastScanMillis(System.currentTimeMillis())
+            count
+        } finally {
+            _indexingProgress.value = IndexingProgress(isRunning = false)
+        }
+    }
+
+    suspend fun clearDemoScreenshots() = withContext(Dispatchers.IO) {
+        dao.deleteAllDemo()
+        demoGenerator.clearDemoFiles()
+    }
+
+    suspend fun scanAndIndexDeviceScreenshots(): Int = withContext(Dispatchers.IO) {
+        if (!mediaScanner.hasMediaPermission()) return@withContext 0
+
+        _indexingProgress.value = IndexingProgress(
+            isRunning = true,
+            label = "Scanning Screenshots folder…",
+            processed = 0,
+            total = 0
+        )
+        try {
+            val existingUris = dao.getAllContentUris().toSet()
+            val newItems = mediaScanner.scanNewScreenshots(existingUris)
+            val defaultLead = preferences.settingsFlow.first().defaultReminderLeadHours
+
+            newItems.forEachIndexed { index, item ->
+                _indexingProgress.value = IndexingProgress(
+                    isRunning = true,
+                    label = "Indexing screenshot ${index + 1} of ${newItems.size}…",
+                    processed = index,
+                    total = newItems.size
+                )
+                val ocrText = ocrEngine.extractText(item.contentUri)
+                val analysis = aiAnalyzer.analyze(ocrText, item.displayName, item.capturedAtMillis)
+                val entity = ScreenshotEntity(
+                    contentUri = item.contentUri,
+                    displayName = item.displayName,
+                    capturedAtMillis = item.capturedAtMillis,
+                    indexedAtMillis = System.currentTimeMillis(),
+                    ocrText = ocrText,
+                    aiSummary = analysis.summary,
+                    category = analysis.category.name,
+                    tags = analysis.tags.joinToString(", "),
+                    expirationDateMillis = analysis.expirationDateMillis,
+                    expirationLabel = analysis.expirationLabel,
+                    reminderEnabled = false,
+                    reminderLeadHours = defaultLead,
+                    isArchived = false,
+                    isDemo = false,
+                    analyzedByLlm = analysis.analyzedByLlm,
+                    width = item.width,
+                    height = item.height
+                )
+                dao.upsert(entity)
+            }
+            preferences.setLastScanMillis(System.currentTimeMillis())
+            newItems.size
+        } finally {
+            _indexingProgress.value = IndexingProgress(isRunning = false)
+        }
+    }
+
+    suspend fun updateCategory(id: Long, newCategory: ScreenshotCategory) = withContext(Dispatchers.IO) {
+        val current = dao.getById(id) ?: return@withContext
+        dao.update(current.copy(category = newCategory.name))
+    }
+
+    suspend fun updateSummary(id: Long, newSummary: String) = withContext(Dispatchers.IO) {
+        val current = dao.getById(id) ?: return@withContext
+        if (newSummary.isNotBlank()) {
+            dao.update(current.copy(aiSummary = newSummary.trim()))
+        }
+    }
+
+    suspend fun reanalyzeScreenshot(id: Long): Boolean = withContext(Dispatchers.IO) {
+        val current = dao.getById(id) ?: return@withContext false
+        val analysis = aiAnalyzer.analyze(
+            ocrText = current.ocrText,
+            displayName = current.displayName,
+            capturedAtMillis = current.capturedAtMillis
+        )
+        dao.update(
+            current.copy(
+                aiSummary = analysis.summary,
+                category = analysis.category.name,
+                tags = analysis.tags.joinToString(", "),
+                expirationDateMillis = analysis.expirationDateMillis ?: current.expirationDateMillis,
+                expirationLabel = analysis.expirationLabel ?: current.expirationLabel,
+                analyzedByLlm = analysis.analyzedByLlm
+            )
+        )
+        true
+    }
+
+    suspend fun setReminder(id: Long, enabled: Boolean, leadHours: Int? = null) =
+        withContext(Dispatchers.IO) {
+            val current = dao.getById(id) ?: return@withContext
+            val hours = leadHours ?: current.reminderLeadHours
+            val updated = current.copy(
+                reminderEnabled = enabled && current.expirationDateMillis != null,
+                reminderLeadHours = hours
+            )
+            dao.update(updated)
+            if (updated.reminderEnabled) {
+                ReminderScheduler.scheduleReminder(context, updated, hours)
+            } else {
+                ReminderScheduler.cancelReminder(context, id)
+            }
+        }
+
+    suspend fun setArchived(id: Long, archived: Boolean) = withContext(Dispatchers.IO) {
+        val current = dao.getById(id) ?: return@withContext
+        if (archived) {
+            ReminderScheduler.cancelReminder(context, id)
+        }
+        dao.update(current.copy(isArchived = archived, reminderEnabled = if (archived) false else current.reminderEnabled))
+    }
+
+    suspend fun deleteScreenshot(id: Long) = withContext(Dispatchers.IO) {
+        ReminderScheduler.cancelReminder(context, id)
+        dao.deleteById(id)
+    }
+
+    suspend fun applyExpiredHandlingPolicy() = withContext(Dispatchers.IO) {
+        val mode = preferences.settingsFlow.first().expiredHandlingMode
+        val now = System.currentTimeMillis()
+        when (mode) {
+            ExpiredHandlingMode.KEEP -> Unit
+            ExpiredHandlingMode.AUTO_ARCHIVE -> dao.archiveExpired(now)
+            ExpiredHandlingMode.AUTO_DELETE -> dao.deleteExpired(now)
+        }
+    }
+
+    suspend fun archiveAllExpired() = withContext(Dispatchers.IO) {
+        dao.archiveExpired(System.currentTimeMillis())
+    }
+
+    suspend fun deleteAllExpired() = withContext(Dispatchers.IO) {
+        dao.deleteExpired(System.currentTimeMillis())
+    }
+
+    suspend fun importAndLoadModelFromUri(uri: Uri): Result<String> = withContext(Dispatchers.IO) {
+        val modelsDir = File(context.filesDir, "models").apply { mkdirs() }
+        val fileName = resolveDisplayName(uri) ?: "local_model.litertlm"
+        val safeName = fileName.replace(Regex("[^A-Za-z0-9._-]"), "_")
+        val destFile = File(modelsDir, safeName)
+
+        try {
+            // Clear older model files to save internal storage
+            modelsDir.listFiles()?.forEach { existing ->
+                if (existing.absolutePath != destFile.absolutePath) {
+                    existing.delete()
+                }
+            }
+
+            context.contentResolver.openInputStream(uri)?.use { input ->
+                FileOutputStream(destFile).use { output ->
+                    input.copyTo(output, bufferSize = 64 * 1024)
+                }
+            } ?: return@withContext Result.failure(IllegalStateException("Unable to read selected file"))
+
+            val loadResult = aiAnalyzer.loadModel(destFile)
+            if (loadResult.isSuccess) {
+                preferences.setInstalledModel(destFile.absolutePath, safeName)
+                Result.success(safeName)
+            } else {
+                preferences.setInstalledModel(destFile.absolutePath, safeName)
+                Result.failure(
+                    loadResult.exceptionOrNull()
+                        ?: IllegalStateException("Failed to initialize LiteRT-LM model")
+                )
+            }
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
+    }
+
+    suspend fun restoreSavedModelIfPresent() = withContext(Dispatchers.IO) {
+        val currentSettings = preferences.settingsFlow.first()
+        val path = currentSettings.installedModelPath ?: return@withContext
+        val file = File(path)
+        if (file.exists()) {
+            aiAnalyzer.loadModel(file)
+        } else {
+            preferences.setInstalledModel(null, null)
+        }
+    }
+
+    suspend fun removeInstalledModel() = withContext(Dispatchers.IO) {
+        aiAnalyzer.unloadModel()
+        val modelsDir = File(context.filesDir, "models")
+        if (modelsDir.exists()) {
+            modelsDir.deleteRecursively()
+        }
+        preferences.setInstalledModel(null, null)
+    }
+
+    suspend fun updateAutoIndex(enabled: Boolean) {
+        preferences.setAutoIndexEnabled(enabled)
+        val chargeOnly = preferences.settingsFlow.first().chargeOnlyIndexing
+        ScreenshotIndexWorker.schedulePeriodic(context, enabled, chargeOnly)
+    }
+
+    suspend fun updateChargeOnlyIndexing(chargeOnly: Boolean) {
+        preferences.setChargeOnlyIndexing(chargeOnly)
+        val autoIndex = preferences.settingsFlow.first().autoIndexEnabled
+        ScreenshotIndexWorker.schedulePeriodic(context, autoIndex, chargeOnly)
+    }
+
+    suspend fun updateExpiredHandlingMode(mode: ExpiredHandlingMode) {
+        preferences.setExpiredHandlingMode(mode)
+        if (mode != ExpiredHandlingMode.KEEP) {
+            applyExpiredHandlingPolicy()
+        }
+    }
+
+    suspend fun updateDefaultReminderLeadHours(hours: Int) {
+        preferences.setDefaultReminderLeadHours(hours)
+    }
+
+    suspend fun updateDarkMode(enabled: Boolean) {
+        preferences.setDarkModeEnabled(enabled)
+    }
+
+    suspend fun updateDynamicColor(enabled: Boolean) {
+        preferences.setDynamicColorEnabled(enabled)
+    }
+
+    private fun resolveDisplayName(uri: Uri): String? {
+        return runCatching {
+            context.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)
+                ?.use { cursor ->
+                    if (cursor.moveToFirst()) cursor.getString(0) else null
+                }
+        }.getOrNull() ?: uri.lastPathSegment?.substringAfterLast('/')
+    }
+}
