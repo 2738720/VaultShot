@@ -46,6 +46,7 @@ import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.AutoDelete
 import androidx.compose.material.icons.rounded.Call
 import androidx.compose.material.icons.rounded.ContentCopy
+import androidx.compose.material.icons.rounded.Crop
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.Email
@@ -134,6 +135,7 @@ fun DetailScreen(
     viewModel: DetailViewModel,
     onNavigateBack: () -> Unit,
     onShareSafe: () -> Unit,
+    onSmartCrop: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
@@ -612,7 +614,7 @@ fun DetailScreen(
                                 contentColor = MaterialTheme.colorScheme.onPrimary
                             ),
                             modifier = Modifier
-                                .weight(1.35f)
+                                .weight(1f)
                                 .height(50.dp)
                                 .testTag("detail_share_safe_button")
                         ) {
@@ -629,32 +631,52 @@ fun DetailScreen(
                         }
 
                         FilledTonalButton(
-                            onClick = {
-                                val copied = MediaClipboardHelper.copyMediaToClipboard(
-                                    context,
-                                    listOf(screenshot)
-                                )
-                                viewModel.showMessage(
-                                    if (copied > 0) "Copied to clipboard" else "Unable to copy media"
-                                )
-                            },
+                            onClick = onSmartCrop,
                             shape = RoundedCornerShape(14.dp),
                             modifier = Modifier
                                 .weight(1f)
                                 .height(50.dp)
-                                .testTag("detail_copy_media_button")
+                                .testTag("detail_smart_crop_button")
                         ) {
                             Icon(
-                                imageVector = Icons.Rounded.ContentCopy,
+                                imageVector = Icons.Rounded.Crop,
                                 contentDescription = null,
                                 modifier = Modifier.size(18.dp)
                             )
                             Spacer(modifier = Modifier.width(6.dp))
                             Text(
-                                text = "Copy",
+                                text = "Smart Crop",
                                 style = MaterialTheme.typography.labelLarge
                             )
                         }
+                    }
+
+                    OutlinedButton(
+                        onClick = {
+                            val copied = MediaClipboardHelper.copyMediaToClipboard(
+                                context,
+                                listOf(screenshot)
+                            )
+                            viewModel.showMessage(
+                                if (copied > 0) "Copied to clipboard" else "Unable to copy media"
+                            )
+                        },
+                        shape = RoundedCornerShape(14.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(48.dp)
+                            .testTag("detail_copy_media_button")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.ContentCopy,
+                            contentDescription = null,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text(
+                            text = "Copy",
+                            style = MaterialTheme.typography.labelLarge
+                        )
                     }
                 } else {
                     FilledTonalButton(

@@ -101,6 +101,7 @@ dependencies {
   implementation(libs.coil.compose)
   implementation(libs.mlkit.text.recognition)
   implementation(libs.mlkit.barcode.scanning)
+  implementation(libs.mlkit.objectDetection)
   implementation(libs.litertlm.android)
   implementation(libs.kotlinx.serialization.json)
   // implementation(libs.converter.moshi)

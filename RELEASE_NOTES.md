@@ -1,5 +1,5 @@
 ## What's New
 
-- **Copy Photos & Videos to Clipboard:** Added a Copy button on the Detail screen so you can copy any photo or video straight to Android's clipboard (including Lockbox items via FileProvider) and paste it into other apps.
-- **Multi-Select Clipboard Copy & Batch Delete:** Long-press items in the Vault grid to open the multi-select top bar with Copy (copies all selected photos/videos into a single clipboard batch), Compare, and Delete.
-- **Grid Layout Switcher:** Added a layout switcher in the Vault header to pick between Masonry (2-column), Comfortable (3-column square), and Compact (4-column dense Google Photos-style) views, saved automatically between sessions.
+- **AI Smart Crop (Auto Mode):** Tap Smart Crop from any screenshot or inside Share Safe to automatically strip status/nav bars and snap tightly around product cards, tickets, receipts, documents, or photos—all on-device.
+- **Circle-to-Crop Mode:** Switch to Circle mode and draw a rough loop around anything on the screen; it snaps cleanly to matching objects, text blocks, barcodes, or contrast edges.
+- **Quick Fine-Tune & Export:** Adjust any corner handle manually or hit Reset, then Copy Cropped to clipboard, Share, or Save Copy to your gallery without touching the original.

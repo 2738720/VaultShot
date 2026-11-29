@@ -3,6 +3,9 @@
     <cache-path
         name="redacted_shares"
         path="redacted_shares/" />
+    <cache-path
+        name="smart_crops"
+        path="smart_crops/" />
     <files-path
         name="lockbox"
         path="lockbox/" />
