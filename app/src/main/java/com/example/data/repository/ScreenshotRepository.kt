@@ -18,6 +18,7 @@ import com.example.domain.cleanup.BatchDeletePreparation
 import com.example.domain.cleanup.ItemLifespan
 import com.example.domain.cleanup.LifespanClassifier
 import com.example.domain.cleanup.MediaCleanupManager
+import com.example.domain.cleanup.PerceptualHasher
 import com.example.domain.cleanup.SelfDestructPreset
 import com.example.domain.lockbox.LockboxStorageManager
 import com.example.domain.lockbox.SensitiveContentClassifier
@@ -215,10 +216,12 @@ class ScreenshotRepository(
                     val keyframe = keyframeExtractor.extractKeyframe(item.contentUri, item.durationMillis)
                     var ocrText = ""
                     var visualLabelList = emptyList<String>()
+                    var perceptualHash: Long? = null
                     if (keyframe != null) {
                         try {
                             ocrText = ocrEngine.extractText(keyframe.bitmap)
                             visualLabelList = imageLabeler.extractLabels(keyframe.bitmap)
+                            perceptualHash = PerceptualHasher.computeDHash(keyframe.bitmap)
                         } finally {
                             keyframe.bitmap.recycle()
                         }
@@ -303,12 +306,14 @@ class ScreenshotRepository(
                         lifespanType = lifespan.lifespan.name,
                         selfDestructAtMillis = lifespan.selfDestructAtMillis,
                         fileSizeBytes = item.fileSizeBytes,
-                        visualLabels = visualLabelList.joinToString(", ")
+                        visualLabels = visualLabelList.joinToString(", "),
+                        perceptualHash = perceptualHash
                     )
                     dao.upsert(entity)
                 } else {
                     val ocrText = ocrEngine.extractText(item.contentUri)
                     val visualLabelList = imageLabeler.extractLabels(item.contentUri)
+                    val perceptualHash = PerceptualHasher.computeDHash(context, item.contentUri)
                     val analysis = aiAnalyzer.analyze(ocrText, item.displayName, item.capturedAtMillis)
                     val mergedTags = (analysis.tags + visualLabelList.take(4)).distinct().take(10)
                     val summary = if (ocrText.isBlank() && visualLabelList.isNotEmpty()) {
@@ -353,7 +358,8 @@ class ScreenshotRepository(
                         lifespanType = lifespan.lifespan.name,
                         selfDestructAtMillis = lifespan.selfDestructAtMillis,
                         fileSizeBytes = item.fileSizeBytes,
-                        visualLabels = visualLabelList.joinToString(", ")
+                        visualLabels = visualLabelList.joinToString(", "),
+                        perceptualHash = perceptualHash
                     )
                     dao.upsert(entity)
                 }
@@ -528,6 +534,15 @@ class ScreenshotRepository(
             val size = cleanupManager.resolveFileSizeBytes(item)
             if (size > 0L) {
                 dao.updateFileSize(item.id, size)
+            }
+        }
+    }
+
+    suspend fun backfillMissingPerceptualHashes(items: List<ScreenshotEntity>) = withContext(Dispatchers.IO) {
+        items.filter { it.perceptualHash == null }.forEach { item ->
+            val hash = PerceptualHasher.computeDHash(context, item.previewUri)
+            if (hash != null) {
+                dao.updatePerceptualHash(item.id, hash)
             }
         }
     }

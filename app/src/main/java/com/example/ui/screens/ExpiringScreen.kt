@@ -32,6 +32,7 @@ import androidx.compose.material.icons.rounded.AutoDelete
 import androidx.compose.material.icons.rounded.CleaningServices
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.EventAvailable
+import androidx.compose.material.icons.rounded.FilterNone
 import androidx.compose.material.icons.rounded.NotificationsActive
 import androidx.compose.material.icons.rounded.NotificationsNone
 import androidx.compose.material.icons.rounded.Schedule
@@ -39,6 +40,7 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -83,6 +85,7 @@ fun ExpiringScreen(
     viewModel: ExpiringViewModel,
     onScreenshotClick: (Long) -> Unit,
     onOpenCleanupQueue: () -> Unit,
+    onOpenDuplicates: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
@@ -172,6 +175,15 @@ fun ExpiringScreen(
                         modifier = Modifier.padding(top = 4.dp, bottom = 12.dp)
                     )
 
+                    DuplicatesCleanerCard(
+                        groupCount = uiState.duplicateGroupCount,
+                        duplicateCount = uiState.duplicateExtraCount,
+                        reclaimableBytes = uiState.duplicateReclaimableBytes,
+                        isScanning = uiState.isScanningDuplicates,
+                        onReviewClick = onOpenDuplicates,
+                        modifier = Modifier.padding(bottom = 12.dp)
+                    )
+
                     Box(
                         modifier = Modifier
                             .weight(1f)
@@ -230,6 +242,16 @@ fun ExpiringScreen(
                             scheduledCount = uiState.cleanupScheduledCount,
                             scheduledBytes = uiState.cleanupScheduledBytes,
                             onReviewClick = onOpenCleanupQueue
+                        )
+                    }
+
+                    item(key = "duplicates_cleaner_card") {
+                        DuplicatesCleanerCard(
+                            groupCount = uiState.duplicateGroupCount,
+                            duplicateCount = uiState.duplicateExtraCount,
+                            reclaimableBytes = uiState.duplicateReclaimableBytes,
+                            isScanning = uiState.isScanningDuplicates,
+                            onReviewClick = onOpenDuplicates
                         )
                     }
 
@@ -450,6 +472,151 @@ private fun CleanupQueueCard(
                     },
                     style = MaterialTheme.typography.labelLarge
                 )
+            }
+        }
+    }
+}
+
+@Composable
+private fun DuplicatesCleanerCard(
+    groupCount: Int,
+    duplicateCount: Int,
+    reclaimableBytes: Long,
+    isScanning: Boolean,
+    onReviewClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val hasDuplicates = duplicateCount > 0
+    val sizeLabel = DateFormatters.formatStorageMb(reclaimableBytes)
+
+    Card(
+        modifier = modifier
+            .fillMaxWidth()
+            .testTag("duplicates_cleaner_card"),
+        shape = RoundedCornerShape(20.dp),
+        colors = CardDefaults.cardColors(
+            containerColor = if (hasDuplicates) {
+                MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.48f)
+            } else {
+                MaterialTheme.colorScheme.surfaceContainerLow
+            }
+        ),
+        border = BorderStroke(
+            width = 1.dp,
+            color = if (hasDuplicates) {
+                MaterialTheme.colorScheme.secondary.copy(alpha = 0.45f)
+            } else {
+                MaterialTheme.colorScheme.outlineVariant
+            }
+        )
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Surface(
+                    shape = RoundedCornerShape(14.dp),
+                    color = if (hasDuplicates) {
+                        MaterialTheme.colorScheme.secondary.copy(alpha = 0.2f)
+                    } else {
+                        MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.6f)
+                    },
+                    modifier = Modifier.size(46.dp)
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        if (isScanning) {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(20.dp),
+                                strokeWidth = 2.dp,
+                                color = MaterialTheme.colorScheme.primary
+                            )
+                        } else {
+                            Icon(
+                                imageVector = Icons.Rounded.FilterNone,
+                                contentDescription = null,
+                                tint = if (hasDuplicates) {
+                                    MaterialTheme.colorScheme.secondary
+                                } else {
+                                    MaterialTheme.colorScheme.primary
+                                },
+                                modifier = Modifier.size(23.dp)
+                            )
+                        }
+                    }
+                }
+
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = "Duplicates & Near-Matches",
+                        style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
+                        color = MaterialTheme.colorScheme.onSurface
+                    )
+                    Spacer(modifier = Modifier.height(2.dp))
+                    val detailLine = when {
+                        isScanning -> "Scanning library hashes offline…"
+                        hasDuplicates ->
+                            "$duplicateCount duplicate${if (duplicateCount == 1) "" else "s"} in $groupCount set${if (groupCount == 1) "" else "s"} • Free $sizeLabel"
+                        else -> "0 duplicates found • Exact & near-match check"
+                    }
+                    Text(
+                        text = detailLine,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            }
+
+            if (hasDuplicates) {
+                Button(
+                    onClick = onReviewClick,
+                    shape = RoundedCornerShape(14.dp),
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = MaterialTheme.colorScheme.secondary,
+                        contentColor = MaterialTheme.colorScheme.onSecondary
+                    ),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(48.dp)
+                        .testTag("review_duplicates_button")
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.FilterNone,
+                        contentDescription = null,
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text(
+                        text = "Review Duplicates ($duplicateCount • $sizeLabel)",
+                        style = MaterialTheme.typography.labelLarge
+                    )
+                }
+            } else {
+                FilledTonalButton(
+                    onClick = onReviewClick,
+                    shape = RoundedCornerShape(14.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(48.dp)
+                        .testTag("review_duplicates_button")
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.FilterNone,
+                        contentDescription = null,
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text(
+                        text = if (isScanning) "Scanning Duplicates…" else "Review Duplicates",
+                        style = MaterialTheme.typography.labelLarge
+                    )
+                }
             }
         }
     }

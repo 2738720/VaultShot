@@ -9,7 +9,7 @@ import androidx.sqlite.db.SupportSQLiteDatabase
 
 @Database(
     entities = [ScreenshotEntity::class, ScreenshotFtsEntity::class],
-    version = 7,
+    version = 8,
     exportSchema = false
 )
 abstract class VaultShotDatabase : RoomDatabase() {
@@ -60,6 +60,12 @@ abstract class VaultShotDatabase : RoomDatabase() {
             }
         }
 
+        private val MIGRATION_7_8 = object : Migration(7, 8) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE screenshots ADD COLUMN perceptual_hash INTEGER")
+            }
+        }
+
         @Volatile
         private var INSTANCE: VaultShotDatabase? = null
 
@@ -75,7 +81,8 @@ abstract class VaultShotDatabase : RoomDatabase() {
                         MIGRATION_3_4,
                         MIGRATION_4_5,
                         MIGRATION_5_6,
-                        MIGRATION_6_7
+                        MIGRATION_6_7,
+                        MIGRATION_7_8
                     )
                     .fallbackToDestructiveMigration(dropAllTables = true)
                     .build()

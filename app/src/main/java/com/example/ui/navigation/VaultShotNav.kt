@@ -52,6 +52,7 @@ import com.example.AppContainer
 import com.example.ui.screens.CleanupQueueScreen
 import com.example.ui.screens.CompareScreen
 import com.example.ui.screens.DetailScreen
+import com.example.ui.screens.DuplicatesScreen
 import com.example.ui.screens.ExpiringScreen
 import com.example.ui.screens.LockboxScreen
 import com.example.ui.screens.ModelManagerScreen
@@ -62,6 +63,7 @@ import com.example.ui.screens.VaultScreen
 import com.example.ui.viewmodel.CleanupQueueViewModel
 import com.example.ui.viewmodel.CompareViewModel
 import com.example.ui.viewmodel.DetailViewModel
+import com.example.ui.viewmodel.DuplicatesViewModel
 import com.example.ui.viewmodel.ExpiringViewModel
 import com.example.ui.viewmodel.LockboxViewModel
 import com.example.ui.viewmodel.ModelManagerViewModel
@@ -100,6 +102,9 @@ data class SmartCropRoute(val screenshotId: Long)
 
 @Serializable
 data object CleanupQueueRoute
+
+@Serializable
+data object DuplicatesRoute
 
 @Serializable
 data class CompareRoute(val idsCsv: String)
@@ -349,6 +354,9 @@ fun VaultShotApp(
                             },
                             onOpenCleanupQueue = {
                                 navController.navigate(CleanupQueueRoute)
+                            },
+                            onOpenDuplicates = {
+                                navController.navigate(DuplicatesRoute)
                             }
                         )
                     }
@@ -358,6 +366,16 @@ fun VaultShotApp(
                             factory = CleanupQueueViewModel.Factory(container.repository)
                         )
                         CleanupQueueScreen(
+                            viewModel = vm,
+                            onNavigateBack = { navController.popBackStack() }
+                        )
+                    }
+
+                    composable<DuplicatesRoute> {
+                        val vm: DuplicatesViewModel = viewModel(
+                            factory = DuplicatesViewModel.Factory(container.repository)
+                        )
+                        DuplicatesScreen(
                             viewModel = vm,
                             onNavigateBack = { navController.popBackStack() }
                         )

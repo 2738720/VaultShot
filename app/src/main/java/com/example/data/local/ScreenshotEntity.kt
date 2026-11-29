@@ -67,7 +67,9 @@ data class ScreenshotEntity(
     @ColumnInfo(name = "checked_line_indices")
     val checkedLineIndices: String = "",
     @ColumnInfo(name = "visual_labels")
-    val visualLabels: String = ""
+    val visualLabels: String = "",
+    @ColumnInfo(name = "perceptual_hash")
+    val perceptualHash: Long? = null
 ) {
     val categoryEnum: ScreenshotCategory
         get() = ScreenshotCategory.fromStored(category)

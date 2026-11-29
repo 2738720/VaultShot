@@ -6,6 +6,7 @@ import androidx.lifecycle.viewModelScope
 import com.example.data.local.ScreenshotEntity
 import com.example.data.preferences.ExpiredHandlingMode
 import com.example.data.repository.ScreenshotRepository
+import com.example.domain.cleanup.DuplicateGroupFinder
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -20,6 +21,10 @@ data class ExpiringUiState(
     val cleanupReadyBytes: Long = 0L,
     val cleanupScheduledCount: Int = 0,
     val cleanupScheduledBytes: Long = 0L,
+    val duplicateGroupCount: Int = 0,
+    val duplicateExtraCount: Int = 0,
+    val duplicateReclaimableBytes: Long = 0L,
+    val isScanningDuplicates: Boolean = false,
     val defaultLeadHours: Int = 24,
     val expiredHandlingMode: ExpiredHandlingMode = ExpiredHandlingMode.KEEP,
     val snackbarMessage: String? = null
@@ -36,12 +41,36 @@ class ExpiringViewModel(
 ) : ViewModel() {
 
     private val snackbarMessage = MutableStateFlow<String?>(null)
+    private val isScanningDuplicates = MutableStateFlow(false)
+    private val attemptedHashIds = mutableSetOf<Long>()
+    private val attemptedSizeIds = mutableSetOf<Long>()
 
     init {
         viewModelScope.launch {
             repository.cleanupCandidates.collect { candidates ->
-                if (candidates.any { it.fileSizeBytes <= 0L }) {
-                    repository.backfillMissingFileSizes(candidates)
+                val needSize = candidates.filter { it.fileSizeBytes <= 0L && it.id !in attemptedSizeIds }
+                if (needSize.isNotEmpty()) {
+                    attemptedSizeIds.addAll(needSize.map { it.id })
+                    repository.backfillMissingFileSizes(needSize)
+                }
+            }
+        }
+        viewModelScope.launch {
+            repository.activeScreenshots.collect { items ->
+                val needHash = items.filter { it.perceptualHash == null && it.id !in attemptedHashIds }
+                if (needHash.isNotEmpty()) {
+                    attemptedHashIds.addAll(needHash.map { it.id })
+                    isScanningDuplicates.value = true
+                    try {
+                        repository.backfillMissingPerceptualHashes(needHash)
+                    } finally {
+                        isScanningDuplicates.value = false
+                    }
+                }
+                val needSize = items.filter { it.fileSizeBytes <= 0L && it.id !in attemptedSizeIds }
+                if (needSize.isNotEmpty()) {
+                    attemptedSizeIds.addAll(needSize.map { it.id })
+                    repository.backfillMissingFileSizes(needSize)
                 }
             }
         }
@@ -50,9 +79,21 @@ class ExpiringViewModel(
     val uiState: StateFlow<ExpiringUiState> = combine(
         repository.expiringScreenshots,
         repository.cleanupCandidates,
+        repository.activeScreenshots,
         repository.settings,
+        isScanningDuplicates,
         snackbarMessage
-    ) { expiring, cleanupCandidates, settings, message ->
+    ) { values ->
+        @Suppress("UNCHECKED_CAST")
+        val expiring = values[0] as List<ScreenshotEntity>
+        @Suppress("UNCHECKED_CAST")
+        val cleanupCandidates = values[1] as List<ScreenshotEntity>
+        @Suppress("UNCHECKED_CAST")
+        val activeItems = values[2] as List<ScreenshotEntity>
+        val settings = values[3] as com.example.data.preferences.VaultSettingsState
+        val scanningDups = values[4] as Boolean
+        val message = values[5] as String?
+
         val now = System.currentTimeMillis()
         val upcoming = expiring
             .filter { (it.expirationDateMillis ?: 0L) >= now }
@@ -64,6 +105,10 @@ class ExpiringViewModel(
         val readyForCleanup = cleanupCandidates.filter { it.isReadyForCleanup(now) }
         val scheduledTemporary = cleanupCandidates.filter { !it.isReadyForCleanup(now) }
 
+        val duplicateGroups = DuplicateGroupFinder.findGroups(activeItems)
+        val duplicateExtras = duplicateGroups.sumOf { it.duplicateItems.size }
+        val duplicateBytes = duplicateGroups.sumOf { it.reclaimableBytes }
+
         ExpiringUiState(
             upcomingItems = upcoming,
             expiredItems = expired,
@@ -71,6 +116,10 @@ class ExpiringViewModel(
             cleanupReadyBytes = readyForCleanup.sumOf { it.fileSizeBytes.coerceAtLeast(0L) },
             cleanupScheduledCount = scheduledTemporary.size,
             cleanupScheduledBytes = scheduledTemporary.sumOf { it.fileSizeBytes.coerceAtLeast(0L) },
+            duplicateGroupCount = duplicateGroups.size,
+            duplicateExtraCount = duplicateExtras,
+            duplicateReclaimableBytes = duplicateBytes,
+            isScanningDuplicates = scanningDups,
             defaultLeadHours = settings.defaultReminderLeadHours,
             expiredHandlingMode = settings.expiredHandlingMode,
             snackbarMessage = message

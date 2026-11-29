@@ -1,6 +1,5 @@
 ## What's New
 
-- **VaultShot Search Widget (4x1):** Pill-shaped dark/dynamic search bar for your home screen. Tap the bar to jump straight into active search, or tap the lock icon on the right to open your Biometric Lockbox directly.
-- **Expiring Next Widget (4x2):** Shows up to 3 upcoming deadlines from your vault with live countdown badges (like `2d left`)—tap any row to open that item, or enjoy a clean "All caught up" state when nothing is due.
-- **Latest Media Quick Actions Widget (4x2):** Displays a thumbnail preview of your newest screenshot or photo with one-tap **Share Safe**, **Smart Crop**, and **Copy** shortcuts.
-- **Auto-Refreshing Widgets:** All home screen widgets refresh automatically whenever new media is indexed or items are edited, locked, or deleted.
+- **Offline Duplicate & Near-Match Cleaner:** Background indexing now generates a tiny 9×8 perceptual hash (dHash) for each image and groups exact or near-identical shots (Hamming distance ≤ 6) right inside the Expiring & Cleanup tab.
+- **Side-by-Side Duplicate Review:** Tap **Review Duplicates** to compare each similar set side by side with resolution and file size. The sharpest or newest copy is automatically marked **Best (Keep)** and the rest are pre-selected—just tap any photo to flip it.
+- **One-Tap Batch Delete:** A sticky bottom bar tracks how much space you'll reclaim (like `Delete 8 duplicates • Free 24.6 MB`) and deletes selected copies cleanly through Android's system delete prompt.

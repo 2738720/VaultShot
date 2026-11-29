@@ -112,6 +112,9 @@ interface ScreenshotDao {
     @Query("UPDATE screenshots SET visual_labels = :visualLabels WHERE id = :id")
     suspend fun updateVisualLabels(id: Long, visualLabels: String)
 
+    @Query("UPDATE screenshots SET perceptual_hash = :perceptualHash WHERE id = :id")
+    suspend fun updatePerceptualHash(id: Long, perceptualHash: Long)
+
     @Query("DELETE FROM screenshots WHERE id = :id")
     suspend fun deleteById(id: Long)
 
