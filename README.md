@@ -93,7 +93,7 @@ Go to **`Settings → Translation Languages`** to search all **59 ML Kit languag
 <summary><strong>Click to expand build instructions (JDK 17 & Android SDK API 36)</strong></summary>
 
 ```bash
-git clone [https://github.com/](https://github.com/)2738720/VaultShot.git
+git clone https://github.com/2738720/VaultShot.git
 cd VaultShot
 
 # Prepare a local signing keystore matching the release config
