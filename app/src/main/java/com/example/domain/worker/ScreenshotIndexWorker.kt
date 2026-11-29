@@ -26,6 +26,8 @@ class ScreenshotIndexWorker(
             Result.success()
         } catch (_: Exception) {
             Result.retry()
+        } finally {
+            repo.releaseAiEngine()
         }
     }
 

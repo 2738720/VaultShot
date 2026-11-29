@@ -112,6 +112,7 @@ class ScreenshotRepository(
             preferences.setLastScanMillis(System.currentTimeMillis())
             count
         } finally {
+            aiAnalyzer.releaseEngine()
             _indexingProgress.value = IndexingProgress(isRunning = false)
         }
     }
@@ -168,6 +169,7 @@ class ScreenshotRepository(
             preferences.setLastScanMillis(System.currentTimeMillis())
             newItems.size
         } finally {
+            aiAnalyzer.releaseEngine()
             _indexingProgress.value = IndexingProgress(isRunning = false)
         }
     }
@@ -186,22 +188,30 @@ class ScreenshotRepository(
 
     suspend fun reanalyzeScreenshot(id: Long): Boolean = withContext(Dispatchers.IO) {
         val current = dao.getById(id) ?: return@withContext false
-        val analysis = aiAnalyzer.analyze(
-            ocrText = current.ocrText,
-            displayName = current.displayName,
-            capturedAtMillis = current.capturedAtMillis
-        )
-        dao.update(
-            current.copy(
-                aiSummary = analysis.summary,
-                category = analysis.category.name,
-                tags = analysis.tags.joinToString(", "),
-                expirationDateMillis = analysis.expirationDateMillis ?: current.expirationDateMillis,
-                expirationLabel = analysis.expirationLabel ?: current.expirationLabel,
-                analyzedByLlm = analysis.analyzedByLlm
+        try {
+            val analysis = aiAnalyzer.analyze(
+                ocrText = current.ocrText,
+                displayName = current.displayName,
+                capturedAtMillis = current.capturedAtMillis
             )
-        )
-        true
+            dao.update(
+                current.copy(
+                    aiSummary = analysis.summary,
+                    category = analysis.category.name,
+                    tags = analysis.tags.joinToString(", "),
+                    expirationDateMillis = analysis.expirationDateMillis ?: current.expirationDateMillis,
+                    expirationLabel = analysis.expirationLabel ?: current.expirationLabel,
+                    analyzedByLlm = analysis.analyzedByLlm
+                )
+            )
+            true
+        } finally {
+            aiAnalyzer.releaseEngine()
+        }
+    }
+
+    suspend fun releaseAiEngine() {
+        aiAnalyzer.releaseEngine()
     }
 
     suspend fun setReminder(id: Long, enabled: Boolean, leadHours: Int? = null) =
@@ -292,7 +302,8 @@ class ScreenshotRepository(
         val path = currentSettings.installedModelPath ?: return@withContext
         val file = File(path)
         if (file.exists()) {
-            aiAnalyzer.loadModel(file)
+            // Register on startup without loading weights into RAM until indexing runs.
+            aiAnalyzer.registerInstalledModel(file)
         } else {
             preferences.setInstalledModel(null, null)
         }

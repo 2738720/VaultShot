@@ -24,9 +24,20 @@ interface LocalAiAnalyzer {
     val modelStatus: StateFlow<ModelStatus>
     val loadedModelName: StateFlow<String?>
     val statusMessage: StateFlow<String?>
+    val isEngineActiveInMemory: StateFlow<Boolean>
 
+    /** Validates and registers a .litertlm model file, then releases RAM immediately. */
     suspend fun loadModel(modelFile: File): Result<Unit>
+
+    /** Registers a previously verified .litertlm model on startup without allocating RAM until indexing runs. */
+    suspend fun registerInstalledModel(modelFile: File)
+
+    /** Closes the native LiteRT-LM Engine immediately to free RAM while keeping the model ready for next indexing run. */
+    suspend fun releaseEngine()
+
+    /** Fully unloads and unregisters the model. */
     suspend fun unloadModel()
+
     suspend fun analyze(
         ocrText: String,
         displayName: String,

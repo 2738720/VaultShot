@@ -21,6 +21,13 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 
+/**
+ * On-device LiteRT-LM analyzer tuned for 4GB RAM budget Android devices:
+ * - Forces Backend.CPU() (no GPU/OpenCL memory overhead).
+ * - Uses a compact KV-cache ceiling (maxNumTokens = 1024) for single-shot OCR classification.
+ * - Disables Qwen3 thinking mode via extraContext = mapOf("enable_thinking" to false).
+ * - Loads lazily on demand and closes the native Engine immediately after indexing via [releaseEngine].
+ */
 class LiteRtLmAnalyzer(
     private val context: Context,
     private val fallback: HeuristicScreenshotAnalyzer = HeuristicScreenshotAnalyzer()
@@ -28,6 +35,7 @@ class LiteRtLmAnalyzer(
 
     private val mutex = Mutex()
     private var engine: Engine? = null
+    private var configuredModelFile: File? = null
 
     private val _modelStatus = MutableStateFlow(ModelStatus.NOT_INSTALLED)
     override val modelStatus: StateFlow<ModelStatus> = _modelStatus.asStateFlow()
@@ -40,9 +48,14 @@ class LiteRtLmAnalyzer(
     )
     override val statusMessage: StateFlow<String?> = _statusMessage.asStateFlow()
 
+    private val _isEngineActiveInMemory = MutableStateFlow(false)
+    override val isEngineActiveInMemory: StateFlow<Boolean> = _isEngineActiveInMemory.asStateFlow()
+
     override suspend fun loadModel(modelFile: File): Result<Unit> = withContext(Dispatchers.IO) {
         mutex.withLock {
             if (!modelFile.exists() || !modelFile.isFile || modelFile.length() == 0L) {
+                closeEngineLocked()
+                configuredModelFile = null
                 _modelStatus.value = ModelStatus.NOT_INSTALLED
                 _loadedModelName.value = null
                 _statusMessage.value = "Model file not found in internal storage."
@@ -50,28 +63,25 @@ class LiteRtLmAnalyzer(
             }
 
             _modelStatus.value = ModelStatus.INITIALIZING
-            _statusMessage.value = "Initializing LiteRT-LM engine on-device…"
+            _statusMessage.value = "Verifying LiteRT-LM model on CPU backend…"
 
             return@withLock try {
-                engine?.close()
-                engine = null
+                closeEngineLocked()
+                // Validate that the model initializes cleanly with the forced CPU backend,
+                // then immediately close it so 4GB devices don't keep weights pinned in RAM while idle.
+                val probeEngine = createAndInitializeCpuEngine(modelFile)
+                probeEngine.close()
 
-                val config = EngineConfig(
-                    modelPath = modelFile.absolutePath,
-                    backend = Backend.CPU(),
-                    cacheDir = context.cacheDir.absolutePath
-                )
-                val newEngine = Engine(config)
-                newEngine.initialize()
-                engine = newEngine
-
+                configuredModelFile = modelFile
                 _modelStatus.value = ModelStatus.READY
                 _loadedModelName.value = modelFile.name
-                _statusMessage.value = "LiteRT-LM Ready (${formatBytes(modelFile.length())})"
+                _isEngineActiveInMemory.value = false
+                _statusMessage.value = standbyMessage(modelFile)
                 Result.success(Unit)
             } catch (e: Throwable) {
                 Log.w(TAG, "LiteRT-LM initialization failed: ${e.message}", e)
-                engine = null
+                closeEngineLocked()
+                configuredModelFile = null
                 _modelStatus.value = ModelStatus.ERROR
                 _loadedModelName.value = modelFile.name
                 _statusMessage.value =
@@ -81,10 +91,37 @@ class LiteRtLmAnalyzer(
         }
     }
 
+    override suspend fun registerInstalledModel(modelFile: File) = withContext(Dispatchers.IO) {
+        mutex.withLock {
+            if (!modelFile.exists() || !modelFile.isFile || modelFile.length() == 0L) {
+                closeEngineLocked()
+                configuredModelFile = null
+                _modelStatus.value = ModelStatus.NOT_INSTALLED
+                _loadedModelName.value = null
+                return@withLock
+            }
+            configuredModelFile = modelFile
+            _modelStatus.value = ModelStatus.READY
+            _loadedModelName.value = modelFile.name
+            _isEngineActiveInMemory.value = engine != null
+            _statusMessage.value = standbyMessage(modelFile)
+        }
+    }
+
+    override suspend fun releaseEngine() = withContext(Dispatchers.IO) {
+        mutex.withLock {
+            closeEngineLocked()
+            val file = configuredModelFile
+            if (file != null && file.exists() && _modelStatus.value == ModelStatus.READY) {
+                _statusMessage.value = standbyMessage(file)
+            }
+        }
+    }
+
     override suspend fun unloadModel() = withContext(Dispatchers.IO) {
         mutex.withLock {
-            runCatching { engine?.close() }
-            engine = null
+            closeEngineLocked()
+            configuredModelFile = null
             _modelStatus.value = ModelStatus.NOT_INSTALLED
             _loadedModelName.value = null
             _statusMessage.value =
@@ -98,14 +135,18 @@ class LiteRtLmAnalyzer(
         capturedAtMillis: Long
     ): AiAnalysisResult = withContext(Dispatchers.IO) {
         val heuristicResult = fallback.analyze(ocrText, displayName, capturedAtMillis)
-        val activeEngine = engine
-        if (activeEngine == null || _modelStatus.value != ModelStatus.READY || ocrText.isBlank()) {
+        if (ocrText.isBlank()) {
             return@withContext heuristicResult
         }
 
         return@withContext mutex.withLock {
-            val currentEngine = engine ?: return@withLock heuristicResult
+            val modelFile = configuredModelFile
+            if (modelFile == null || !modelFile.exists() || _modelStatus.value != ModelStatus.READY) {
+                return@withLock heuristicResult
+            }
+
             try {
+                val activeEngine = ensureEngineLoadedLocked(modelFile)
                 val today = SimpleDateFormat("yyyy-MM-dd", Locale.US).format(Date(capturedAtMillis))
                 val prompt = buildString {
                     appendLine("Analyze this OCR text from a smartphone screenshot captured on $today.")
@@ -117,12 +158,12 @@ class LiteRtLmAnalyzer(
                     appendLine("EXPIRATION_LABEL: <short label or NONE>")
                     appendLine()
                     appendLine("OCR TEXT:")
-                    appendLine(ocrText.take(1400))
+                    appendLine(ocrText.take(MAX_OCR_INPUT_CHARS))
                 }
 
                 val conversationConfig = ConversationConfig(
                     systemInstruction = Contents.of(
-                        "You are an offline screenshot organizer. Be concise, factual, and follow the requested 5-line format."
+                        "You are an offline screenshot organizer. Be concise, factual, and follow the requested 5-line format directly without reasoning steps."
                     ),
                     samplerConfig = SamplerConfig(
                         topK = 20,
@@ -131,8 +172,12 @@ class LiteRtLmAnalyzer(
                     )
                 )
 
-                val rawOutput = currentEngine.createConversation(conversationConfig).use { conv ->
-                    conv.sendMessage(prompt).toString()
+                val rawOutput = activeEngine.createConversation(conversationConfig).use { conv ->
+                    // Explicitly disable Qwen3 thinking mode to cut latency & token RAM usage.
+                    conv.sendMessage(
+                        contents = Contents.of(prompt),
+                        extraContext = QWEN3_NO_THINKING_CONTEXT
+                    ).toString()
                 }
 
                 parseLlmResponse(rawOutput, heuristicResult)
@@ -143,12 +188,40 @@ class LiteRtLmAnalyzer(
         }
     }
 
+    private fun ensureEngineLoadedLocked(modelFile: File): Engine {
+        engine?.let { return it }
+        _statusMessage.value = "Running on CPU backend (Qwen3 no-think)…"
+        val initialized = createAndInitializeCpuEngine(modelFile)
+        engine = initialized
+        _isEngineActiveInMemory.value = true
+        return initialized
+    }
+
+    private fun createAndInitializeCpuEngine(modelFile: File): Engine {
+        val config = EngineConfig(
+            modelPath = modelFile.absolutePath,
+            backend = Backend.CPU(), // Forced CPU backend for 4GB RAM budget devices
+            maxNumTokens = LOW_RAM_MAX_TOKENS,
+            cacheDir = context.cacheDir.absolutePath
+        )
+        return Engine(config).apply { initialize() }
+    }
+
+    private fun closeEngineLocked() {
+        runCatching { engine?.close() }
+        engine = null
+        _isEngineActiveInMemory.value = false
+    }
+
     private fun parseLlmResponse(
         raw: String,
         fallbackResult: AiAnalysisResult
     ): AiAnalysisResult {
+        // Strip any stray <think>...</think> blocks if a custom template emits them.
+        val cleaned = THINK_BLOCK_REGEX.replace(raw, "").trim()
+
         fun extractField(prefix: String): String? {
-            return raw.lines()
+            return cleaned.lines()
                 .firstOrNull { it.trim().startsWith(prefix, ignoreCase = true) }
                 ?.substringAfter(":")
                 ?.trim()
@@ -189,6 +262,10 @@ class LiteRtLmAnalyzer(
         )
     }
 
+    private fun standbyMessage(file: File): String {
+        return "Ready (${formatBytes(file.length())}) • CPU-only, Qwen3 thinking off, auto-closes to free RAM"
+    }
+
     private fun formatBytes(bytes: Long): String {
         val mb = bytes / (1024.0 * 1024.0)
         return if (mb >= 1024.0) {
@@ -200,5 +277,14 @@ class LiteRtLmAnalyzer(
 
     companion object {
         private const val TAG = "LiteRtLmAnalyzer"
+        private const val LOW_RAM_MAX_TOKENS = 1024
+        private const val MAX_OCR_INPUT_CHARS = 1200
+        private val QWEN3_NO_THINKING_CONTEXT: Map<String, Any> = mapOf(
+            "enable_thinking" to false
+        )
+        private val THINK_BLOCK_REGEX = Regex(
+            "<think>[\\s\\S]*?</think>",
+            RegexOption.IGNORE_CASE
+        )
     }
 }
