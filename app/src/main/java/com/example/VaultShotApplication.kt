@@ -8,6 +8,8 @@ import com.example.domain.ai.HeuristicScreenshotAnalyzer
 import com.example.domain.ai.LiteRtLmAnalyzer
 import com.example.domain.demo.DemoScreenshotGenerator
 import com.example.domain.media.MediaStoreScreenshotScanner
+import com.example.domain.models.DeviceCapabilityDetector
+import com.example.domain.models.ModelDownloadManager
 import com.example.domain.ocr.MlKitOcrEngine
 import com.example.domain.worker.ReminderScheduler
 import com.example.domain.worker.ScreenshotIndexWorker
@@ -27,6 +29,7 @@ class AppContainer(application: Application) {
     )
     val mediaScanner: MediaStoreScreenshotScanner = MediaStoreScreenshotScanner(application)
     val demoGenerator: DemoScreenshotGenerator = DemoScreenshotGenerator(application)
+    val deviceCapabilityDetector: DeviceCapabilityDetector = DeviceCapabilityDetector(application)
 
     val repository: ScreenshotRepository = ScreenshotRepository(
         context = application,
@@ -49,6 +52,7 @@ class VaultShotApplication : Application() {
         super.onCreate()
         container = AppContainer(this)
         ReminderScheduler.ensureChannel(this)
+        ModelDownloadManager.ensureChannel(this)
 
         appScope.launch {
             val settings = container.preferences.settingsFlow.first()
@@ -59,6 +63,7 @@ class VaultShotApplication : Application() {
             )
             container.repository.applyExpiredHandlingPolicy()
             container.repository.restoreSavedModelIfPresent()
+            container.repository.refreshDownloadedModels()
         }
     }
 }

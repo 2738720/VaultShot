@@ -30,6 +30,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -44,10 +45,12 @@ import androidx.navigation.toRoute
 import com.example.AppContainer
 import com.example.ui.screens.DetailScreen
 import com.example.ui.screens.ExpiringScreen
+import com.example.ui.screens.ModelManagerScreen
 import com.example.ui.screens.SettingsScreen
 import com.example.ui.screens.VaultScreen
 import com.example.ui.viewmodel.DetailViewModel
 import com.example.ui.viewmodel.ExpiringViewModel
+import com.example.ui.viewmodel.ModelManagerViewModel
 import com.example.ui.viewmodel.SettingsViewModel
 import com.example.ui.viewmodel.VaultViewModel
 import kotlinx.serialization.Serializable
@@ -60,6 +63,9 @@ data object ExpiringRoute
 
 @Serializable
 data object SettingsRoute
+
+@Serializable
+data object ModelsRoute
 
 @Serializable
 data class DetailRoute(val screenshotId: Long)
@@ -215,6 +221,9 @@ fun VaultShotApp(
                             viewModel = vm,
                             onScreenshotClick = { id ->
                                 navController.navigate(DetailRoute(id))
+                            },
+                            onOpenModelManager = {
+                                navController.navigate(ModelsRoute)
                             }
                         )
                     }
@@ -235,7 +244,27 @@ fun VaultShotApp(
                         val vm: SettingsViewModel = viewModel(
                             factory = SettingsViewModel.Factory(container.repository)
                         )
-                        SettingsScreen(viewModel = vm)
+                        SettingsScreen(
+                            viewModel = vm,
+                            onOpenModelManager = {
+                                navController.navigate(ModelsRoute)
+                            }
+                        )
+                    }
+
+                    composable<ModelsRoute> {
+                        val appContext = LocalContext.current.applicationContext
+                        val vm: ModelManagerViewModel = viewModel(
+                            factory = ModelManagerViewModel.Factory(
+                                appContext = appContext,
+                                repository = container.repository,
+                                capabilityDetector = container.deviceCapabilityDetector
+                            )
+                        )
+                        ModelManagerScreen(
+                            viewModel = vm,
+                            onNavigateBack = { navController.popBackStack() }
+                        )
                     }
 
                     composable<DetailRoute> { entry ->

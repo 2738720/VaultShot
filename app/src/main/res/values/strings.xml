@@ -18,4 +18,7 @@
     <string name="empty_expiring_subtitle">Time-sensitive screenshots like receipts, concert tickets, coupons, and deliveries appear here automatically.</string>
     <string name="notification_channel_name">Screenshot Deadlines</string>
     <string name="notification_channel_desc">Local offline reminders for expiring receipts, tickets, and coupons</string>
+    <string name="model_download_channel_name">AI Model Downloads</string>
+    <string name="model_download_channel_desc">Background download progress for on-device LiteRT-LM models</string>
+    <string name="local_ai_models_title">Local AI Models</string>
 </resources>

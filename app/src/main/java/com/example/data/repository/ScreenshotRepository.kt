@@ -50,6 +50,73 @@ class ScreenshotRepository(
     private val _indexingProgress = MutableStateFlow(IndexingProgress())
     val indexingProgress: StateFlow<IndexingProgress> = _indexingProgress.asStateFlow()
 
+    private val _downloadedModels = MutableStateFlow<Map<String, Long>>(emptyMap())
+    val downloadedModels: StateFlow<Map<String, Long>> = _downloadedModels.asStateFlow()
+
+    fun modelsDirectory(): File = File(context.filesDir, "models").apply { mkdirs() }
+
+    suspend fun refreshDownloadedModels() = withContext(Dispatchers.IO) {
+        val dir = modelsDirectory()
+        val files = dir.listFiles()
+            ?.filter { it.isFile && it.name.endsWith(".litertlm", ignoreCase = true) && it.length() > 0L }
+            ?.associate { it.name to it.length() }
+            ?: emptyMap()
+        _downloadedModels.value = files
+    }
+
+    suspend fun onCatalogModelDownloaded(file: File) = withContext(Dispatchers.IO) {
+        refreshDownloadedModels()
+        val currentSettings = preferences.settingsFlow.first()
+        if (currentSettings.installedModelPath == null && file.exists()) {
+            // Auto-activate the first downloaded model without pinning RAM
+            aiAnalyzer.registerInstalledModel(file)
+            preferences.setInstalledModel(file.absolutePath, file.name)
+        }
+    }
+
+    suspend fun selectModel(fileName: String): Result<String> = withContext(Dispatchers.IO) {
+        val file = File(modelsDirectory(), fileName)
+        if (!file.exists() || file.length() == 0L) {
+            refreshDownloadedModels()
+            return@withContext Result.failure(IllegalArgumentException("Model file not found on disk"))
+        }
+        val loadResult = aiAnalyzer.loadModel(file)
+        if (loadResult.isSuccess) {
+            preferences.setInstalledModel(file.absolutePath, file.name)
+            Result.success(file.name)
+        } else {
+            // Keep registered so the user sees the clear status/fallback without breaking selection
+            aiAnalyzer.registerInstalledModel(file)
+            preferences.setInstalledModel(file.absolutePath, file.name)
+            Result.failure(
+                loadResult.exceptionOrNull()
+                    ?: IllegalStateException("Model saved, but native verification reported an error")
+            )
+        }
+    }
+
+    suspend fun deleteModel(fileName: String): Long = withContext(Dispatchers.IO) {
+        val dir = modelsDirectory()
+        val file = File(dir, fileName)
+        val partFile = File(dir, "$fileName.part")
+        val freedBytes = (if (file.exists()) file.length() else 0L) +
+            (if (partFile.exists()) partFile.length() else 0L)
+
+        val currentSettings = preferences.settingsFlow.first()
+        val wasActive = currentSettings.installedModelName == fileName ||
+            currentSettings.installedModelPath == file.absolutePath
+
+        if (wasActive) {
+            aiAnalyzer.unloadModel()
+            preferences.setInstalledModel(null, null)
+        }
+
+        if (file.exists()) file.delete()
+        if (partFile.exists()) partFile.delete()
+        refreshDownloadedModels()
+        freedBytes
+    }
+
     fun observeById(id: Long): Flow<ScreenshotEntity?> = dao.observeById(id)
 
     fun hasMediaPermission(): Boolean = mediaScanner.hasMediaPermission()
@@ -262,37 +329,39 @@ class ScreenshotRepository(
     }
 
     suspend fun importAndLoadModelFromUri(uri: Uri): Result<String> = withContext(Dispatchers.IO) {
-        val modelsDir = File(context.filesDir, "models").apply { mkdirs() }
+        val modelsDir = modelsDirectory()
         val fileName = resolveDisplayName(uri) ?: "local_model.litertlm"
-        val safeName = fileName.replace(Regex("[^A-Za-z0-9._-]"), "_")
+        val rawSafe = fileName.replace(Regex("[^A-Za-z0-9._-]"), "_")
+        val safeName = if (rawSafe.endsWith(".litertlm", ignoreCase = true)) rawSafe else "$rawSafe.litertlm"
         val destFile = File(modelsDir, safeName)
+        val tempFile = File(modelsDir, "$safeName.part")
 
         try {
-            // Clear older model files to save internal storage
-            modelsDir.listFiles()?.forEach { existing ->
-                if (existing.absolutePath != destFile.absolutePath) {
-                    existing.delete()
-                }
-            }
-
             context.contentResolver.openInputStream(uri)?.use { input ->
-                FileOutputStream(destFile).use { output ->
+                FileOutputStream(tempFile).use { output ->
                     input.copyTo(output, bufferSize = 64 * 1024)
                 }
             } ?: return@withContext Result.failure(IllegalStateException("Unable to read selected file"))
 
+            if (destFile.exists()) destFile.delete()
+            if (!tempFile.renameTo(destFile)) {
+                tempFile.copyTo(destFile, overwrite = true)
+                tempFile.delete()
+            }
+
+            refreshDownloadedModels()
             val loadResult = aiAnalyzer.loadModel(destFile)
+            preferences.setInstalledModel(destFile.absolutePath, safeName)
             if (loadResult.isSuccess) {
-                preferences.setInstalledModel(destFile.absolutePath, safeName)
                 Result.success(safeName)
             } else {
-                preferences.setInstalledModel(destFile.absolutePath, safeName)
                 Result.failure(
                     loadResult.exceptionOrNull()
                         ?: IllegalStateException("Failed to initialize LiteRT-LM model")
                 )
             }
         } catch (e: Exception) {
+            if (tempFile.exists()) tempFile.delete()
             Result.failure(e)
         }
     }
@@ -311,10 +380,6 @@ class ScreenshotRepository(
 
     suspend fun removeInstalledModel() = withContext(Dispatchers.IO) {
         aiAnalyzer.unloadModel()
-        val modelsDir = File(context.filesDir, "models")
-        if (modelsDir.exists()) {
-            modelsDir.deleteRecursively()
-        }
         preferences.setInstalledModel(null, null)
     }
 

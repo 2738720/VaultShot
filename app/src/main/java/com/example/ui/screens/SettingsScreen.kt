@@ -30,6 +30,7 @@ import androidx.compose.material.icons.rounded.BatteryChargingFull
 import androidx.compose.material.icons.rounded.DarkMode
 import androidx.compose.material.icons.rounded.DeleteSweep
 import androidx.compose.material.icons.rounded.DocumentScanner
+import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.FolderOpen
 import androidx.compose.material.icons.rounded.Memory
 import androidx.compose.material.icons.rounded.Palette
@@ -75,6 +76,7 @@ import com.example.ui.viewmodel.SettingsViewModel
 @Composable
 fun SettingsScreen(
     viewModel: SettingsViewModel,
+    onOpenModelManager: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
@@ -171,7 +173,7 @@ fun SettingsScreen(
                                 color = MaterialTheme.colorScheme.onSurface
                             )
                             Text(
-                                text = "VaultShot declares no internet permission. ML Kit OCR, Room FTS4 search, LiteRT-LM inference, and deadline notifications run 100% locally on this device.",
+                                text = "All screenshots, ML Kit OCR, Room FTS4 search, LiteRT-LM inference, and reminders run 100% on-device. Internet is used only when you choose to download an open-access model.",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
@@ -307,11 +309,30 @@ fun SettingsScreen(
 
                     Spacer(modifier = Modifier.height(12.dp))
 
+                    Button(
+                        onClick = onOpenModelManager,
+                        shape = RoundedCornerShape(14.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(50.dp)
+                            .testTag("open_local_ai_models_button")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Download,
+                            contentDescription = null,
+                            modifier = Modifier.size(19.dp)
+                        )
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text("Manage & Download Local AI Models")
+                    }
+
+                    Spacer(modifier = Modifier.height(10.dp))
+
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
-                        Button(
+                        OutlinedButton(
                             onClick = { modelFilePicker.launch(arrayOf("*/*")) },
                             enabled = !uiState.isImportingModel,
                             shape = RoundedCornerShape(14.dp),
@@ -323,8 +344,7 @@ fun SettingsScreen(
                             if (uiState.isImportingModel) {
                                 CircularProgressIndicator(
                                     modifier = Modifier.size(18.dp),
-                                    strokeWidth = 2.dp,
-                                    color = MaterialTheme.colorScheme.onPrimary
+                                    strokeWidth = 2.dp
                                 )
                             } else {
                                 Icon(
@@ -335,7 +355,7 @@ fun SettingsScreen(
                             }
                             Spacer(modifier = Modifier.width(8.dp))
                             Text(
-                                text = if (uiState.isImportingModel) "Loading…" else "Load .litertlm"
+                                text = if (uiState.isImportingModel) "Loading…" else "Import .litertlm"
                             )
                         }
 
@@ -351,7 +371,7 @@ fun SettingsScreen(
                                     .height(48.dp)
                                     .testTag("remove_litertlm_button")
                             ) {
-                                Text("Unload")
+                                Text("Deactivate")
                             }
                         }
                     }
