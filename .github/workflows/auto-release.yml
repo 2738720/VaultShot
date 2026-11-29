@@ -1,4 +1,4 @@
-name: Auto Release Debug APK
+name: Auto Release APK
 
 on:
   push:
@@ -23,7 +23,7 @@ jobs:
           java-version: '17'
           distribution: 'temurin'
 
-      - name: Prepare debug keystore
+      - name: Prepare signing keystore
         run: |
           if [ ! -f debug.keystore ]; then
             if [ -f debug.keystore.base64 ]; then
@@ -32,6 +32,18 @@ jobs:
               keytool -genkeypair -v -keystore debug.keystore -storepass android -alias androiddebugkey -keypass android -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=Android Debug,O=Android,C=US"
             fi
           fi
+          cp debug.keystore my-upload-key.jks
+          keytool -changealias -keystore my-upload-key.jks -storepass android -alias androiddebugkey -destalias upload -keypass android
+
+      - name: Extract app version
+        run: |
+          APP_VERSION=$(grep -E 'versionName\s*=' app/build.gradle.kts | head -n 1 | sed -E 's/.*"([^"]+)".*/\1/')
+          if [ -z "$APP_VERSION" ]; then
+            echo "Failed to extract versionName from app/build.gradle.kts"
+            exit 1
+          fi
+          echo "APP_VERSION=$APP_VERSION" >> "$GITHUB_ENV"
+          echo "Detected versionName: $APP_VERSION"
 
       - name: Set up Gradle
         uses: gradle/actions/setup-gradle@v4
@@ -44,16 +56,23 @@ jobs:
             gradle wrapper --gradle-version 9.3.1
           fi
 
-      - name: Build Debug APK
+      - name: Build Release Split APKs
+        env:
+          KEYSTORE_PATH: ${{ github.workspace }}/my-upload-key.jks
+          STORE_PASSWORD: android
+          KEY_PASSWORD: android
         run: |
           chmod +x gradlew
-          ./gradlew assembleDebug
-          cp app/build/outputs/apk/debug/app-debug.apk "VaultShot-v1.0.${{ github.run_number }}.apk"
+          ./gradlew assembleRelease
+          cp app/build/outputs/apk/release/app-arm64-v8a-release.apk "VaultShot-v${{ env.APP_VERSION }}-arm64.apk"
+          cp app/build/outputs/apk/release/app-armeabi-v7a-release.apk "VaultShot-v${{ env.APP_VERSION }}-arm32.apk"
 
       - name: Create GitHub Release
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: v1.0.${{ github.run_number }}
-          name: VaultShot v1.0.${{ github.run_number }}
+          tag_name: v${{ env.APP_VERSION }}
+          name: VaultShot v${{ env.APP_VERSION }}
           body_path: RELEASE_NOTES.md
-          files: VaultShot-v1.0.${{ github.run_number }}.apk
+          files: |
+            VaultShot-v${{ env.APP_VERSION }}-arm64.apk
+            VaultShot-v${{ env.APP_VERSION }}-arm32.apk

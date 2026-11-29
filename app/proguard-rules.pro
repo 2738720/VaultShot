@@ -1,21 +1,82 @@
-# Add project specific ProGuard rules here.
-# You can control the set of applied configuration files using the
-# proguardFiles setting in build.gradle.
-#
-# For more details, see
-#   http://developer.android.com/guide/developing/tools/proguard.html
+# VaultShot ProGuard / R8 Rules
 
-# If your project uses WebView with JS, uncomment the following
-# and specify the fully qualified class name to the JavaScript interface
-# class:
-#-keepclassmembers class fqcn.of.javascript.interface.for.webview {
-#   public *;
-#}
+# Keep stack trace line numbers readable
+-keepattributes SourceFile,LineNumberTable
+-keepattributes Signature,InnerClasses,EnclosingMethod,RuntimeVisibleAnnotations,RuntimeVisibleParameterAnnotations,AnnotationDefault
 
-# Uncomment this to preserve the line number information for
-# debugging stack traces.
-#-keepattributes SourceFile,LineNumberTable
+# Keep JNI native methods across all libraries (LiteRT-LM, ML Kit, SQLite, etc.)
+-keepclasseswithmembernames,includedescriptorclasses class * {
+    native <methods>;
+}
 
-# If you keep the line number information, uncomment this to
-# hide the original source file name.
-#-renamesourcefileattribute SourceFile
+# =====================================================================
+# Kotlin Serialization & Type-Safe Navigation Compose Routes
+# =====================================================================
+-keepattributes *Annotation*, InnerClasses
+-dontnote kotlinx.serialization.AnnotationsKt
+
+-keepclassmembers class kotlinx.serialization.json.** {
+    *** Companion;
+}
+-keepclasseswithmembers class kotlinx.serialization.json.** {
+    kotlinx.serialization.KSerializer serializer(...);
+}
+
+-keep,includedescriptorclasses class com.example.ui.navigation.**$$serializer { *; }
+-keepclassmembers class com.example.ui.navigation.** {
+    *** Companion;
+}
+-keepclasseswithmembers class com.example.ui.navigation.** {
+    kotlinx.serialization.KSerializer serializer(...);
+}
+-keep @kotlinx.serialization.Serializable class ** { *; }
+
+# =====================================================================
+# Jetpack Compose
+# =====================================================================
+-keep class androidx.compose.** { *; }
+-dontwarn androidx.compose.**
+
+# =====================================================================
+# Room Database (Entities, DAOs, Generated Impl, FTS)
+# =====================================================================
+-keep class * extends androidx.room.RoomDatabase { *; }
+-keep @androidx.room.Entity class * { *; }
+-keep @androidx.room.Dao class * { *; }
+-keep @androidx.room.Database class * { *; }
+-keep class com.example.data.local.** { *; }
+-dontwarn androidx.room.paging.**
+
+# =====================================================================
+# WorkManager & Home Screen AppWidgets
+# =====================================================================
+-keep class com.example.domain.worker.** { *; }
+-keep class com.example.widget.** { *; }
+
+# =====================================================================
+# ML Kit (Text Recognition, Barcode Scanning, Object Detection, Image Labeling)
+# =====================================================================
+-keep class com.google.mlkit.** { *; }
+-keep class com.google.android.gms.internal.mlkit_** { *; }
+-keep class com.google.android.odml.** { *; }
+-keep class com.google.android.libraries.vision.** { *; }
+-dontwarn com.google.mlkit.**
+-dontwarn com.google.android.gms.**
+
+# =====================================================================
+# LiteRT-LM / On-Device LLM Runtime
+# =====================================================================
+-keep class com.google.ai.edge.litertlm.** { *; }
+-keep class com.google.ai.edge.** { *; }
+-keep class org.tensorflow.** { *; }
+-dontwarn com.google.ai.edge.**
+-dontwarn org.tensorflow.**
+
+# =====================================================================
+# Optional JVM / Networking References (OkHttp / Kotlin Coroutines)
+# =====================================================================
+-dontwarn org.conscrypt.**
+-dontwarn org.bouncycastle.**
+-dontwarn org.openjsse.**
+-dontwarn javax.annotation.**
+-dontwarn java.lang.invoke.**
