@@ -72,6 +72,7 @@ data class PhotoStudioUiState(
     val isComparingOriginal: Boolean = false,
     val originalPreviewBitmap: Bitmap? = null,
     val renderedPreviewBitmap: Bitmap? = null,
+    val renderedPixelMarkupStrokeIds: Set<Long> = emptySet(),
     val filterThumbnails: Map<StudioFilterPreset, Bitmap> = emptyMap(),
     val hasSubjectMask: Boolean = false,
     val isProcessingAi: Boolean = false,
@@ -79,6 +80,8 @@ data class PhotoStudioUiState(
     val isSaving: Boolean = false,
     val isInpaintingModelInstalled: Boolean = false,
     val inpaintingDownloadProgress: ModelDownloadProgress? = null,
+    val showInpaintingChoiceDialogForTab: StudioToolTab? = null,
+    val sessionUseQuickNonAiHealer: Boolean = false,
     val snackbarMessage: String? = null,
     val savedCopyId: Long? = null
 )
@@ -125,20 +128,26 @@ class PhotoStudioViewModel(
             }
         }
         viewModelScope.launch {
-            var lastState: WorkInfo.State? = null
+            var sawActiveDownload = false
             ModelDownloadManager.observeDownloads(appContext).collect { map ->
                 val prog = map[ModelCatalog.LAMA_DILATED_INPAINTING.id]
-                if (prog?.state == WorkInfo.State.SUCCEEDED && lastState != WorkInfo.State.SUCCEEDED) {
+                if (prog?.isActive == true) {
+                    sawActiveDownload = true
+                } else if (sawActiveDownload && prog?.state == WorkInfo.State.SUCCEEDED) {
+                    sawActiveDownload = false
                     repository.refreshDownloadedModels()
                     _uiState.update {
-                        it.copy(snackbarMessage = "LaMa-Dilated AI ready for Retouch & Magic Eraser")
+                        it.copy(
+                            isInpaintingModelInstalled = true,
+                            snackbarMessage = "LaMa-Dilated AI ready for Retouch & Magic Eraser"
+                        )
                     }
-                } else if (prog?.state == WorkInfo.State.FAILED && lastState != WorkInfo.State.FAILED) {
+                } else if (sawActiveDownload && prog?.state == WorkInfo.State.FAILED) {
+                    sawActiveDownload = false
                     _uiState.update {
                         it.copy(snackbarMessage = "Download failed: ${prog.errorMessage ?: "Check network"}")
                     }
                 }
-                lastState = prog?.state
                 _uiState.update {
                     it.copy(inpaintingDownloadProgress = if (prog?.isActive == true) prog else null)
                 }
@@ -220,10 +229,26 @@ class PhotoStudioViewModel(
     }
 
     fun selectTab(tab: StudioToolTab) {
+        val state = _uiState.value
+        val isAiInpaintTab = tab == StudioToolTab.RETOUCH || tab == StudioToolTab.ERASER
+        if (isAiInpaintTab &&
+            !state.isInpaintingModelInstalled &&
+            !state.sessionUseQuickNonAiHealer &&
+            state.inpaintingDownloadProgress == null
+        ) {
+            _uiState.update { it.copy(showInpaintingChoiceDialogForTab = tab) }
+            return
+        }
+        applyTabSwitch(tab)
+    }
+
+    private fun applyTabSwitch(tab: StudioToolTab) {
         val previous = _uiState.value.activeTab
+        val hasTextLayers = _uiState.value.snapshot.textLayers.isNotEmpty()
         _uiState.update {
             it.copy(
                 activeTab = tab,
+                showInpaintingChoiceDialogForTab = null,
                 pendingMaskStrokes = if (tab != StudioToolTab.RETOUCH && tab != StudioToolTab.ERASER) {
                     emptyList()
                 } else {
@@ -231,10 +256,32 @@ class PhotoStudioViewModel(
                 }
             )
         }
-        // Entering/leaving Geometry tab toggles live crop preview vs uncropped handle overlay
-        if ((previous == StudioToolTab.GEOMETRY) != (tab == StudioToolTab.GEOMETRY)) {
+        val toggledGeometry = (previous == StudioToolTab.GEOMETRY) != (tab == StudioToolTab.GEOMETRY)
+        val toggledMarkupText = hasTextLayers &&
+            ((previous == StudioToolTab.MARKUP) != (tab == StudioToolTab.MARKUP))
+        if (toggledGeometry || toggledMarkupText) {
             schedulePreviewRender(debounceMs = 0L)
         }
+    }
+
+    fun chooseDownloadInpaintingModel() {
+        val targetTab = _uiState.value.showInpaintingChoiceDialogForTab ?: StudioToolTab.RETOUCH
+        applyTabSwitch(targetTab)
+        downloadInpaintingModel()
+    }
+
+    fun chooseQuickNonAiMode() {
+        val targetTab = _uiState.value.showInpaintingChoiceDialogForTab ?: StudioToolTab.RETOUCH
+        _uiState.update { it.copy(sessionUseQuickNonAiHealer = true) }
+        applyTabSwitch(targetTab)
+    }
+
+    fun dismissInpaintingChoiceDialog() {
+        _uiState.update { it.copy(showInpaintingChoiceDialogForTab = null) }
+    }
+
+    fun releaseInpaintingEngine() {
+        LamaInpaintingEngine.closeCachedInterpreter()
     }
 
     fun selectTuneParam(param: TuneParam) {
@@ -439,8 +486,25 @@ class PhotoStudioViewModel(
             colorArgb = state.selectedMarkupColorArgb,
             strokeWidthNorm = state.markupBrushWidthNorm
         )
-        commitSnapshot(state.snapshot.copy(markupStrokes = state.snapshot.markupStrokes + stroke))
+        val nextSnap = state.snapshot.copy(markupStrokes = state.snapshot.markupStrokes + stroke)
+        if (stroke.mode.isPixelEffectStroke()) {
+            // Blur & Pixelate strokes need a bitmap bake pass; UI keeps showing preview until baked IDs update
+            commitSnapshot(nextSnap)
+        } else {
+            // Vector strokes render directly on the Compose Canvas with zero lag and razor-sharp zoom
+            pushUndo(state.snapshot)
+            _uiState.update {
+                it.copy(
+                    snapshot = nextSnap,
+                    canUndo = undoStack.isNotEmpty(),
+                    canRedo = redoStack.isNotEmpty()
+                )
+            }
+        }
     }
+
+    private fun MarkupToolMode.isPixelEffectStroke(): Boolean =
+        this == MarkupToolMode.BLUR_BRUSH || this == MarkupToolMode.PIXELATE_BRUSH
 
     fun addTextOverlay(
         text: String,
@@ -695,9 +759,16 @@ class PhotoStudioViewModel(
         if (_uiState.value.isProcessingAi) return
 
         val modelFile = repository.getInpaintingModelFile()
-        if (!isRetouchMode && modelFile == null) {
+        val allowNonAi = _uiState.value.sessionUseQuickNonAiHealer
+        if (modelFile == null && !allowNonAi) {
             _uiState.update {
-                it.copy(snackbarMessage = "Download LaMa-Dilated (~174 MB) to unlock Magic Eraser")
+                it.copy(
+                    showInpaintingChoiceDialogForTab = if (isRetouchMode) {
+                        StudioToolTab.RETOUCH
+                    } else {
+                        StudioToolTab.ERASER
+                    }
+                )
             }
             return
         }
@@ -712,7 +783,7 @@ class PhotoStudioViewModel(
                     processingLabel = when {
                         modelFile != null && isRetouchMode -> "AI Retouch (LaMa-Dilated)…"
                         modelFile != null -> "Magic Eraser (LaMa-Dilated)…"
-                        else -> "Healing blemish locally…"
+                        else -> "Quick healing…"
                     }
                 )
             }
@@ -721,7 +792,8 @@ class PhotoStudioViewModel(
                 source = base,
                 strokes = mappedStrokes,
                 modelFile = modelFile,
-                isRetouchMode = isRetouchMode
+                isRetouchMode = isRetouchMode,
+                allowNonAiFallback = allowNonAi
             )
 
             result.fold(
@@ -745,17 +817,18 @@ class PhotoStudioViewModel(
                             pendingMaskStrokes = emptyList(),
                             hasSubjectMask = false,
                             snackbarMessage = when {
-                                outcome.usedNeuralModel && isRetouchMode -> "AI Retouch blended seamlessly"
-                                outcome.usedNeuralModel -> "Object erased with LaMa-Dilated AI"
-                                else -> "Retouched with local healer (download LaMa-Dilated for neural AI)"
+                                outcome.usedNeuralModel && isRetouchMode -> "AI Retouch applied"
+                                outcome.usedNeuralModel -> "Object erased with LaMa AI"
+                                else -> "Applied Quick Non-AI heal"
                             }
                         )
                     }
                     commitSnapshot(nextSnapshot)
                 },
                 onFailure = { err ->
+                    val prefix = if (modelFile != null) "LaMa AI error: " else ""
                     _uiState.update {
-                        it.copy(snackbarMessage = err.message ?: "Inpainting failed")
+                        it.copy(snackbarMessage = "$prefix${err.message ?: "Inpainting failed"}")
                     }
                 }
             )
@@ -847,34 +920,35 @@ class PhotoStudioViewModel(
             if (base.isRecycled) return@launch
             val state = _uiState.value
             val includeCrop = state.activeTab != StudioToolTab.GEOMETRY
-            val includeMarkupInBitmap = state.activeTab != StudioToolTab.MARKUP || state.snapshot.textLayers.isEmpty()
+            val includeTextLayers = state.activeTab != StudioToolTab.MARKUP
+            val bakedPixelIds = if (includeCrop) {
+                state.snapshot.markupStrokes
+                    .filter { it.mode.isPixelEffectStroke() }
+                    .map { it.id }
+                    .toSet()
+            } else {
+                emptySet()
+            }
 
-            val rendered = PhotoStudioProcessor.renderEditedBitmap(
+            // Vector strokes stay as live Compose Canvas paths during editing (0ms flicker, sharp at 6x zoom)
+            // and are baked into the final Bitmap on save/export.
+            val finalPreview = PhotoStudioProcessor.renderEditedBitmap(
                 baseBitmap = base,
                 snapshot = state.snapshot,
                 subjectMask = subjectMask,
                 includeCrop = includeCrop,
-                // Keep text layers live-editable when Markup tab is active so dragging text is instant
-                includeMarkup = includeMarkupInBitmap
+                includeMarkup = includeCrop,
+                includeVectorMarkup = false,
+                includeTextLayers = includeTextLayers
             )
 
-            // If Markup tab is active with text layers, still bake brush/shape strokes into preview
-            val finalPreview = if (!includeMarkupInBitmap && state.snapshot.markupStrokes.isNotEmpty()) {
-                val strokesOnlySnap = state.snapshot.copy(textLayers = emptyList())
-                rendered.recycle()
-                PhotoStudioProcessor.renderEditedBitmap(
-                    baseBitmap = base,
-                    snapshot = strokesOnlySnap,
-                    subjectMask = subjectMask,
-                    includeCrop = includeCrop,
-                    includeMarkup = true
-                )
-            } else {
-                rendered
-            }
-
             val previousPreview = _uiState.value.renderedPreviewBitmap
-            _uiState.update { it.copy(renderedPreviewBitmap = finalPreview) }
+            _uiState.update {
+                it.copy(
+                    renderedPreviewBitmap = finalPreview,
+                    renderedPixelMarkupStrokeIds = bakedPixelIds
+                )
+            }
             if (previousPreview != null && previousPreview !== finalPreview && !previousPreview.isRecycled) {
                 // Slight delay before recycling old Compose ImageBitmap reference to prevent draw race
                 delay(120L)
@@ -1105,6 +1179,7 @@ class PhotoStudioViewModel(
     override fun onCleared() {
         super.onCleared()
         renderJob?.cancel()
+        LamaInpaintingEngine.closeCachedInterpreter()
         workingBaseBitmap?.let { if (!it.isRecycled) it.recycle() }
         workingBaseBitmap = null
         pendingOverwriteBitmap?.let { if (!it.isRecycled) it.recycle() }
@@ -1129,7 +1204,7 @@ class PhotoStudioViewModel(
 
     companion object {
         private const val TAG = "PhotoStudioViewModel"
-        private const val WORKING_MAX_DIM = 1536
+        private const val WORKING_MAX_DIM = 2048
         private const val MAX_HISTORY_STEPS = 40
     }
 }

@@ -177,7 +177,9 @@ object PhotoStudioProcessor {
         snapshot: StudioEditSnapshot,
         subjectMask: SubjectMaskData?,
         includeCrop: Boolean = true,
-        includeMarkup: Boolean = true
+        includeMarkup: Boolean = true,
+        includeVectorMarkup: Boolean = true,
+        includeTextLayers: Boolean = true
     ): Bitmap = withContext(Dispatchers.Default) {
         var current = baseBitmap.copy(Bitmap.Config.ARGB_8888, true)
 
@@ -221,8 +223,18 @@ object PhotoStudioProcessor {
         }
 
         // 6. Markup strokes (including Selective Blur / Pixelate brush) & Text overlays
-        if (includeMarkup && (snapshot.markupStrokes.isNotEmpty() || snapshot.textLayers.isNotEmpty())) {
-            applyMarkupAndTextInPlace(current, snapshot.markupStrokes, snapshot.textLayers)
+        if (includeMarkup) {
+            val strokesToBake = if (includeVectorMarkup) {
+                snapshot.markupStrokes
+            } else {
+                snapshot.markupStrokes.filter {
+                    it.mode == MarkupToolMode.BLUR_BRUSH || it.mode == MarkupToolMode.PIXELATE_BRUSH
+                }
+            }
+            val textsToBake = if (includeTextLayers) snapshot.textLayers else emptyList()
+            if (strokesToBake.isNotEmpty() || textsToBake.isNotEmpty()) {
+                applyMarkupAndTextInPlace(current, strokesToBake, textsToBake)
+            }
         }
 
         current

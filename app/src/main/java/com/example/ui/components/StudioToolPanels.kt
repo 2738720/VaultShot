@@ -849,7 +849,6 @@ fun InpaintingToolPanel(
     onOpenModelManager: () -> Unit
 ) {
     val accentColor = if (isRetouchMode) StudioAccent else StudioRose
-    val showEraserDownloadGate = !isRetouchMode && !isModelInstalled
 
     Column(
         modifier = Modifier
@@ -857,16 +856,17 @@ fun InpaintingToolPanel(
             .padding(horizontal = 14.dp, vertical = 8.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp)
     ) {
-        if (showEraserDownloadGate) {
+        if (downloadProgress != null && downloadProgress.isActive) {
+            val pct = downloadProgress.percent
             Surface(
-                shape = RoundedCornerShape(14.dp),
+                shape = RoundedCornerShape(12.dp),
                 color = StudioCardBg,
-                border = BorderStroke(1.dp, StudioRose.copy(alpha = 0.45f)),
+                border = BorderStroke(1.dp, StudioAccent.copy(alpha = 0.4f)),
                 modifier = Modifier.fillMaxWidth()
             ) {
                 Column(
-                    modifier = Modifier.padding(12.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
@@ -874,78 +874,41 @@ fun InpaintingToolPanel(
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Text(
-                            text = "LaMa-Dilated AI Required (~174 MB)",
-                            style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
+                            text = "Downloading LaMa AI… $pct%",
+                            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
                             color = Color.White
                         )
                         TextButton(
-                            onClick = onOpenModelManager,
-                            contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp)
-                        ) {
-                            Text("Models", color = StudioAccent, fontSize = 12.sp)
-                        }
-                    }
-
-                    if (downloadProgress != null && downloadProgress.isActive) {
-                        val pct = downloadProgress.percent
-                        Text(
-                            text = "Downloading: ${ModelCatalog.formatBytes(downloadProgress.downloadedBytes)} / " +
-                                "${ModelCatalog.formatBytes(downloadProgress.totalBytes.takeIf { it > 0L } ?: ModelCatalog.LAMA_DILATED_INPAINTING.expectedBytes)} • $pct%",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = StudioAccent
-                        )
-                        LinearProgressIndicator(
-                            progress = { (pct / 100f).coerceIn(0f, 1f) },
-                            color = StudioAccent,
-                            trackColor = Color.White.copy(alpha = 0.14f),
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .height(6.dp)
-                                .clip(RoundedCornerShape(999.dp))
-                        )
-                        OutlinedButton(
                             onClick = onCancelDownload,
-                            shape = RoundedCornerShape(10.dp),
-                            border = BorderStroke(1.dp, StudioRose.copy(alpha = 0.6f)),
-                            modifier = Modifier.fillMaxWidth()
+                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp)
                         ) {
-                            Icon(Icons.Rounded.Close, contentDescription = null, tint = StudioRose, modifier = Modifier.size(16.dp))
-                            Spacer(modifier = Modifier.width(6.dp))
-                            Text("Cancel Download", color = StudioRose)
-                        }
-                    } else {
-                        Text(
-                            text = "Download the 100% offline LaMa-Dilated LiteRT model once to erase unwanted objects cleanly on-device.",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = Color(0xFF94A3B8)
-                        )
-                        Button(
-                            onClick = onDownloadModel,
-                            shape = RoundedCornerShape(12.dp),
-                            colors = ButtonDefaults.buttonColors(
-                                containerColor = StudioRose,
-                                contentColor = Color.White
-                            ),
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .height(44.dp)
-                                .testTag("studio_download_lama_button")
-                        ) {
-                            Icon(
-                                imageVector = Icons.Rounded.Download,
-                                contentDescription = null,
-                                modifier = Modifier.size(18.dp)
-                            )
-                            Spacer(modifier = Modifier.width(8.dp))
-                            Text("Download LaMa-Dilated (~174 MB)", fontWeight = FontWeight.Bold)
+                            Text("Cancel", color = StudioRose, fontSize = 12.sp)
                         }
                     }
+                    LinearProgressIndicator(
+                        progress = { (pct / 100f).coerceIn(0f, 1f) },
+                        color = StudioAccent,
+                        trackColor = Color.White.copy(alpha = 0.14f),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(6.dp)
+                            .clip(RoundedCornerShape(999.dp))
+                    )
+                    Text(
+                        text = "${ModelCatalog.formatBytes(downloadProgress.downloadedBytes)} / " +
+                            ModelCatalog.formatBytes(
+                                downloadProgress.totalBytes.takeIf { it > 0L }
+                                    ?: ModelCatalog.LAMA_DILATED_INPAINTING.expectedBytes
+                            ),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = Color(0xFF94A3B8)
+                    )
                 }
             }
             return
         }
 
-        // Status pill for AI Retouch fallback vs LaMa-Dilated installed
+        // Compact status bar (no persistent nag banner)
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.SpaceBetween,
@@ -963,20 +926,28 @@ fun InpaintingToolPanel(
                 )
                 Text(
                     text = when {
-                        isModelInstalled && isRetouchMode -> "LaMa-Dilated AI • Tap/brush blemishes"
-                        isModelInstalled -> "LaMa-Dilated AI • Paint object to erase"
-                        else -> "Fast Local Healer • Tap spots to retouch"
+                        isModelInstalled && isRetouchMode -> "LaMa AI • Pinch to zoom, brush blemishes"
+                        isModelInstalled -> "LaMa AI • Pinch to zoom, paint object"
+                        else -> "Quick Non-AI Mode • Pinch to zoom, brush area"
                     },
                     style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Medium),
                     color = Color(0xFFCBD5E1)
                 )
             }
-            if (isRetouchMode && !isModelInstalled && downloadProgress == null) {
+            if (!isModelInstalled) {
                 TextButton(
                     onClick = onDownloadModel,
+                    contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp),
+                    modifier = Modifier.testTag("studio_get_lama_inline_button")
+                ) {
+                    Text("Get AI", color = StudioPurple, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
+                }
+            } else {
+                TextButton(
+                    onClick = onOpenModelManager,
                     contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp)
                 ) {
-                    Text("Get AI (174 MB)", color = StudioPurple, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
+                    Text("Models", color = Color(0xFF94A3B8), fontSize = 11.sp)
                 }
             }
         }
@@ -1057,7 +1028,7 @@ fun InpaintingToolPanel(
                 )
                 Spacer(modifier = Modifier.width(6.dp))
                 Text(
-                    text = if (isRetouchMode) "Apply AI Retouch" else "Erase Object",
+                    text = if (isRetouchMode) "Apply Retouch" else "Erase Object",
                     fontWeight = FontWeight.Bold
                 )
             }

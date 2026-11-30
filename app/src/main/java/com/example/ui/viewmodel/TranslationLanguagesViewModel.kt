@@ -22,7 +22,7 @@ data class TranslationLanguagesUiState(
     val downloadingCodes: Set<String> = emptySet(),
     val deletingCodes: Set<String> = emptySet(),
     val searchQuery: String = "",
-    val wifiOnly: Boolean = true,
+    val wifiOnly: Boolean = false,
     val isLoadingInstalled: Boolean = true,
     val snackbarMessage: String? = null
 ) {
@@ -147,7 +147,7 @@ class TranslationLanguagesViewModel(
                 )
                 result.fold(
                     onSuccess = {
-                        // Refresh immediately from RemoteModelManager and ensure UI reflects the new pack
+                        // Immediately re-query RemoteModelManager so UI moves pack to Downloaded
                         val refreshed = OnDeviceTranslateEngine.getDownloadedLanguageCodes()
                         downloadedCodes.value = refreshed + code
                         snackbarMessage.value =
@@ -157,15 +157,20 @@ class TranslationLanguagesViewModel(
                         downloadedCodes.value = OnDeviceTranslateEngine.getDownloadedLanguageCodes()
                         val rawError = error.localizedMessage?.takeIf { it.isNotBlank() }
                             ?: error.message?.takeIf { it.isNotBlank() }
-                            ?: "Download failed"
+                            ?: "Download timed out — check network / Google Play Services"
                         val wifiSuffix = if (requireWifi) {
                             " (Wi-Fi only is ON)"
                         } else {
                             ""
                         }
-                        snackbarMessage.value = "Failed to download ${language.displayName}: $rawError$wifiSuffix"
+                        snackbarMessage.value = "${language.displayName}: $rawError$wifiSuffix"
                     }
                 )
+            } catch (e: Exception) {
+                val msg = e.localizedMessage?.takeIf { it.isNotBlank() }
+                    ?: e.message?.takeIf { it.isNotBlank() }
+                    ?: "Download failed"
+                snackbarMessage.value = "${language.displayName}: $msg"
             } finally {
                 downloadingCodes.update { it - code }
             }

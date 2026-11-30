@@ -362,7 +362,11 @@ private fun StorageAndWifiSummaryCard(
                             color = MaterialTheme.colorScheme.onSurface
                         )
                         Text(
-                            text = "Prevent offline language downloads on mobile data",
+                            text = if (wifiOnly) {
+                                "Restricted to Wi-Fi — turn off to allow cellular data"
+                            } else {
+                                "Off — downloads work on both Wi-Fi and mobile data"
+                            },
                             style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )

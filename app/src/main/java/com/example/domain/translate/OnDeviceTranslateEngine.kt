@@ -10,9 +10,11 @@ import com.google.mlkit.nl.translate.TranslateRemoteModel
 import com.google.mlkit.nl.translate.Translation
 import com.google.mlkit.nl.translate.Translator
 import com.google.mlkit.nl.translate.TranslatorOptions
+import java.util.concurrent.TimeoutException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlin.coroutines.resume
 
 /**
@@ -22,6 +24,8 @@ import kotlin.coroutines.resume
 object OnDeviceTranslateEngine {
 
     private const val TAG = "OnDeviceTranslateEngine"
+    private const val MODEL_DOWNLOAD_TIMEOUT_MS = 45_000L
+    private const val MODEL_QUERY_TIMEOUT_MS = 12_000L
 
     suspend fun detectLanguage(combinedText: String): String? = withContext(Dispatchers.Default) {
         val cleaned = combinedText.trim()
@@ -55,69 +59,90 @@ object OnDeviceTranslateEngine {
 
     suspend fun getDownloadedLanguageCodes(): Set<String> = withContext(Dispatchers.IO) {
         val manager = RemoteModelManager.getInstance()
-        suspendCancellableCoroutine { continuation ->
-            manager.getDownloadedModels(TranslateRemoteModel::class.java)
-                .addOnSuccessListener { models ->
-                    if (continuation.isActive) {
-                        continuation.resume(models.map { it.language }.toSet())
+        withTimeoutOrNull(MODEL_QUERY_TIMEOUT_MS) {
+            suspendCancellableCoroutine { continuation ->
+                manager.getDownloadedModels(TranslateRemoteModel::class.java)
+                    .addOnCompleteListener { task ->
+                        if (!continuation.isActive) return@addOnCompleteListener
+                        if (task.isSuccessful) {
+                            val codes = task.result?.map { it.language }?.toSet().orEmpty()
+                            continuation.resume(codes)
+                        } else {
+                            Log.w(TAG, "Failed querying downloaded language packs: ${task.exception?.message}")
+                            continuation.resume(emptySet())
+                        }
                     }
-                }
-                .addOnFailureListener {
-                    if (continuation.isActive) {
-                        continuation.resume(emptySet())
-                    }
-                }
-        }
+            }
+        } ?: emptySet()
     }
 
     suspend fun isLanguageModelDownloaded(languageCode: String): Boolean = withContext(Dispatchers.IO) {
         val manager = RemoteModelManager.getInstance()
         val model = TranslateRemoteModel.Builder(languageCode).build()
-        suspendCancellableCoroutine { continuation ->
-            manager.isModelDownloaded(model)
-                .addOnSuccessListener { downloaded ->
-                    if (continuation.isActive) continuation.resume(downloaded)
-                }
-                .addOnFailureListener {
-                    if (continuation.isActive) continuation.resume(false)
-                }
-        }
+        withTimeoutOrNull(MODEL_QUERY_TIMEOUT_MS) {
+            suspendCancellableCoroutine { continuation ->
+                manager.isModelDownloaded(model)
+                    .addOnCompleteListener { task ->
+                        if (!continuation.isActive) return@addOnCompleteListener
+                        continuation.resume(task.isSuccessful && task.result == true)
+                    }
+            }
+        } ?: false
     }
 
     suspend fun downloadLanguageModel(
         languageCode: String,
-        requireWifi: Boolean
+        requireWifi: Boolean = false
     ): Result<Unit> = withContext(Dispatchers.IO) {
         val manager = RemoteModelManager.getInstance()
         val model = TranslateRemoteModel.Builder(languageCode).build()
-        val conditions = if (requireWifi) {
-            DownloadConditions.Builder().requireWifi().build()
-        } else {
-            DownloadConditions.Builder().build()
+        val conditions = DownloadConditions.Builder().apply {
+            if (requireWifi) {
+                requireWifi()
+            }
+        }.build()
+
+        val timedResult = withTimeoutOrNull(MODEL_DOWNLOAD_TIMEOUT_MS) {
+            suspendCancellableCoroutine<Result<Unit>> { continuation ->
+                manager.download(model, conditions)
+                    .addOnCompleteListener { task ->
+                        if (!continuation.isActive) return@addOnCompleteListener
+                        when {
+                            task.isSuccessful -> continuation.resume(Result.success(Unit))
+                            task.isCanceled -> {
+                                Log.w(TAG, "Download canceled for language pack '$languageCode'")
+                                continuation.resume(
+                                    Result.failure(IllegalStateException("Download was canceled by the system"))
+                                )
+                            }
+                            else -> {
+                                val error = task.exception
+                                    ?: IllegalStateException("Download failed for '$languageCode'")
+                                Log.w(TAG, "Failed downloading language pack '$languageCode': ${error.message}", error)
+                                continuation.resume(Result.failure(error))
+                            }
+                        }
+                    }
+                    .addOnCanceledListener {
+                        if (continuation.isActive) {
+                            Log.w(TAG, "Download canceled listener for language pack '$languageCode'")
+                            continuation.resume(
+                                Result.failure(IllegalStateException("Download was canceled by the system"))
+                            )
+                        }
+                    }
+                    .addOnFailureListener { error ->
+                        if (continuation.isActive) {
+                            Log.w(TAG, "Download failure listener for '$languageCode': ${error.message}", error)
+                            continuation.resume(Result.failure(error))
+                        }
+                    }
+            }
         }
 
-        suspendCancellableCoroutine { continuation ->
-            manager.download(model, conditions)
-                .addOnSuccessListener {
-                    if (continuation.isActive) {
-                        continuation.resume(Result.success(Unit))
-                    }
-                }
-                .addOnFailureListener { error ->
-                    Log.w(TAG, "Failed downloading language pack '$languageCode': ${error.message}", error)
-                    if (continuation.isActive) {
-                        continuation.resume(Result.failure(error))
-                    }
-                }
-                .addOnCanceledListener {
-                    Log.w(TAG, "Download canceled for language pack '$languageCode'")
-                    if (continuation.isActive) {
-                        continuation.resume(
-                            Result.failure(IllegalStateException("Download was canceled by the system"))
-                        )
-                    }
-                }
-        }
+        timedResult ?: Result.failure(
+            TimeoutException("Download timed out — check network / Google Play Services")
+        )
     }
 
     suspend fun deleteLanguageModel(languageCode: String): Result<Unit> = withContext(Dispatchers.IO) {
@@ -237,24 +262,45 @@ object OnDeviceTranslateEngine {
         translator: Translator,
         requireWifi: Boolean
     ): Result<Unit> {
-        val conditionsBuilder = DownloadConditions.Builder()
-        if (requireWifi) {
-            conditionsBuilder.requireWifi()
-        }
-        val conditions = conditionsBuilder.build()
-        return suspendCancellableCoroutine { continuation ->
-            translator.downloadModelIfNeeded(conditions)
-                .addOnSuccessListener {
-                    if (continuation.isActive) {
-                        continuation.resume(Result.success(Unit))
+        val conditions = DownloadConditions.Builder().apply {
+            if (requireWifi) {
+                requireWifi()
+            }
+        }.build()
+        val timedResult = withTimeoutOrNull(MODEL_DOWNLOAD_TIMEOUT_MS) {
+            suspendCancellableCoroutine<Result<Unit>> { continuation ->
+                translator.downloadModelIfNeeded(conditions)
+                    .addOnCompleteListener { task ->
+                        if (!continuation.isActive) return@addOnCompleteListener
+                        when {
+                            task.isSuccessful -> continuation.resume(Result.success(Unit))
+                            task.isCanceled -> continuation.resume(
+                                Result.failure(IllegalStateException("Download was canceled by the system"))
+                            )
+                            else -> continuation.resume(
+                                Result.failure(
+                                    task.exception ?: IllegalStateException("Offline model download failed")
+                                )
+                            )
+                        }
                     }
-                }
-                .addOnFailureListener { error ->
-                    if (continuation.isActive) {
-                        continuation.resume(Result.failure(error))
+                    .addOnCanceledListener {
+                        if (continuation.isActive) {
+                            continuation.resume(
+                                Result.failure(IllegalStateException("Download was canceled by the system"))
+                            )
+                        }
                     }
-                }
+                    .addOnFailureListener { error ->
+                        if (continuation.isActive) {
+                            continuation.resume(Result.failure(error))
+                        }
+                    }
+            }
         }
+        return timedResult ?: Result.failure(
+            TimeoutException("Download timed out — check network / Google Play Services")
+        )
     }
 
     private suspend fun translateSingleText(translator: Translator, text: String): String {

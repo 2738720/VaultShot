@@ -54,7 +54,10 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
+import androidx.compose.material.icons.rounded.AutoAwesome
+import androidx.compose.material.icons.rounded.Download
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -112,6 +115,12 @@ fun PhotoStudioScreen(
             granted = result.resultCode == Activity.RESULT_OK,
             onOverwritten = { onNavigateBack() }
         )
+    }
+
+    DisposableEffect(Unit) {
+        onDispose {
+            viewModel.releaseInpaintingEngine()
+        }
     }
 
     LaunchedEffect(uiState.snackbarMessage) {
@@ -314,6 +323,8 @@ fun PhotoStudioScreen(
                             selectedMarkupTool = uiState.selectedMarkupTool,
                             selectedMarkupColorArgb = uiState.selectedMarkupColorArgb,
                             markupBrushWidthNorm = uiState.markupBrushWidthNorm,
+                            markupStrokes = uiState.snapshot.markupStrokes,
+                            renderedPixelMarkupStrokeIds = uiState.renderedPixelMarkupStrokeIds,
                             textLayers = uiState.snapshot.textLayers,
                             selectedTextLayerId = uiState.selectedTextLayerId,
                             aiBrushSizeNorm = uiState.aiBrushSizeNorm,
@@ -566,6 +577,53 @@ fun PhotoStudioScreen(
             onDismiss = {
                 showTextDialog = false
                 editingTextLayer = null
+            }
+        )
+    }
+
+    // First-tap choice dialog when AI Retouch or Magic Eraser is tapped without LaMa downloaded
+    uiState.showInpaintingChoiceDialogForTab?.let { targetTab ->
+        val toolTitle = if (targetTab == StudioToolTab.RETOUCH) "AI Retouch" else "Magic Eraser"
+        AlertDialog(
+            onDismissRequest = { viewModel.dismissInpaintingChoiceDialog() },
+            icon = {
+                Icon(
+                    imageVector = Icons.Rounded.AutoAwesome,
+                    contentDescription = null,
+                    tint = StudioAccentCyan
+                )
+            },
+            title = { Text("Choose $toolTitle Engine") },
+            text = {
+                Text(
+                    text = "Download the offline LaMa-Dilated AI model (~174 MB) once for sharp, natural object & blemish removal — or use Quick Non-AI Mode for this editing session."
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = { viewModel.chooseDownloadInpaintingModel() },
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = StudioAccentCyan,
+                        contentColor = Color(0xFF04101B)
+                    ),
+                    modifier = Modifier.testTag("studio_dialog_download_lama_button")
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Download,
+                        contentDescription = null,
+                        modifier = Modifier.size(17.dp)
+                    )
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text("Download AI Model (~174 MB)", fontWeight = FontWeight.Bold)
+                }
+            },
+            dismissButton = {
+                TextButton(
+                    onClick = { viewModel.chooseQuickNonAiMode() },
+                    modifier = Modifier.testTag("studio_dialog_quick_non_ai_button")
+                ) {
+                    Text("Use Quick Non-AI Mode")
+                }
             }
         )
     }

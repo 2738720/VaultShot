@@ -131,6 +131,7 @@ dependencies {
   implementation(libs.play.services.mlkit.subject.segmentation)
   implementation(libs.litertlm.android)
   implementation(libs.litert)
+  implementation(libs.litert.gpu)
   implementation(libs.kotlinx.serialization.json)
   // implementation(libs.converter.moshi)
   // implementation(libs.firebase.ai)

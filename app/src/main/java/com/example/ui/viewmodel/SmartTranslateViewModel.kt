@@ -234,7 +234,7 @@ class SmartTranslateViewModel(
                 )
             }
 
-            val wifiOnly = repository.settings.firstOrNull()?.translateWifiOnly ?: true
+            val wifiOnly = repository.settings.firstOrNull()?.translateWifiOnly ?: false
             val result = OnDeviceTranslateEngine.translateBlocks(
                 blocks = blocks,
                 sourceLang = sourceLang,
