@@ -64,7 +64,9 @@ data class VaultSettingsState(
     val lowRamCoolCpuMode: Boolean = true,
     val useMonitoredFolders: Boolean = false,
     val monitoredBucketIds: Set<String> = emptySet(),
-    val monitoredFolderNames: Set<String> = emptySet()
+    val monitoredFolderNames: Set<String> = emptySet(),
+    val autoCheckUpdates: Boolean = true,
+    val skippedUpdateVersion: String = ""
 )
 
 class VaultPreferences(private val context: Context) {
@@ -96,6 +98,8 @@ class VaultPreferences(private val context: Context) {
         val USE_MONITORED_FOLDERS = booleanPreferencesKey("use_monitored_folders")
         val MONITORED_BUCKET_IDS = stringSetPreferencesKey("monitored_bucket_ids")
         val MONITORED_FOLDER_NAMES = stringSetPreferencesKey("monitored_folder_names")
+        val AUTO_CHECK_UPDATES = booleanPreferencesKey("auto_check_updates")
+        val SKIPPED_UPDATE_VERSION = stringPreferencesKey("skipped_update_version")
     }
 
     val settingsFlow: Flow<VaultSettingsState> = context.vaultDataStore.data.map { prefs ->
@@ -130,7 +134,9 @@ class VaultPreferences(private val context: Context) {
             lowRamCoolCpuMode = prefs[Keys.LOW_RAM_COOL_CPU_MODE] ?: defaultLowRamCoolCpuMode,
             useMonitoredFolders = prefs[Keys.USE_MONITORED_FOLDERS] ?: false,
             monitoredBucketIds = prefs[Keys.MONITORED_BUCKET_IDS] ?: emptySet(),
-            monitoredFolderNames = prefs[Keys.MONITORED_FOLDER_NAMES] ?: emptySet()
+            monitoredFolderNames = prefs[Keys.MONITORED_FOLDER_NAMES] ?: emptySet(),
+            autoCheckUpdates = prefs[Keys.AUTO_CHECK_UPDATES] ?: true,
+            skippedUpdateVersion = prefs[Keys.SKIPPED_UPDATE_VERSION] ?: ""
         )
     }
 
@@ -224,5 +230,13 @@ class VaultPreferences(private val context: Context) {
             prefs[Keys.MONITORED_BUCKET_IDS] = bucketIds
             prefs[Keys.MONITORED_FOLDER_NAMES] = folderNames
         }
+    }
+
+    suspend fun setAutoCheckUpdates(enabled: Boolean) {
+        context.vaultDataStore.edit { it[Keys.AUTO_CHECK_UPDATES] = enabled }
+    }
+
+    suspend fun setSkippedUpdateVersion(version: String) {
+        context.vaultDataStore.edit { it[Keys.SKIPPED_UPDATE_VERSION] = version }
     }
 }

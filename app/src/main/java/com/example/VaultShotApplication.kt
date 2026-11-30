@@ -11,6 +11,7 @@ import com.example.domain.models.DeviceCapabilityDetector
 import com.example.domain.models.ModelDownloadManager
 import com.example.domain.ocr.MlKitImageLabeler
 import com.example.domain.ocr.MlKitOcrEngine
+import com.example.domain.update.GitHubUpdateManager
 import com.example.domain.worker.MediaIndexWorker
 import com.example.domain.worker.ReminderScheduler
 import kotlinx.coroutines.CoroutineScope
@@ -45,6 +46,12 @@ class AppContainer(
         heuristicAnalyzer = heuristicAnalyzer,
         aiAnalyzer = aiAnalyzer,
         mediaScanner = mediaScanner,
+        appScope = appScope
+    )
+
+    val updateManager: GitHubUpdateManager = GitHubUpdateManager(
+        context = application,
+        preferences = preferences,
         appScope = appScope
     )
 }

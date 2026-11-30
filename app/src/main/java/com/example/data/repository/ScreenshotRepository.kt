@@ -1918,6 +1918,14 @@ class ScreenshotRepository(
         aiAnalyzer.setLowRamMode(enabled)
     }
 
+    suspend fun updateAutoCheckUpdates(enabled: Boolean) {
+        preferences.setAutoCheckUpdates(enabled)
+    }
+
+    suspend fun updateSkippedUpdateVersion(version: String) {
+        preferences.setSkippedUpdateVersion(version)
+    }
+
     private fun sharedMediaDirectory(): File = File(context.filesDir, "shared_media").apply { mkdirs() }
 
     private fun deleteSharedMediaFileIfOwned(contentUri: String?) {

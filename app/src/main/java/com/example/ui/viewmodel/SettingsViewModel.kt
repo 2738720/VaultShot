@@ -12,6 +12,7 @@ import com.example.data.repository.IndexingProgress
 import com.example.data.repository.ScreenshotRepository
 import com.example.domain.ai.ModelStatus
 import com.example.domain.translate.OnDeviceTranslateEngine
+import com.example.domain.update.GitHubUpdateManager
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -31,11 +32,13 @@ data class SettingsUiState(
     val hasMediaPermission: Boolean = false,
     val hasVideoPermission: Boolean = false,
     val installedTranslateLanguagesCount: Int = 0,
+    val isCheckingForUpdates: Boolean = false,
     val snackbarMessage: String? = null
 )
 
 class SettingsViewModel(
-    private val repository: ScreenshotRepository
+    private val repository: ScreenshotRepository,
+    private val updateManager: GitHubUpdateManager
 ) : ViewModel() {
 
     private val isImportingModel = MutableStateFlow(false)
@@ -45,6 +48,11 @@ class SettingsViewModel(
 
     init {
         refreshInstalledTranslateLanguages()
+        viewModelScope.launch {
+            updateManager.statusMessages.collect { message ->
+                snackbarMessage.value = message
+            }
+        }
         viewModelScope.launch {
             var initialized = false
             var lastWorkId: String? = null
@@ -85,6 +93,7 @@ class SettingsViewModel(
         repository.archivedScreenshots,
         permissionRefreshTrigger,
         installedTranslateLanguagesCount,
+        updateManager.isChecking,
         snackbarMessage
     ) { values ->
         val settings = values[0] as VaultSettingsState
@@ -98,7 +107,8 @@ class SettingsViewModel(
         @Suppress("UNCHECKED_CAST")
         val archived = values[7] as List<*>
         val translatePackCount = values[9] as Int
-        val message = values[10] as String?
+        val checkingUpdates = values[10] as Boolean
+        val message = values[11] as String?
 
         SettingsUiState(
             settings = settings,
@@ -112,6 +122,7 @@ class SettingsViewModel(
             hasMediaPermission = repository.hasPermissionForEnabledSources(settings),
             hasVideoPermission = repository.hasVideoPermission(),
             installedTranslateLanguagesCount = translatePackCount,
+            isCheckingForUpdates = checkingUpdates,
             snackbarMessage = message
         )
     }.stateIn(
@@ -239,6 +250,16 @@ class SettingsViewModel(
         }
     }
 
+    fun setAutoCheckUpdates(enabled: Boolean) {
+        viewModelScope.launch {
+            repository.updateAutoCheckUpdates(enabled)
+        }
+    }
+
+    fun checkForUpdatesManually() {
+        updateManager.checkForUpdateManually()
+    }
+
     fun importLocalModel(uri: Uri) {
         viewModelScope.launch {
             isImportingModel.value = true
@@ -321,10 +342,13 @@ class SettingsViewModel(
         snackbarMessage.value = null
     }
 
-    class Factory(private val repository: ScreenshotRepository) : ViewModelProvider.Factory {
+    class Factory(
+        private val repository: ScreenshotRepository,
+        private val updateManager: GitHubUpdateManager
+    ) : ViewModelProvider.Factory {
         @Suppress("UNCHECKED_CAST")
         override fun <T : ViewModel> create(modelClass: Class<T>): T {
-            return SettingsViewModel(repository) as T
+            return SettingsViewModel(repository, updateManager) as T
         }
     }
 }

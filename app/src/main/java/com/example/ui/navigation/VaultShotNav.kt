@@ -6,6 +6,7 @@ import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Lock
@@ -26,6 +27,8 @@ import androidx.compose.material3.NavigationBarItemDefaults
 import androidx.compose.material3.NavigationRail
 import androidx.compose.material3.NavigationRailItem
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Text
 import android.net.Uri
 import android.widget.Toast
@@ -37,6 +40,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
@@ -77,6 +81,7 @@ import com.example.ui.viewmodel.SettingsViewModel
 import com.example.data.repository.ScreenshotRepository
 import com.example.domain.intents.IncomingSystemIntent
 import com.example.domain.media.MediaClipboardHelper
+import com.example.ui.components.AppUpdateDialogHost
 import com.example.ui.components.SaveSharedMediaSheet
 import com.example.ui.screens.MediaPickerScreen
 import com.example.ui.screens.MonitoredFoldersScreen
@@ -223,6 +228,21 @@ fun VaultShotApp(
             }
             launchSingleTop = true
             restoreState = true
+        }
+    }
+
+    val rootUpdateSnackbarHostState = remember { SnackbarHostState() }
+
+    LaunchedEffect(Unit) {
+        container.updateManager.checkForUpdateOnStartupIfEnabled()
+    }
+
+    LaunchedEffect(container.updateManager) {
+        container.updateManager.statusMessages.collect { msg ->
+            val onSettings = navController.currentBackStackEntry?.destination?.hasRoute<SettingsRoute>() == true
+            if (!onSettings) {
+                rootUpdateSnackbarHostState.showSnackbar(msg)
+            }
         }
     }
 
@@ -503,7 +523,10 @@ fun VaultShotApp(
 
                     composable<SettingsRoute> {
                         val vm: SettingsViewModel = viewModel(
-                            factory = SettingsViewModel.Factory(container.repository)
+                            factory = SettingsViewModel.Factory(
+                                repository = container.repository,
+                                updateManager = container.updateManager
+                            )
                         )
                         SettingsScreen(
                             viewModel = vm,
@@ -774,6 +797,17 @@ fun VaultShotApp(
                 }
             )
         }
+
+        // Optional in-app GitHub Releases updater dialogs (update prompt, progress, install permission)
+        AppUpdateDialogHost(updateManager = container.updateManager)
+
+        SnackbarHost(
+            hostState = rootUpdateSnackbarHostState,
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .navigationBarsPadding()
+                .padding(bottom = if (!useRail && showChrome) 88.dp else 16.dp)
+        )
     }
 }
 

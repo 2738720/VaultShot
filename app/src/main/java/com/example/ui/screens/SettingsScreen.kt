@@ -49,7 +49,9 @@ import androidx.compose.material.icons.rounded.PhotoLibrary
 import androidx.compose.material.icons.rounded.Schedule
 import androidx.compose.material.icons.rounded.Screenshot
 import androidx.compose.material.icons.rounded.Shield
+import androidx.compose.material.icons.rounded.SystemUpdate
 import androidx.compose.material.icons.rounded.Translate
+import androidx.compose.material.icons.rounded.Update
 import androidx.compose.material.icons.rounded.VideoLibrary
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -89,6 +91,7 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.example.BuildConfig
 import com.example.R
 import com.example.data.preferences.BackgroundIndexFrequency
 import com.example.data.preferences.ExpiredHandlingMode
@@ -283,7 +286,7 @@ fun SettingsScreen(
                                 color = MaterialTheme.colorScheme.onSurface
                             )
                             Text(
-                                text = "All screenshots, ML Kit OCR, Room FTS4 search, LiteRT-LM inference, and reminders run 100% on-device. Internet is used only when you choose to download an open-access model.",
+                                text = "All screenshots, ML Kit OCR, Room FTS4 search, LiteRT-LM inference, and reminders run 100% on-device. Internet is only used when you download local models or check GitHub Releases for app updates.",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
@@ -930,6 +933,102 @@ fun SettingsScreen(
                             onCheckedChange = { viewModel.setDynamicColor(it) },
                             testTag = "switch_dynamic_color"
                         )
+                    }
+                }
+
+                SettingsSectionCard(
+                    title = "About & Updates",
+                    icon = Icons.Rounded.SystemUpdate,
+                    modifier = Modifier.testTag("settings_about_updates_section")
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                            Text(
+                                text = "Installed Version",
+                                style = MaterialTheme.typography.titleSmall,
+                                color = MaterialTheme.colorScheme.onSurface
+                            )
+                            Text(
+                                text = "GitHub Releases • ${Build.SUPPORTED_ABIS.firstOrNull() ?: "Android"}",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        Surface(
+                            shape = RoundedCornerShape(999.dp),
+                            color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.65f),
+                            border = BorderStroke(
+                                1.dp,
+                                MaterialTheme.colorScheme.primary.copy(alpha = 0.45f)
+                            )
+                        ) {
+                            Text(
+                                text = "v${BuildConfig.VERSION_NAME}",
+                                style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                                color = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier
+                                    .padding(horizontal = 12.dp, vertical = 5.dp)
+                                    .testTag("settings_installed_version_badge")
+                            )
+                        }
+                    }
+
+                    Spacer(modifier = Modifier.height(8.dp))
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+
+                    SettingsSwitchRow(
+                        title = "Automatically check for updates",
+                        subtitle = if (uiState.settings.autoCheckUpdates) {
+                            "Checks GitHub Releases on launch for newer VaultShot versions"
+                        } else {
+                            "Off — VaultShot makes zero network requests to GitHub"
+                        },
+                        icon = Icons.Rounded.Update,
+                        checked = uiState.settings.autoCheckUpdates,
+                        onCheckedChange = { viewModel.setAutoCheckUpdates(it) },
+                        testTag = "switch_auto_check_updates"
+                    )
+
+                    if (uiState.settings.skippedUpdateVersion.isNotBlank()) {
+                        Text(
+                            text = "Skipped auto-prompt for v${uiState.settings.skippedUpdateVersion} (manual checks still show it)",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.padding(bottom = 8.dp)
+                        )
+                    } else {
+                        Spacer(modifier = Modifier.height(8.dp))
+                    }
+
+                    FilledTonalButton(
+                        onClick = { viewModel.checkForUpdatesManually() },
+                        enabled = !uiState.isCheckingForUpdates,
+                        shape = RoundedCornerShape(14.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(48.dp)
+                            .testTag("settings_check_updates_button")
+                    ) {
+                        if (uiState.isCheckingForUpdates) {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(18.dp),
+                                strokeWidth = 2.dp
+                            )
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Text("Checking GitHub Releases…")
+                        } else {
+                            Icon(
+                                imageVector = Icons.Rounded.SystemUpdate,
+                                contentDescription = null,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Text("Check for Updates (v${BuildConfig.VERSION_NAME})")
+                        }
                     }
                 }
 
