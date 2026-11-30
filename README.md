@@ -20,7 +20,7 @@ VaultShot turns your Android gallery into an instantly searchable, private media
 
 ## 📱 Preview
 
-> *Add your screenshots to `docs/screenshots/` to display them here.*
+> *Add screenshots!! 😭*
 
 <div align="center">
   <table>
@@ -103,6 +103,7 @@ VaultShot is engineered to run smoothly even on **4 GB RAM** devices. Heavy AI m
 git clone [https://github.com/2738720/VaultShot.git](https://github.com/2738720/VaultShot.git)
 cd VaultShot
 ./gradlew assembleDebug
+```
 </details>
 <div align="center">
 <b>Built for speed, privacy, and total control over your media.</b>
