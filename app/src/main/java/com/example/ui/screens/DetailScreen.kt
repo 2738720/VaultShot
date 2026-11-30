@@ -70,6 +70,7 @@ import androidx.compose.material.icons.rounded.QrCode2
 import androidx.compose.material.icons.rounded.SaveAlt
 import androidx.compose.material.icons.rounded.Shield
 import androidx.compose.material.icons.rounded.Translate
+import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material.icons.rounded.Unarchive
 import androidx.compose.material.icons.rounded.ZoomOutMap
 import androidx.compose.material3.AlertDialog
@@ -144,6 +145,7 @@ private val CanvasDarkBackground = Color(0xFF06090F)
 fun DetailScreen(
     viewModel: DetailViewModel,
     onNavigateBack: () -> Unit,
+    onEditPhoto: (Long) -> Unit,
     onShareSafe: (Long) -> Unit,
     onSmartCrop: (Long) -> Unit,
     onSmartTranslate: (Long) -> Unit,
@@ -843,6 +845,7 @@ fun DetailScreen(
                         DetailBottomActionBar(
                             isVideo = screenshot.isVideo,
                             isVideoPlaying = isActiveVideoPlaying,
+                            onEditPhoto = { onEditPhoto(screenshot.id) },
                             onShareSafe = { onShareSafe(screenshot.id) },
                             onSmartCrop = { onSmartCrop(screenshot.id) },
                             onTranslate = { onSmartTranslate(screenshot.id) },
@@ -1140,6 +1143,7 @@ fun DetailScreen(
 private fun DetailBottomActionBar(
     isVideo: Boolean,
     isVideoPlaying: Boolean,
+    onEditPhoto: () -> Unit,
     onShareSafe: () -> Unit,
     onSmartCrop: () -> Unit,
     onTranslate: () -> Unit,
@@ -1149,7 +1153,7 @@ private fun DetailBottomActionBar(
     onInfo: () -> Unit
 ) {
     val fontScale = LocalDensity.current.fontScale
-    val needsHorizontalScroll = fontScale > 1.15f
+    val needsHorizontalScroll = !isVideo || fontScale > 1.15f
 
     val rowModifier = Modifier
         .fillMaxWidth()
@@ -1160,19 +1164,26 @@ private fun DetailBottomActionBar(
                 Modifier
             }
         )
-        .padding(horizontal = 6.dp, vertical = 12.dp)
+        .padding(horizontal = 8.dp, vertical = 12.dp)
         .testTag("detail_bottom_action_bar")
 
     Row(
         modifier = rowModifier,
         horizontalArrangement = if (needsHorizontalScroll) {
-            Arrangement.spacedBy(6.dp)
+            Arrangement.spacedBy(8.dp)
         } else {
             Arrangement.SpaceEvenly
         },
         verticalAlignment = Alignment.CenterVertically
     ) {
         if (!isVideo) {
+            BottomActionItem(
+                icon = Icons.Rounded.Tune,
+                label = "Edit",
+                onClick = onEditPhoto,
+                testTag = "detail_edit_photo_button",
+                modifier = if (needsHorizontalScroll) Modifier else Modifier.weight(1f)
+            )
             BottomActionItem(
                 icon = Icons.Rounded.Shield,
                 label = "Share Safe",

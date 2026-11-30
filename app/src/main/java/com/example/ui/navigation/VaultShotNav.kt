@@ -80,7 +80,9 @@ import com.example.domain.media.MediaClipboardHelper
 import com.example.ui.components.SaveSharedMediaSheet
 import com.example.ui.screens.MediaPickerScreen
 import com.example.ui.screens.MonitoredFoldersScreen
+import com.example.ui.screens.PhotoStudioScreen
 import com.example.ui.viewmodel.MonitoredFoldersViewModel
+import com.example.ui.viewmodel.PhotoStudioViewModel
 import com.example.ui.viewmodel.SmartCropViewModel
 import com.example.ui.viewmodel.SmartTranslateViewModel
 import com.example.ui.viewmodel.TranslationLanguagesViewModel
@@ -122,6 +124,9 @@ data class SmartCropRoute(val screenshotId: Long)
 
 @Serializable
 data class SmartTranslateRoute(val screenshotId: Long)
+
+@Serializable
+data class PhotoStudioRoute(val screenshotId: Long)
 
 @Serializable
 data object CleanupQueueRoute
@@ -559,6 +564,9 @@ fun VaultShotApp(
                         DetailScreen(
                             viewModel = vm,
                             onNavigateBack = { navController.popBackStack() },
+                            onEditPhoto = { activeId ->
+                                navController.navigate(PhotoStudioRoute(activeId))
+                            },
                             onShareSafe = { activeId ->
                                 navController.navigate(RedactionRoute(activeId))
                             },
@@ -651,6 +659,32 @@ fun VaultShotApp(
                         SmartTranslateScreen(
                             viewModel = vm,
                             onNavigateBack = { navController.popBackStack() }
+                        )
+                    }
+
+                    composable<PhotoStudioRoute> { entry ->
+                        val route = entry.toRoute<PhotoStudioRoute>()
+                        val appContext = LocalContext.current.applicationContext
+                        val vm: PhotoStudioViewModel = viewModel(
+                            key = "photo_studio_${route.screenshotId}",
+                            factory = PhotoStudioViewModel.Factory(
+                                appContext = appContext,
+                                screenshotId = route.screenshotId,
+                                repository = container.repository
+                            )
+                        )
+                        PhotoStudioScreen(
+                            viewModel = vm,
+                            onNavigateBack = { navController.popBackStack() },
+                            onOpenModelManager = {
+                                navController.navigate(ModelsRoute)
+                            },
+                            onSavedNewCopy = { savedId ->
+                                container.repository.setDetailBrowseIds(listOf(savedId))
+                                navController.navigate(DetailRoute(savedId)) {
+                                    popUpTo<PhotoStudioRoute> { inclusive = true }
+                                }
+                            }
                         )
                     }
                 }

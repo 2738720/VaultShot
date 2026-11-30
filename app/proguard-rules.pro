@@ -70,11 +70,15 @@
 -dontwarn com.google.android.gms.**
 
 # =====================================================================
-# LiteRT-LM / On-Device LLM Runtime
+# LiteRT-LM / LiteRT Runtime / On-Device Models
 # =====================================================================
 -keep class com.google.ai.edge.litertlm.** { *; }
+-keep class com.google.ai.edge.litert.** { *; }
 -keep class com.google.ai.edge.** { *; }
+-keep class org.tensorflow.lite.** { *; }
 -keep class org.tensorflow.** { *; }
+-keep class com.google.mlkit.vision.segmentation.** { *; }
+-keep class com.google.android.gms.internal.mlkit_vision_subject_segmentation.** { *; }
 -dontwarn com.google.ai.edge.**
 -dontwarn org.tensorflow.**
 

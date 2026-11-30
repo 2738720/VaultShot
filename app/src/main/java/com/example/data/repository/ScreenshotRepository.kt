@@ -125,14 +125,27 @@ class ScreenshotRepository(
     suspend fun refreshDownloadedModels() = withContext(Dispatchers.IO) {
         val dir = modelsDirectory()
         val files = dir.listFiles()
-            ?.filter { it.isFile && it.name.endsWith(".litertlm", ignoreCase = true) && it.length() > 0L }
+            ?.filter {
+                it.isFile &&
+                    (it.name.endsWith(".litertlm", ignoreCase = true) ||
+                        it.name.endsWith(".tflite", ignoreCase = true)) &&
+                    it.length() > 0L
+            }
             ?.associate { it.name to it.length() }
             ?: emptyMap()
         _downloadedModels.value = files
     }
 
+    fun getInpaintingModelFile(): File? {
+        val file = File(modelsDirectory(), com.example.domain.models.ModelCatalog.LAMA_DILATED_INPAINTING.fileName)
+        return file.takeIf { it.exists() && it.length() > 1_000_000L }
+    }
+
     suspend fun onCatalogModelDownloaded(file: File) = withContext(Dispatchers.IO) {
         refreshDownloadedModels()
+        if (!file.name.endsWith(".litertlm", ignoreCase = true)) {
+            return@withContext
+        }
         val currentSettings = preferences.settingsFlow.first()
         if (currentSettings.installedModelPath == null && file.exists()) {
             aiAnalyzer.registerInstalledModel(file)
@@ -188,6 +201,144 @@ class ScreenshotRepository(
         } else {
             dao.observeById(id)
         }
+    }
+
+    suspend fun indexEditedMediaCopy(
+        savedUri: Uri,
+        displayName: String,
+        width: Int,
+        height: Int,
+        fileSizeBytes: Long,
+        sourceItem: ScreenshotEntity?
+    ): Long = withContext(Dispatchers.IO) {
+        val now = System.currentTimeMillis()
+        val uriString = savedUri.toString()
+        val existing = dao.getByContentUri(uriString)
+        if (existing != null) return@withContext existing.id
+
+        val fastBitmap = RedactionRenderer.loadNormalizedBitmap(
+            context = context,
+            contentUri = uriString,
+            maxDimension = FAST_INDEX_MAX_DIMENSION
+        )
+        var ocrText = ""
+        var visualLabelList = emptyList<String>()
+        var barcodeSummary = DetectedBarcodeSummary()
+        var perceptualHash: Long? = null
+        if (fastBitmap != null) {
+            try {
+                ocrText = ocrEngine.extractText(fastBitmap)
+                visualLabelList = imageLabeler.extractLabels(fastBitmap)
+                barcodeSummary = BarcodePassScanner.detectSummary(fastBitmap)
+                perceptualHash = PerceptualHasher.computeDHash(fastBitmap)
+            } finally {
+                if (!fastBitmap.isRecycled) fastBitmap.recycle()
+            }
+        }
+
+        val combinedOcr = buildString {
+            if (ocrText.isNotBlank()) append(ocrText)
+            if (barcodeSummary.detectedText.isNotBlank() &&
+                !ocrText.contains(barcodeSummary.detectedText, ignoreCase = true)
+            ) {
+                if (isNotEmpty()) append('\n')
+                append(barcodeSummary.detectedText)
+            }
+        }
+        val analysis = heuristicAnalyzer.analyze(
+            ocrText = combinedOcr,
+            displayName = displayName,
+            capturedAtMillis = now
+        )
+        val summary = when {
+            combinedOcr.isNotBlank() -> analysis.summary
+            visualLabelList.isNotEmpty() ->
+                "Edited photo showing ${visualLabelList.take(4).joinToString(", ")}"
+            sourceItem != null && sourceItem.aiSummary.isNotBlank() -> "Edited: ${sourceItem.aiSummary}"
+            else -> "Edited in Pro Photo Studio"
+        }
+        val mergedTags = buildList {
+            add("edited")
+            addAll(barcodeSummary.tags)
+            addAll(analysis.tags)
+            addAll(visualLabelList.take(4))
+        }.distinct().take(10)
+        val defaultLead = preferences.settingsFlow.first().defaultReminderLeadHours
+        val sensitive = SensitiveContentClassifier.evaluate(
+            ocrText = combinedOcr,
+            displayName = displayName,
+            summary = summary
+        ).isSensitive
+
+        val entity = ScreenshotEntity(
+            contentUri = uriString,
+            displayName = displayName,
+            capturedAtMillis = now,
+            indexedAtMillis = now,
+            ocrText = combinedOcr,
+            aiSummary = summary,
+            category = sourceItem?.category ?: analysis.category.name,
+            tags = mergedTags.joinToString(", "),
+            expirationDateMillis = analysis.expirationDateMillis,
+            expirationLabel = analysis.expirationLabel,
+            reminderEnabled = false,
+            reminderLeadHours = defaultLead,
+            isArchived = false,
+            analyzedByLlm = false,
+            width = width.coerceAtLeast(1),
+            height = height.coerceAtLeast(1),
+            mediaType = ScreenshotEntity.MEDIA_TYPE_IMAGE,
+            isSensitive = sensitive,
+            fileSizeBytes = fileSizeBytes,
+            visualLabels = visualLabelList.joinToString(", "),
+            perceptualHash = perceptualHash,
+            userNote = sourceItem?.userNote
+        )
+        val insertedId = dao.upsert(entity)
+        if (insertedId > 0L) {
+            val activeCollections = collectionDao.getAllCollectionsOnce()
+            autoSortItemIntoCollections(insertedId, entity, activeCollections)
+        }
+        insertedId
+    }
+
+    suspend fun refreshOverwrittenMedia(
+        item: ScreenshotEntity,
+        width: Int,
+        height: Int,
+        fileSizeBytes: Long
+    ) = withContext(Dispatchers.IO) {
+        if (item.id == EXTERNAL_VIEW_ITEM_ID) return@withContext
+        val fastBitmap = RedactionRenderer.loadNormalizedBitmap(
+            context = context,
+            contentUri = item.effectiveMediaUri,
+            maxDimension = FAST_INDEX_MAX_DIMENSION
+        )
+        var ocrText = item.ocrText
+        var visualLabels = item.visualLabels
+        var perceptualHash = item.perceptualHash
+        if (fastBitmap != null) {
+            try {
+                ocrText = ocrEngine.extractText(fastBitmap)
+                val labels = imageLabeler.extractLabels(fastBitmap)
+                if (labels.isNotEmpty()) {
+                    visualLabels = labels.joinToString(", ")
+                }
+                perceptualHash = PerceptualHasher.computeDHash(fastBitmap)
+            } finally {
+                if (!fastBitmap.isRecycled) fastBitmap.recycle()
+            }
+        }
+        val updated = item.copy(
+            width = width.coerceAtLeast(1),
+            height = height.coerceAtLeast(1),
+            fileSizeBytes = fileSizeBytes.takeIf { it > 0L } ?: item.fileSizeBytes,
+            indexedAtMillis = System.currentTimeMillis(),
+            ocrText = ocrText,
+            visualLabels = visualLabels,
+            perceptualHash = perceptualHash
+        )
+        dao.update(updated)
     }
 
     suspend fun resolveOrCreateExternalViewItem(

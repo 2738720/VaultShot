@@ -46,6 +46,7 @@ data class CustomLocalModelItem(
 
 data class ModelManagerUiState(
     val catalogItems: List<CatalogModelUiItem> = emptyList(),
+    val visionCatalogItems: List<CatalogModelUiItem> = emptyList(),
     val customModels: List<CustomLocalModelItem> = emptyList(),
     val totalStorageUsedBytes: Long = 0L,
     val activeModelName: String? = null,
@@ -140,7 +141,7 @@ class ModelManagerViewModel(
         val message = values[10] as String?
 
         val activeFileName = settings.installedModelName
-        val catalogFileNames = ModelCatalog.allModels.map { it.fileName }.toSet()
+        val catalogFileNames = ModelCatalog.allCatalogModels.map { it.fileName }.toSet()
 
         val catalogItems = ModelCatalog.allModels.map { spec ->
             val diskSize = downloadedMap[spec.fileName] ?: 0L
@@ -161,6 +162,24 @@ class ModelManagerViewModel(
             )
         }
 
+        val visionCatalogItems = ModelCatalog.visionModels.map { spec ->
+            val diskSize = downloadedMap[spec.fileName] ?: 0L
+            val download = downloads[spec.id]
+            val status = when {
+                download != null && download.isActive -> CatalogModelCardStatus.DOWNLOADING
+                diskSize > 0L -> CatalogModelCardStatus.ACTIVE
+                else -> CatalogModelCardStatus.NOT_DOWNLOADED
+            }
+            CatalogModelUiItem(
+                spec = spec,
+                status = status,
+                sizeOnDiskBytes = diskSize,
+                isRecommended = false,
+                exceedsDeviceRam = capabilityDetector.exceedsDeviceRam(spec, report.detectedRamGb),
+                downloadProgress = if (download?.isActive == true) download else null
+            )
+        }
+
         val customItems = downloadedMap
             .filterKeys { it !in catalogFileNames }
             .map { (name, bytes) ->
@@ -176,6 +195,7 @@ class ModelManagerViewModel(
 
         ModelManagerUiState(
             catalogItems = catalogItems,
+            visionCatalogItems = visionCatalogItems,
             customModels = customItems,
             totalStorageUsedBytes = totalUsed,
             activeModelName = activeFileName,

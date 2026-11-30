@@ -81,6 +81,7 @@ import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.R
+import com.example.domain.models.LocalModelKind
 import com.example.domain.models.LocalModelSpec
 import com.example.domain.models.ModelCatalog
 import com.example.ui.theme.JetBrainsMonoFontFamily
@@ -607,9 +608,45 @@ fun ModelManagerScreen(
                     }
                 }
 
+                if (uiState.visionCatalogItems.isNotEmpty()) {
+                    item(key = "vision_catalog_header") {
+                        Text(
+                            text = "PRO PHOTO STUDIO AI MODELS (ON-DEMAND)",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.tertiary,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .widthIn(max = 600.dp)
+                                .padding(top = 4.dp)
+                        )
+                    }
+                    items(
+                        items = uiState.visionCatalogItems,
+                        key = { "vision_${it.spec.id}" }
+                    ) { item ->
+                        CatalogModelCard(
+                            item = item,
+                            showRecommendedHighlight = false,
+                            isSwitching = false,
+                            onDownload = { startDownloadWithNotificationCheck(item.spec) },
+                            onCancelDownload = { viewModel.cancelDownload(item.spec) },
+                            onUseModel = {},
+                            onDeleteModel = {
+                                viewModel.requestDeleteModel(
+                                    item.spec.fileName,
+                                    item.sizeOnDiskBytes.takeIf { it > 0L } ?: item.spec.expectedBytes
+                                )
+                            },
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .widthIn(max = 600.dp)
+                        )
+                    }
+                }
+
                 item(key = "catalog_header") {
                     Text(
-                        text = "ON-DEVICE MODEL CATALOG (6 TIERS)",
+                        text = "ON-DEVICE LLM CATALOG (6 TIERS)",
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.primary,
                         modifier = Modifier
@@ -1128,7 +1165,11 @@ private fun CatalogModelCard(
                                 )
                                 Spacer(modifier = Modifier.width(8.dp))
                                 Text(
-                                    text = "Active Model",
+                                    text = if (spec.kind == LocalModelKind.INPAINTING) {
+                                        "Ready in Photo Studio"
+                                    } else {
+                                        "Active Model"
+                                    },
                                     style = MaterialTheme.typography.labelLarge,
                                     color = MaterialTheme.colorScheme.onPrimaryContainer
                                 )

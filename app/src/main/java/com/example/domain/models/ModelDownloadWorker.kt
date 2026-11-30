@@ -369,13 +369,18 @@ class ModelDownloadWorker(
             if (!granted) return
         }
 
+        val readyCopy = if (model.kind == LocalModelKind.INPAINTING) {
+            "Saved locally for 100% offline AI Retouch & Magic Eraser."
+        } else {
+            "Saved locally for 100% on-device screenshot analysis."
+        }
         val notification = NotificationCompat.Builder(
             applicationContext,
             ModelDownloadManager.DOWNLOAD_CHANNEL_ID
         )
             .setSmallIcon(R.mipmap.ic_launcher)
             .setContentTitle("${model.shortName} Ready")
-            .setContentText("Saved locally for 100% on-device screenshot analysis.")
+            .setContentText(readyCopy)
             .setAutoCancel(true)
             .build()
 
