@@ -1,5 +1,6 @@
 package com.example.ui.screens
 
+import android.Manifest
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.Uri
@@ -191,15 +192,27 @@ fun SettingsScreen(
         }
     }
 
+    val notificationPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission()
+    ) { _ ->
+        viewModel.scanNow()
+    }
+
     fun scanWithPermission() {
         val perms = MediaStoreScreenshotScanner.requiredPermissionsFor(uiState.settings)
         val missing = perms.filter {
             ContextCompat.checkSelfPermission(context, it) != PackageManager.PERMISSION_GRANTED
         }
-        if (missing.isEmpty()) {
-            viewModel.scanNow()
-        } else {
+        if (missing.isNotEmpty()) {
             mediaPermissionLauncher.launch(missing.toTypedArray())
+            return
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+            ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+        ) {
+            notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+        } else {
+            viewModel.scanNow()
         }
     }
 
@@ -283,7 +296,10 @@ fun SettingsScreen(
                     }
                 }
 
-                IndexingBanner(progress = uiState.indexingProgress)
+                IndexingBanner(
+                    progress = uiState.indexingProgress,
+                    onCancel = { viewModel.cancelIndexing() }
+                )
 
                 SettingsSectionCard(
                     title = "Media Sources",

@@ -11,8 +11,8 @@ import com.example.domain.models.DeviceCapabilityDetector
 import com.example.domain.models.ModelDownloadManager
 import com.example.domain.ocr.MlKitImageLabeler
 import com.example.domain.ocr.MlKitOcrEngine
+import com.example.domain.worker.MediaIndexWorker
 import com.example.domain.worker.ReminderScheduler
-import com.example.domain.worker.ScreenshotIndexWorker
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -27,9 +27,10 @@ class AppContainer(
     val preferences: VaultPreferences = VaultPreferences(application)
     val ocrEngine: MlKitOcrEngine = MlKitOcrEngine(application)
     val imageLabeler: MlKitImageLabeler = MlKitImageLabeler(application)
+    val heuristicAnalyzer: HeuristicScreenshotAnalyzer = HeuristicScreenshotAnalyzer()
     val aiAnalyzer: LiteRtLmAnalyzer = LiteRtLmAnalyzer(
         context = application,
-        fallback = HeuristicScreenshotAnalyzer()
+        fallback = heuristicAnalyzer
     )
     val mediaScanner: MediaStoreScreenshotScanner = MediaStoreScreenshotScanner(application)
     val deviceCapabilityDetector: DeviceCapabilityDetector = DeviceCapabilityDetector(application)
@@ -40,6 +41,7 @@ class AppContainer(
         preferences = preferences,
         ocrEngine = ocrEngine,
         imageLabeler = imageLabeler,
+        heuristicAnalyzer = heuristicAnalyzer,
         aiAnalyzer = aiAnalyzer,
         mediaScanner = mediaScanner,
         appScope = appScope
@@ -57,6 +59,7 @@ class VaultShotApplication : Application() {
         container = AppContainer(this, appScope)
         ReminderScheduler.ensureChannel(this)
         ModelDownloadManager.ensureChannel(this)
+        MediaIndexWorker.ensureChannel(this)
 
         appScope.launch {
             val settings = container.preferences.settingsFlow.first()
@@ -67,7 +70,7 @@ class VaultShotApplication : Application() {
             } else {
                 settings.hasCompletedInitialSetup
             }
-            ScreenshotIndexWorker.schedulePeriodic(
+            MediaIndexWorker.schedulePeriodic(
                 context = this@VaultShotApplication,
                 enabled = setupCompleted && settings.autoIndexEnabled,
                 repeatIntervalMinutes = settings.indexFrequency.minutes,

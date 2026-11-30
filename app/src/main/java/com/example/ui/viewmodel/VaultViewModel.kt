@@ -4,6 +4,7 @@ import android.content.IntentSender
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
+import androidx.work.WorkInfo
 import com.example.data.local.ScreenshotEntity
 import com.example.data.model.VaultFilter
 import com.example.data.preferences.VaultGridLayout
@@ -60,6 +61,36 @@ class VaultViewModel(
     private val snackbarMessage = MutableStateFlow<String?>(null)
 
     private var pendingDeleteIds: List<Long> = emptyList()
+
+    init {
+        viewModelScope.launch {
+            var initialized = false
+            var lastWorkId: String? = null
+            var lastState: WorkInfo.State? = null
+            repository.backgroundScanSnapshots.collect { snapshot ->
+                if (!initialized) {
+                    initialized = true
+                    lastWorkId = snapshot.workId
+                    lastState = snapshot.state
+                    return@collect
+                }
+                val wasActive = lastState == WorkInfo.State.ENQUEUED || lastState == WorkInfo.State.RUNNING
+                val finishedNow = snapshot.state == WorkInfo.State.SUCCEEDED &&
+                    (wasActive || snapshot.workId != lastWorkId)
+                lastWorkId = snapshot.workId
+                lastState = snapshot.state
+
+                if (finishedNow) {
+                    val count = snapshot.indexedCount
+                    snackbarMessage.value = if (count > 0) {
+                        "Indexed $count new item${if (count == 1) "" else "s"} on-device"
+                    } else {
+                        "Vault is up to date — no new items found"
+                    }
+                }
+            }
+        }
+    }
 
     private val searchResultsFlow = combine(
         searchQuery,
@@ -233,6 +264,11 @@ class VaultViewModel(
         }
     }
 
+    fun cancelIndexing() {
+        repository.cancelIndexing()
+        snackbarMessage.value = "Indexing stopped"
+    }
+
     fun scanDeviceScreenshots() {
         viewModelScope.launch {
             permissionRefreshTrigger.value++
@@ -251,12 +287,7 @@ class VaultViewModel(
             if (!currentSettings.hasCompletedInitialSetup) {
                 repository.completeInitialSetup()
             }
-            val indexed = repository.scanAndIndexDeviceScreenshots()
-            snackbarMessage.value = if (indexed > 0) {
-                "Indexed $indexed new item${if (indexed == 1) "" else "s"} on-device"
-            } else {
-                "Vault is up to date — no new items found"
-            }
+            repository.enqueueBackgroundScan()
         }
     }
 

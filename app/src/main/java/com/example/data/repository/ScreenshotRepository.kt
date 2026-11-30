@@ -13,6 +13,7 @@ import com.example.data.preferences.VaultPreferences
 import com.example.data.preferences.VaultSettingsState
 import android.content.IntentSender
 import com.example.domain.ai.AskImagePromptBuilder
+import com.example.domain.ai.HeuristicScreenshotAnalyzer
 import com.example.domain.ai.LocalAiAnalyzer
 import com.example.domain.ai.ModelStatus
 import com.example.domain.cleanup.BatchDeletePreparation
@@ -21,24 +22,30 @@ import com.example.domain.cleanup.LifespanClassifier
 import com.example.domain.cleanup.MediaCleanupManager
 import com.example.domain.cleanup.PerceptualHasher
 import com.example.domain.cleanup.SelfDestructPreset
+import com.example.domain.live.BarcodePassScanner
+import com.example.domain.live.DetectedBarcodeSummary
 import com.example.domain.lockbox.LockboxStorageManager
 import com.example.domain.lockbox.SensitiveContentClassifier
 import com.example.domain.media.MediaStoreScreenshotScanner
 import com.example.domain.media.VideoKeyframeExtractor
 import com.example.domain.ocr.MlKitImageLabeler
 import com.example.domain.ocr.MlKitOcrEngine
+import com.example.domain.redaction.RedactionRenderer
 import com.example.domain.search.SemanticSearchRanker
+import com.example.domain.worker.BackgroundScanSnapshot
+import com.example.domain.worker.MediaIndexWorker
 import com.example.domain.worker.ReminderScheduler
-import com.example.domain.worker.ScreenshotIndexWorker
 import com.example.widget.VaultShotWidgetUpdater
 import java.io.File
 import java.io.FileOutputStream
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -56,6 +63,7 @@ class ScreenshotRepository(
     private val preferences: VaultPreferences,
     private val ocrEngine: MlKitOcrEngine,
     private val imageLabeler: MlKitImageLabeler,
+    private val heuristicAnalyzer: HeuristicScreenshotAnalyzer,
     val aiAnalyzer: LocalAiAnalyzer,
     private val mediaScanner: MediaStoreScreenshotScanner,
     private val appScope: CoroutineScope
@@ -71,8 +79,19 @@ class ScreenshotRepository(
     private val lockboxStorage = LockboxStorageManager(context)
     private val cleanupManager = MediaCleanupManager(context)
 
-    private val _indexingProgress = MutableStateFlow(IndexingProgress())
-    val indexingProgress: StateFlow<IndexingProgress> = _indexingProgress.asStateFlow()
+    private val _aiReindexProgress = MutableStateFlow(IndexingProgress())
+    @Volatile
+    private var aiReindexCancelRequested: Boolean = false
+
+    val indexingProgress: Flow<IndexingProgress> = combine(
+        MediaIndexWorker.observeIndexingProgress(context),
+        _aiReindexProgress
+    ) { workerProgress, manualAiProgress ->
+        if (manualAiProgress.isRunning) manualAiProgress else workerProgress
+    }
+
+    val backgroundScanSnapshots: Flow<BackgroundScanSnapshot> =
+        MediaIndexWorker.observeImmediateScanSnapshot(context)
 
     private val _downloadedModels = MutableStateFlow<Map<String, Long>>(emptyMap())
     val downloadedModels: StateFlow<Map<String, Long>> = _downloadedModels.asStateFlow()
@@ -173,7 +192,32 @@ class ScreenshotRepository(
         SemanticSearchRanker.rank(trimmed, ftsCandidates, allActive)
     }
 
-    suspend fun scanAndIndexDeviceScreenshots(): Int = withContext(Dispatchers.IO) {
+    /**
+     * Enqueues a single unique WorkManager foreground scan (ExistingWorkPolicy.KEEP)
+     * so indexing runs smoothly in the background across app switches without duplicating.
+     */
+    fun enqueueBackgroundScan() {
+        MediaIndexWorker.enqueueImmediate(context)
+    }
+
+    /**
+     * Cancels any active background media indexing job (and any on-demand AI re-index).
+     */
+    fun cancelIndexing() {
+        aiReindexCancelRequested = true
+        MediaIndexWorker.cancelIndexing(context)
+    }
+
+    /**
+     * Fast-only bulk media indexing pipeline called by [MediaIndexWorker].
+     *
+     * Runs strictly fast on-device ML Kit (Text Recognition OCR, Image Labeling, Barcode/QR),
+     * 64-bit dHash, and lightweight local regex/heuristics. NEVER loads or invokes LiteRT-LM.
+     */
+    suspend fun scanAndIndexDeviceMediaFast(
+        isCancelled: () -> Boolean = { false },
+        onProgress: suspend (current: Int, total: Int, label: String) -> Unit = { _, _, _ -> }
+    ): Int = withContext(Dispatchers.IO) {
         val currentSettings = preferences.settingsFlow.first()
         val anySourceEnabled = currentSettings.indexScreenshots ||
             currentSettings.indexAllPhotos ||
@@ -190,14 +234,13 @@ class ScreenshotRepository(
             else -> "Scanning Screenshots folder…"
         }
 
-        _indexingProgress.value = IndexingProgress(
-            isRunning = true,
-            label = scanLabel,
-            processed = 0,
-            total = 0
-        )
+        onProgress(0, 0, scanLabel)
+
         val keyframeExtractor = VideoKeyframeExtractor(context)
+        var indexedCount = 0
         try {
+            if (isCancelled()) throw CancellationException("Indexing cancelled")
+
             val existingUris = dao.getAllContentUris().toSet()
             val newItems = mediaScanner.scanNewMedia(
                 alreadyIndexedUris = existingUris,
@@ -205,26 +248,37 @@ class ScreenshotRepository(
                 includeAllPhotos = currentSettings.indexAllPhotos,
                 includeVideos = currentSettings.indexVideos
             )
+            val total = newItems.size
+            if (total == 0) {
+                preferences.setLastScanMillis(System.currentTimeMillis())
+                return@withContext 0
+            }
+
             val defaultLead = currentSettings.defaultReminderLeadHours
 
             newItems.forEachIndexed { index, item ->
-                val itemKind = if (item.isVideo) "video keyframe" else "item"
-                _indexingProgress.value = IndexingProgress(
-                    isRunning = true,
-                    label = "Indexing $itemKind ${index + 1} of ${newItems.size}…",
-                    processed = index,
-                    total = newItems.size
+                if (isCancelled()) {
+                    throw CancellationException("Indexing cancelled by user")
+                }
+
+                val itemKind = if (item.isVideo) "video" else "item"
+                onProgress(
+                    index,
+                    total,
+                    "Indexing $itemKind ${index + 1} of $total…"
                 )
 
                 if (item.isVideo) {
                     val keyframe = keyframeExtractor.extractKeyframe(item.contentUri, item.durationMillis)
                     var ocrText = ""
                     var visualLabelList = emptyList<String>()
+                    var barcodeSummary = DetectedBarcodeSummary()
                     var perceptualHash: Long? = null
                     if (keyframe != null) {
                         try {
                             ocrText = ocrEngine.extractText(keyframe.bitmap)
                             visualLabelList = imageLabeler.extractLabels(keyframe.bitmap)
+                            barcodeSummary = BarcodePassScanner.detectSummary(keyframe.bitmap)
                             perceptualHash = PerceptualHasher.computeDHash(keyframe.bitmap)
                         } finally {
                             keyframe.bitmap.recycle()
@@ -239,20 +293,41 @@ class ScreenshotRepository(
                         .replace('-', ' ')
                         .trim()
 
-                    val analysis = aiAnalyzer.analyze(
-                        ocrText = ocrText.ifBlank {
-                            val labelsHint = visualLabelList.take(5).joinToString(", ")
-                            if (labelsHint.isNotEmpty()) {
-                                "Video $cleanTitle ($durationFormatted) showing $labelsHint recorded $dateFormatted"
-                            } else {
-                                "Video $cleanTitle ($durationFormatted) recorded $dateFormatted"
-                            }
-                        },
+                    val combinedOcr = buildString {
+                        if (ocrText.isNotBlank()) append(ocrText)
+                        if (barcodeSummary.detectedText.isNotBlank() &&
+                            !ocrText.contains(barcodeSummary.detectedText, ignoreCase = true)
+                        ) {
+                            if (isNotEmpty()) append('\n')
+                            append(barcodeSummary.detectedText)
+                        }
+                    }
+
+                    val heuristicInput = combinedOcr.ifBlank {
+                        val labelsHint = visualLabelList.take(5).joinToString(", ")
+                        if (labelsHint.isNotEmpty()) {
+                            "Video $cleanTitle ($durationFormatted) showing $labelsHint recorded $dateFormatted"
+                        } else {
+                            "Video $cleanTitle ($durationFormatted) recorded $dateFormatted"
+                        }
+                    }
+
+                    // Fast-only local heuristics — never calls LiteRT-LM during bulk scanning
+                    val analysis = heuristicAnalyzer.analyze(
+                        ocrText = heuristicInput,
                         displayName = item.displayName,
                         capturedAtMillis = item.capturedAtMillis
                     )
 
-                    val summary = if (ocrText.isNotBlank()) {
+                    val resolvedCategory = if (
+                        barcodeSummary.hasQrOrPass && analysis.category == ScreenshotCategory.OTHER
+                    ) {
+                        ScreenshotCategory.TICKETS_EVENTS
+                    } else {
+                        analysis.category
+                    }
+
+                    val summary = if (combinedOcr.isNotBlank()) {
                         analysis.summary
                     } else if (visualLabelList.isNotEmpty()) {
                         "Video ($durationFormatted) — ${visualLabelList.take(3).joinToString(", ")} • $dateFormatted"
@@ -262,6 +337,7 @@ class ScreenshotRepository(
 
                     val mergedTags = buildList {
                         add("video")
+                        addAll(barcodeSummary.tags)
                         addAll(analysis.tags)
                         addAll(visualLabelList.take(4))
                         cleanTitle.split(" ")
@@ -269,19 +345,19 @@ class ScreenshotRepository(
                             .filter { it.length >= 3 }
                             .take(3)
                             .forEach { add(it) }
-                    }.distinct().take(8)
+                    }.distinct().take(10)
 
                     val sensitive = SensitiveContentClassifier.evaluate(
-                        ocrText = ocrText,
+                        ocrText = combinedOcr,
                         displayName = item.displayName,
                         summary = summary
                     ).isSensitive
 
                     val lifespan = LifespanClassifier.classify(
-                        ocrText = ocrText,
+                        ocrText = combinedOcr,
                         displayName = item.displayName,
                         summary = summary,
-                        category = analysis.category,
+                        category = resolvedCategory,
                         detectedExpirationMillis = analysis.expirationDateMillis,
                         capturedAtMillis = item.capturedAtMillis
                     )
@@ -291,16 +367,16 @@ class ScreenshotRepository(
                         displayName = item.displayName,
                         capturedAtMillis = item.capturedAtMillis,
                         indexedAtMillis = System.currentTimeMillis(),
-                        ocrText = ocrText,
+                        ocrText = combinedOcr,
                         aiSummary = summary,
-                        category = analysis.category.name,
+                        category = resolvedCategory.name,
                         tags = mergedTags.joinToString(", "),
                         expirationDateMillis = analysis.expirationDateMillis,
                         expirationLabel = analysis.expirationLabel,
                         reminderEnabled = false,
                         reminderLeadHours = defaultLead,
                         isArchived = false,
-                        analyzedByLlm = analysis.analyzedByLlm,
+                        analyzedByLlm = false,
                         width = keyframe?.width ?: item.width,
                         height = keyframe?.height ?: item.height,
                         mediaType = ScreenshotEntity.MEDIA_TYPE_VIDEO,
@@ -315,44 +391,107 @@ class ScreenshotRepository(
                     )
                     dao.upsert(entity)
                 } else {
-                    val ocrText = ocrEngine.extractText(item.contentUri)
-                    val visualLabelList = imageLabeler.extractLabels(item.contentUri)
-                    val perceptualHash = PerceptualHasher.computeDHash(context, item.contentUri)
-                    val analysis = aiAnalyzer.analyze(ocrText, item.displayName, item.capturedAtMillis)
-                    val mergedTags = (analysis.tags + visualLabelList.take(4)).distinct().take(10)
-                    val summary = if (ocrText.isBlank() && visualLabelList.isNotEmpty()) {
-                        "Photo showing ${visualLabelList.take(4).joinToString(", ")}"
+                    // Single-pass bitmap decode for OCR + Image Labeling + Barcode/QR + 64-bit dHash
+                    val fastBitmap = RedactionRenderer.loadNormalizedBitmap(
+                        context = context,
+                        contentUri = item.contentUri,
+                        maxDimension = FAST_INDEX_MAX_DIMENSION
+                    )
+                    var ocrText = ""
+                    var visualLabelList = emptyList<String>()
+                    var barcodeSummary = DetectedBarcodeSummary()
+                    var perceptualHash: Long? = null
+
+                    if (fastBitmap != null) {
+                        try {
+                            ocrText = ocrEngine.extractText(fastBitmap)
+                            visualLabelList = imageLabeler.extractLabels(fastBitmap)
+                            barcodeSummary = BarcodePassScanner.detectSummary(fastBitmap)
+                            perceptualHash = PerceptualHasher.computeDHash(fastBitmap)
+                        } finally {
+                            if (!fastBitmap.isRecycled) {
+                                fastBitmap.recycle()
+                            }
+                        }
                     } else {
-                        analysis.summary
+                        ocrText = ocrEngine.extractText(item.contentUri)
+                        visualLabelList = imageLabeler.extractLabels(item.contentUri)
+                        perceptualHash = PerceptualHasher.computeDHash(context, item.contentUri)
                     }
+
+                    val combinedOcr = buildString {
+                        if (ocrText.isNotBlank()) append(ocrText)
+                        if (barcodeSummary.detectedText.isNotBlank() &&
+                            !ocrText.contains(barcodeSummary.detectedText, ignoreCase = true)
+                        ) {
+                            if (isNotEmpty()) append('\n')
+                            append(barcodeSummary.detectedText)
+                        }
+                    }
+
+                    // Fast-only local heuristics — never calls LiteRT-LM during bulk scanning
+                    val analysis = heuristicAnalyzer.analyze(
+                        ocrText = combinedOcr,
+                        displayName = item.displayName,
+                        capturedAtMillis = item.capturedAtMillis
+                    )
+
+                    val resolvedCategory = if (
+                        barcodeSummary.hasQrOrPass && analysis.category == ScreenshotCategory.OTHER
+                    ) {
+                        ScreenshotCategory.TICKETS_EVENTS
+                    } else {
+                        analysis.category
+                    }
+
+                    val mergedTags = buildList {
+                        addAll(barcodeSummary.tags)
+                        addAll(analysis.tags)
+                        addAll(visualLabelList.take(4))
+                    }.distinct().take(10)
+
+                    val summary = when {
+                        combinedOcr.isBlank() && barcodeSummary.hasQrOrPass ->
+                            "QR / Pass image" + if (visualLabelList.isNotEmpty()) {
+                                " — ${visualLabelList.take(3).joinToString(", ")}"
+                            } else {
+                                ""
+                            }
+                        combinedOcr.isBlank() && visualLabelList.isNotEmpty() ->
+                            "Photo showing ${visualLabelList.take(4).joinToString(", ")}"
+                        else -> analysis.summary
+                    }
+
                     val sensitive = SensitiveContentClassifier.evaluate(
-                        ocrText = ocrText,
+                        ocrText = combinedOcr,
                         displayName = item.displayName,
                         summary = summary
                     ).isSensitive
+
                     val lifespan = LifespanClassifier.classify(
-                        ocrText = ocrText,
+                        ocrText = combinedOcr,
                         displayName = item.displayName,
                         summary = summary,
-                        category = analysis.category,
+                        category = resolvedCategory,
                         detectedExpirationMillis = analysis.expirationDateMillis,
                         capturedAtMillis = item.capturedAtMillis
                     )
+
                     val entity = ScreenshotEntity(
                         contentUri = item.contentUri,
                         displayName = item.displayName,
                         capturedAtMillis = item.capturedAtMillis,
                         indexedAtMillis = System.currentTimeMillis(),
-                        ocrText = ocrText,
+                        ocrText = combinedOcr,
                         aiSummary = summary,
-                        category = analysis.category.name,
+                        category = resolvedCategory.name,
                         tags = mergedTags.joinToString(", "),
                         expirationDateMillis = analysis.expirationDateMillis,
                         expirationLabel = analysis.expirationLabel,
                         reminderEnabled = false,
                         reminderLeadHours = defaultLead,
                         isArchived = false,
-                        analyzedByLlm = analysis.analyzedByLlm,
+                        analyzedByLlm = false,
                         width = item.width,
                         height = item.height,
                         mediaType = ScreenshotEntity.MEDIA_TYPE_IMAGE,
@@ -367,15 +506,22 @@ class ScreenshotRepository(
                     )
                     dao.upsert(entity)
                 }
+
+                indexedCount++
+                onProgress(
+                    indexedCount,
+                    total,
+                    "Indexed $indexedCount of $total…"
+                )
             }
+
             preferences.setLastScanMillis(System.currentTimeMillis())
-            if (newItems.isNotEmpty()) {
+            indexedCount
+        } finally {
+            if (indexedCount > 0) {
+                preferences.setLastScanMillis(System.currentTimeMillis())
                 VaultShotWidgetUpdater.requestRefreshAll(context)
             }
-            newItems.size
-        } finally {
-            aiAnalyzer.releaseEngine()
-            _indexingProgress.value = IndexingProgress(isRunning = false)
         }
     }
 
@@ -452,7 +598,8 @@ class ScreenshotRepository(
         val items = dao.getAllActiveOnce()
         if (items.isEmpty()) return@withContext 0
 
-        _indexingProgress.value = IndexingProgress(
+        aiReindexCancelRequested = false
+        _aiReindexProgress.value = IndexingProgress(
             isRunning = true,
             label = "Re-indexing library with AI…",
             processed = 0,
@@ -462,7 +609,10 @@ class ScreenshotRepository(
         var updatedCount = 0
         try {
             items.forEachIndexed { index, current ->
-                _indexingProgress.value = IndexingProgress(
+                if (aiReindexCancelRequested) {
+                    throw CancellationException("AI re-index cancelled by user")
+                }
+                _aiReindexProgress.value = IndexingProgress(
                     isRunning = true,
                     label = "AI re-indexing ${index + 1} of ${items.size}…",
                     processed = index,
@@ -523,9 +673,14 @@ class ScreenshotRepository(
             }
             VaultShotWidgetUpdater.requestRefreshAll(context)
             updatedCount
+        } catch (_: CancellationException) {
+            if (updatedCount > 0) {
+                VaultShotWidgetUpdater.requestRefreshAll(context)
+            }
+            updatedCount
         } finally {
             aiAnalyzer.releaseEngine()
-            _indexingProgress.value = IndexingProgress(isRunning = false)
+            _aiReindexProgress.value = IndexingProgress(isRunning = false)
         }
     }
 
@@ -874,7 +1029,7 @@ class ScreenshotRepository(
 
     private suspend fun reschedulePeriodicWork() {
         val current = preferences.settingsFlow.first()
-        ScreenshotIndexWorker.schedulePeriodic(
+        MediaIndexWorker.schedulePeriodic(
             context = context,
             enabled = current.hasCompletedInitialSetup && current.autoIndexEnabled,
             repeatIntervalMinutes = current.indexFrequency.minutes,
@@ -891,7 +1046,7 @@ class ScreenshotRepository(
     fun startInitialIndexingAsync() {
         appScope.launch {
             completeInitialSetup()
-            scanAndIndexDeviceScreenshots()
+            enqueueBackgroundScan()
         }
     }
 
@@ -950,5 +1105,9 @@ class ScreenshotRepository(
                     if (cursor.moveToFirst()) cursor.getString(0) else null
                 }
         }.getOrNull() ?: uri.lastPathSegment?.substringAfterLast('/')
+    }
+
+    companion object {
+        private const val FAST_INDEX_MAX_DIMENSION = 1400
     }
 }

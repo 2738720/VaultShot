@@ -1,7 +1,9 @@
 package com.example.ui.screens
 
+import android.Manifest
 import android.app.Activity
 import android.content.pm.PackageManager
+import android.os.Build
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.IntentSenderRequest
@@ -182,15 +184,28 @@ fun VaultScreen(
         viewModel.refreshMediaPermission()
     }
 
+    val notificationPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission()
+    ) { _ ->
+        // Always proceed with background indexing whether notification permission was granted or denied
+        viewModel.scanDeviceScreenshots()
+    }
+
     fun triggerScanWithPermission() {
         val perms = MediaStoreScreenshotScanner.requiredPermissionsFor(uiState.settings)
         val missing = perms.filter {
             ContextCompat.checkSelfPermission(context, it) != PackageManager.PERMISSION_GRANTED
         }
-        if (missing.isEmpty()) {
-            viewModel.scanDeviceScreenshots()
-        } else {
+        if (missing.isNotEmpty()) {
             mediaPermissionLauncher.launch(missing.toTypedArray())
+            return
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+            ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+        ) {
+            notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+        } else {
+            viewModel.scanDeviceScreenshots()
         }
     }
 
@@ -594,7 +609,10 @@ fun VaultScreen(
                 }
             }
 
-            IndexingBanner(progress = uiState.indexingProgress)
+            IndexingBanner(
+                progress = uiState.indexingProgress,
+                onCancel = { viewModel.cancelIndexing() }
+            )
 
             AnimatedVisibility(
                 visible = uiState.modelStatus == ModelStatus.NOT_INSTALLED &&

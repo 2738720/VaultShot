@@ -4,6 +4,7 @@ import android.net.Uri
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
+import androidx.work.WorkInfo
 import com.example.data.preferences.BackgroundIndexFrequency
 import com.example.data.preferences.ExpiredHandlingMode
 import com.example.data.preferences.VaultSettingsState
@@ -44,6 +45,33 @@ class SettingsViewModel(
 
     init {
         refreshInstalledTranslateLanguages()
+        viewModelScope.launch {
+            var initialized = false
+            var lastWorkId: String? = null
+            var lastState: WorkInfo.State? = null
+            repository.backgroundScanSnapshots.collect { snapshot ->
+                if (!initialized) {
+                    initialized = true
+                    lastWorkId = snapshot.workId
+                    lastState = snapshot.state
+                    return@collect
+                }
+                val wasActive = lastState == WorkInfo.State.ENQUEUED || lastState == WorkInfo.State.RUNNING
+                val finishedNow = snapshot.state == WorkInfo.State.SUCCEEDED &&
+                    (wasActive || snapshot.workId != lastWorkId)
+                lastWorkId = snapshot.workId
+                lastState = snapshot.state
+
+                if (finishedNow) {
+                    val count = snapshot.indexedCount
+                    snackbarMessage.value = if (count > 0) {
+                        "Indexed $count new media item${if (count == 1) "" else "s"} on-device"
+                    } else {
+                        "No new items found in enabled media sources"
+                    }
+                }
+            }
+        }
     }
 
     val uiState: StateFlow<SettingsUiState> = combine(
@@ -226,6 +254,11 @@ class SettingsViewModel(
         }
     }
 
+    fun cancelIndexing() {
+        repository.cancelIndexing()
+        snackbarMessage.value = "Indexing stopped"
+    }
+
     fun scanNow() {
         viewModelScope.launch {
             val currentSettings = uiState.value.settings
@@ -243,12 +276,7 @@ class SettingsViewModel(
             if (!currentSettings.hasCompletedInitialSetup) {
                 repository.completeInitialSetup()
             }
-            val count = repository.scanAndIndexDeviceScreenshots()
-            snackbarMessage.value = if (count > 0) {
-                "Indexed $count new media item${if (count == 1) "" else "s"} on-device"
-            } else {
-                "No new items found in enabled media sources"
-            }
+            repository.enqueueBackgroundScan()
         }
     }
 

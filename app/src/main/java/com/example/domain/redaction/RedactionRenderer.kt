@@ -28,7 +28,11 @@ object RedactionRenderer {
     private const val MAX_EDITOR_DIMENSION = 2048
     private const val SHARE_CACHE_DIR = "redacted_shares"
 
-    suspend fun loadNormalizedBitmap(context: Context, contentUri: String): Bitmap? =
+    suspend fun loadNormalizedBitmap(
+        context: Context,
+        contentUri: String,
+        maxDimension: Int = MAX_EDITOR_DIMENSION
+    ): Bitmap? =
         withContext(Dispatchers.IO) {
             val uri = Uri.parse(contentUri)
             runCatching {
@@ -41,8 +45,8 @@ object RedactionRenderer {
                     ImageDecoder.decodeBitmap(source) { decoder, info, _ ->
                         decoder.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
                         val maxSide = max(info.size.width, info.size.height)
-                        if (maxSide > MAX_EDITOR_DIMENSION) {
-                            val scale = MAX_EDITOR_DIMENSION.toFloat() / maxSide.toFloat()
+                        if (maxSide > maxDimension) {
+                            val scale = maxDimension.toFloat() / maxSide.toFloat()
                             decoder.setTargetSize(
                                 (info.size.width * scale).toInt().coerceAtLeast(1),
                                 (info.size.height * scale).toInt().coerceAtLeast(1)
@@ -50,7 +54,7 @@ object RedactionRenderer {
                         }
                     }
                 } else {
-                    decodeScaledLegacy(context, uri)
+                    decodeScaledLegacy(context, uri, maxDimension)
                 }
             }.getOrNull()
         }
@@ -147,12 +151,12 @@ object RedactionRenderer {
         }
     }
 
-    private fun decodeScaledLegacy(context: Context, uri: Uri): Bitmap? {
+    private fun decodeScaledLegacy(context: Context, uri: Uri, maxDimension: Int): Bitmap? {
         val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
         openStream(context, uri)?.use { BitmapFactory.decodeStream(it, null, bounds) }
         val maxSide = max(bounds.outWidth, bounds.outHeight)
         var sampleSize = 1
-        while (maxSide / sampleSize > MAX_EDITOR_DIMENSION) {
+        while (maxSide / sampleSize > maxDimension) {
             sampleSize *= 2
         }
         val opts = BitmapFactory.Options().apply { inSampleSize = sampleSize }

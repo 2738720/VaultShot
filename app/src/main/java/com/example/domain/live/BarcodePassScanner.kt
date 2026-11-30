@@ -28,7 +28,65 @@ data class DetectedBarcodePass(
     val croppedBitmap: Bitmap
 )
 
+data class DetectedBarcodeSummary(
+    val hasBarcode: Boolean = false,
+    val hasQrOrPass: Boolean = false,
+    val tags: List<String> = emptyList(),
+    val detectedText: String = ""
+)
+
 object BarcodePassScanner {
+
+    private val fastBulkScanner by lazy {
+        val options = BarcodeScannerOptions.Builder()
+            .setBarcodeFormats(Barcode.FORMAT_ALL_FORMATS)
+            .build()
+        BarcodeScanning.getClient(options)
+    }
+
+    /**
+     * Lightweight ML Kit barcode & QR detection for bulk indexing.
+     * Reuses a single scanner instance and avoids high-contrast bitmap cropping.
+     */
+    suspend fun detectSummary(bitmap: Bitmap): DetectedBarcodeSummary = withContext(Dispatchers.Default) {
+        val barcodes = runCatching {
+            suspendCancellableCoroutine<List<Barcode>> { cont ->
+                val input = InputImage.fromBitmap(bitmap, 0)
+                fastBulkScanner.process(input)
+                    .addOnSuccessListener { list ->
+                        if (cont.isActive) cont.resume(list)
+                    }
+                    .addOnFailureListener {
+                        if (cont.isActive) cont.resume(emptyList())
+                    }
+            }
+        }.getOrDefault(emptyList())
+
+        if (barcodes.isEmpty()) {
+            return@withContext DetectedBarcodeSummary()
+        }
+
+        val hasQrOrPass = barcodes.any { is2DFormat(it.format) || it.format == Barcode.FORMAT_PDF417 }
+        val tags = buildList {
+            if (barcodes.any { it.format == Barcode.FORMAT_QR_CODE }) add("qr")
+            if (hasQrOrPass) add("pass")
+            add("barcode")
+        }.distinct()
+
+        val snippets = barcodes
+            .mapNotNull { (it.displayValue ?: it.rawValue)?.trim() }
+            .filter { it.isNotEmpty() }
+            .distinct()
+            .take(2)
+            .map { if (it.length > 120) it.take(120) else it }
+
+        DetectedBarcodeSummary(
+            hasBarcode = true,
+            hasQrOrPass = hasQrOrPass,
+            tags = tags,
+            detectedText = snippets.joinToString(" • ")
+        )
+    }
 
     suspend fun scan(context: Context, mediaUri: String): DetectedBarcodePass? =
         withContext(Dispatchers.IO) {

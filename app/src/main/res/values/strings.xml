@@ -21,6 +21,8 @@
     <string name="notification_channel_desc">Local offline reminders for expiring receipts, tickets, and coupons</string>
     <string name="model_download_channel_name">AI Model Downloads</string>
     <string name="model_download_channel_desc">Background download progress for on-device LiteRT-LM models</string>
+    <string name="indexing_channel_name">Background Media Indexing</string>
+    <string name="indexing_channel_desc">Live progress while VaultShot scans and indexes your library on-device</string>
     <string name="local_ai_models_title">Local AI Models</string>
     <string name="widget_search_label">VaultShot Search</string>
     <string name="widget_search_desc">Quickly search your screenshots and photos or jump straight into your Biometric Lockbox.</string>
