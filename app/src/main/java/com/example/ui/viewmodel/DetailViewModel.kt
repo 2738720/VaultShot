@@ -19,14 +19,21 @@ import com.example.domain.live.ChecklistExtractor
 import com.example.domain.live.ChecklistItem
 import com.example.domain.live.DetectedBarcodePass
 import com.example.domain.lockbox.SensitiveContentClassifier
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.flatMapLatest
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 
 data class DetailUiState(
+    val mediaItems: List<ScreenshotEntity> = emptyList(),
+    val activeItemId: Long = -1L,
     val screenshot: ScreenshotEntity? = null,
     val quickActions: List<QuickAction> = emptyList(),
     val barcodePass: DetectedBarcodePass? = null,
@@ -40,50 +47,119 @@ data class DetailUiState(
     val askMessages: List<AskImageMessage> = emptyList(),
     val isAskingAi: Boolean = false,
     val snackbarMessage: String? = null,
-    val isDeleted: Boolean = false
+    val shouldNavigateBack: Boolean = false
 )
 
+@OptIn(ExperimentalCoroutinesApi::class)
 class DetailViewModel(
     private val appContext: Context,
-    private val screenshotId: Long,
+    private val initialScreenshotId: Long,
     private val repository: ScreenshotRepository
 ) : ViewModel() {
 
+    private val activeItemId = MutableStateFlow(initialScreenshotId)
     private val isReanalyzing = MutableStateFlow(false)
     private val isLockboxBusy = MutableStateFlow(false)
     private val barcodePass = MutableStateFlow<DetectedBarcodePass?>(null)
-    private val askMessages = MutableStateFlow<List<AskImageMessage>>(emptyList())
+    private val askMessagesByItemId = MutableStateFlow<Map<Long, List<AskImageMessage>>>(emptyMap())
     private val isAskingAi = MutableStateFlow(false)
     private val snackbarMessage = MutableStateFlow<String?>(null)
-    private val isDeleted = MutableStateFlow(false)
+    private val shouldNavigateBack = MutableStateFlow(false)
 
-    private var lastScannedMediaUri: String? = null
+    private var lastScannedKey: String? = null
+
+    /**
+     * Live ordered media list backing the Detail HorizontalPager.
+     * Matches the exact Vault filter/search order (or Expiring/Lockbox order) when opened from
+     * a list, while receiving real-time Room updates for every item.
+     */
+    private val mediaItemsFlow = combine(
+        repository.detailBrowseIds,
+        repository.activeScreenshots,
+        repository.lockedScreenshots,
+        repository.archivedScreenshots,
+        repository.observeById(initialScreenshotId)
+    ) { browseIds, active, locked, archived, initialItem ->
+        val byId = HashMap<Long, ScreenshotEntity>(active.size + locked.size + archived.size + 1)
+        active.forEach { byId[it.id] = it }
+        locked.forEach { byId[it.id] = it }
+        archived.forEach { byId[it.id] = it }
+        if (initialItem != null) {
+            byId[initialItem.id] = initialItem
+        }
+
+        val ordered = if (browseIds.isNotEmpty() &&
+            (initialScreenshotId in browseIds || activeItemId.value in browseIds)
+        ) {
+            browseIds.mapNotNull { byId[it] }
+        } else if (initialItem?.isLocked == true) {
+            locked.ifEmpty { listOf(initialItem) }
+        } else if (active.any { it.id == initialScreenshotId || it.id == activeItemId.value }) {
+            active
+        } else {
+            listOfNotNull(initialItem ?: byId[activeItemId.value])
+        }
+
+        ordered
+    }
+
+    private val activeScreenshotFlow = activeItemId.flatMapLatest { id ->
+        repository.observeById(id)
+    }
 
     init {
         viewModelScope.launch {
-            repository.observeById(screenshotId).collect { entity ->
-                if (entity != null && !entity.isVideo) {
-                    val uri = entity.effectiveMediaUri
-                    if (uri != lastScannedMediaUri) {
-                        lastScannedMediaUri = uri
+            activeScreenshotFlow
+                .map { entity ->
+                    if (entity == null || entity.isVideo) {
+                        null
+                    } else {
+                        "${entity.id}:${entity.effectiveMediaUri}"
+                    }
+                }
+                .distinctUntilChanged()
+                .collect { key ->
+                    if (key == null) {
+                        lastScannedKey = null
+                        replaceBarcodePass(null)
+                        return@collect
+                    }
+                    if (key != lastScannedKey) {
+                        lastScannedKey = key
+                        // Clear stale pass from previous swiped photo immediately
+                        replaceBarcodePass(null)
+                        val uri = key.substringAfter(':')
                         val detected = BarcodePassScanner.scan(appContext, uri)
-                        val old = barcodePass.value
-                        barcodePass.value = detected
-                        if (old != null && old !== detected && !old.croppedBitmap.isRecycled) {
-                            old.croppedBitmap.recycle()
+                        if (lastScannedKey == key) {
+                            replaceBarcodePass(detected)
+                        } else if (detected != null && !detected.croppedBitmap.isRecycled) {
+                            detected.croppedBitmap.recycle()
                         }
                     }
                 }
-            }
         }
     }
 
-    private val askStateFlow = combine(askMessages, isAskingAi) { messages, asking ->
-        messages to asking
+    private fun replaceBarcodePass(next: DetectedBarcodePass?) {
+        val old = barcodePass.value
+        barcodePass.value = next
+        if (old != null && old !== next && !old.croppedBitmap.isRecycled) {
+            old.croppedBitmap.recycle()
+        }
+    }
+
+    private val askStateFlow = combine(
+        activeItemId,
+        askMessagesByItemId,
+        isAskingAi
+    ) { currentId, map, asking ->
+        (map[currentId].orEmpty()) to asking
     }
 
     val uiState: StateFlow<DetailUiState> = combine(
-        repository.observeById(screenshotId),
+        mediaItemsFlow,
+        activeItemId,
+        activeScreenshotFlow,
         repository.settings,
         isReanalyzing,
         isLockboxBusy,
@@ -91,18 +167,24 @@ class DetailViewModel(
         barcodePass,
         askStateFlow,
         snackbarMessage,
-        isDeleted
+        shouldNavigateBack
     ) { values ->
-        val entity = values[0] as ScreenshotEntity?
-        val settings = values[1] as VaultSettingsState
-        val reanalyzing = values[2] as Boolean
-        val lockboxBusy = values[3] as Boolean
-        val modelStatus = values[4] as ModelStatus
-        val pass = values[5] as DetectedBarcodePass?
         @Suppress("UNCHECKED_CAST")
-        val askPair = values[6] as Pair<List<AskImageMessage>, Boolean>
-        val message = values[7] as String?
-        val deleted = values[8] as Boolean
+        val items = values[0] as List<ScreenshotEntity>
+        val currentId = values[1] as Long
+        val directEntity = values[2] as ScreenshotEntity?
+        val settings = values[3] as VaultSettingsState
+        val reanalyzing = values[4] as Boolean
+        val lockboxBusy = values[5] as Boolean
+        val modelStatus = values[6] as ModelStatus
+        val pass = values[7] as DetectedBarcodePass?
+        @Suppress("UNCHECKED_CAST")
+        val askPair = values[8] as Pair<List<AskImageMessage>, Boolean>
+        val message = values[9] as String?
+        val navBack = values[10] as Boolean
+
+        val entity = items.firstOrNull { it.id == currentId } ?: directEntity ?: items.firstOrNull()
+        val resolvedId = entity?.id ?: currentId
 
         val actions = entity?.let { QuickActionExtractor.extract(it.ocrText) }.orEmpty()
         val checklist = entity?.let { ChecklistExtractor.extract(it) }.orEmpty()
@@ -112,6 +194,8 @@ class DetailViewModel(
         val sensitive = entity != null && (entity.isSensitive || classification?.isSensitive == true)
 
         DetailUiState(
+            mediaItems = items,
+            activeItemId = resolvedId,
             screenshot = entity,
             quickActions = actions,
             barcodePass = pass,
@@ -125,20 +209,27 @@ class DetailViewModel(
             askMessages = askPair.first,
             isAskingAi = askPair.second,
             snackbarMessage = message,
-            isDeleted = deleted
+            shouldNavigateBack = navBack
         )
     }.stateIn(
         scope = viewModelScope,
         started = SharingStarted.WhileSubscribed(5000),
-        initialValue = DetailUiState()
+        initialValue = DetailUiState(activeItemId = initialScreenshotId)
     )
+
+    fun setActiveItem(id: Long) {
+        if (id > 0L && activeItemId.value != id) {
+            activeItemId.value = id
+        }
+    }
 
     fun askQuestion(rawQuestion: String) {
         val question = rawQuestion.trim()
         val entity = uiState.value.screenshot ?: return
+        val targetId = entity.id
         if (question.isEmpty() || isAskingAi.value) return
 
-        val previousMessages = askMessages.value
+        val previousMessages = askMessagesByItemId.value[targetId].orEmpty()
         val recentTurns = buildList {
             var i = 0
             while (i + 1 < previousMessages.size) {
@@ -154,7 +245,9 @@ class DetailViewModel(
         }
 
         val userMsg = AskImageMessage(isUser = true, text = question)
-        askMessages.value = previousMessages + userMsg
+        askMessagesByItemId.update { current ->
+            current + (targetId to (previousMessages + userMsg))
+        }
         isAskingAi.value = true
 
         viewModelScope.launch {
@@ -166,17 +259,24 @@ class DetailViewModel(
                 )
                 result.fold(
                     onSuccess = { answer ->
-                        askMessages.value = askMessages.value + AskImageMessage(
-                            isUser = false,
-                            text = answer
-                        )
+                        askMessagesByItemId.update { current ->
+                            val existing = current[targetId].orEmpty()
+                            current + (targetId to (existing + AskImageMessage(isUser = false, text = answer)))
+                        }
                     },
                     onFailure = { err ->
                         val errorText = err.message ?: "Could not generate an answer on-device."
-                        askMessages.value = askMessages.value + AskImageMessage(
-                            isUser = false,
-                            text = "Sorry, I couldn't answer that: $errorText"
-                        )
+                        askMessagesByItemId.update { current ->
+                            val existing = current[targetId].orEmpty()
+                            current + (
+                                targetId to (
+                                    existing + AskImageMessage(
+                                        isUser = false,
+                                        text = "Sorry, I couldn't answer that: $errorText"
+                                    )
+                                    )
+                                )
+                        }
                         snackbarMessage.value = errorText
                     }
                 )
@@ -188,7 +288,8 @@ class DetailViewModel(
 
     fun clearAskChat() {
         if (!isAskingAi.value) {
-            askMessages.value = emptyList()
+            val targetId = uiState.value.screenshot?.id ?: activeItemId.value
+            askMessagesByItemId.update { current -> current - targetId }
         }
     }
 
@@ -198,35 +299,39 @@ class DetailViewModel(
             if (!add(index)) remove(index)
         }
         viewModelScope.launch {
-            repository.updateCheckedLines(screenshotId, nextSet)
+            repository.updateCheckedLines(current.id, nextSet)
         }
     }
 
     fun resetChecklist() {
+        val targetId = uiState.value.screenshot?.id ?: return
         viewModelScope.launch {
-            repository.updateCheckedLines(screenshotId, emptySet())
+            repository.updateCheckedLines(targetId, emptySet())
             snackbarMessage.value = "Checklist reset"
         }
     }
 
     fun updateCategory(category: ScreenshotCategory) {
+        val targetId = uiState.value.screenshot?.id ?: return
         viewModelScope.launch {
-            repository.updateCategory(screenshotId, category)
+            repository.updateCategory(targetId, category)
             snackbarMessage.value = "Category updated to ${category.displayName}"
         }
     }
 
     fun updateSummary(summary: String) {
+        val targetId = uiState.value.screenshot?.id ?: return
         viewModelScope.launch {
-            repository.updateSummary(screenshotId, summary)
+            repository.updateSummary(targetId, summary)
             snackbarMessage.value = "Summary updated"
         }
     }
 
     fun toggleReminder(enabled: Boolean, leadHours: Int? = null) {
+        val current = uiState.value.screenshot ?: return
         viewModelScope.launch {
-            repository.setReminder(screenshotId, enabled, leadHours)
-            val hours = leadHours ?: uiState.value.screenshot?.reminderLeadHours ?: 24
+            repository.setReminder(current.id, enabled, leadHours)
+            val hours = leadHours ?: current.reminderLeadHours
             snackbarMessage.value = if (enabled) {
                 "Offline reminder scheduled (${hours}h before)"
             } else {
@@ -236,8 +341,9 @@ class DetailViewModel(
     }
 
     fun setSelfDestructPreset(preset: SelfDestructPreset) {
+        val targetId = uiState.value.screenshot?.id ?: return
         viewModelScope.launch {
-            repository.setSelfDestructPreset(screenshotId, preset)
+            repository.setSelfDestructPreset(targetId, preset)
             snackbarMessage.value = when (preset) {
                 SelfDestructPreset.NEVER -> "Marked as Permanent (no self-destruct)"
                 else -> "Self-destruct timer set to ${preset.label}"
@@ -245,15 +351,20 @@ class DetailViewModel(
         }
     }
 
-    fun reanalyze() {
+    /**
+     * Explicit 1-tap on-demand AI summary generation (runs LiteRT-LM only when requested by user).
+     */
+    fun generateAiSummary() {
+        val targetId = uiState.value.screenshot?.id ?: return
+        if (isReanalyzing.value) return
         viewModelScope.launch {
             isReanalyzing.value = true
             try {
-                repository.reanalyzeScreenshot(screenshotId)
+                repository.reanalyzeScreenshot(targetId)
                 snackbarMessage.value = if (repository.aiAnalyzer.modelStatus.value == ModelStatus.READY) {
-                    "Re-analyzed on-device with LiteRT-LM"
+                    "Summary updated with local AI"
                 } else {
-                    "Re-analyzed on-device with Local Heuristic Engine"
+                    "Refreshed with local rules (install a model in Settings for AI summaries)"
                 }
             } finally {
                 isReanalyzing.value = false
@@ -265,13 +376,15 @@ class DetailViewModel(
         onNeedsPublicDeletePrompt: (IntentSender) -> Unit,
         onMovedWithoutPrompt: (Boolean) -> Unit
     ) {
+        val targetId = uiState.value.screenshot?.id ?: return
         if (isLockboxBusy.value) return
         viewModelScope.launch {
             isLockboxBusy.value = true
             try {
-                val result = repository.moveToLockbox(screenshotId)
+                val result = repository.moveToLockbox(targetId)
                 result.fold(
                     onSuccess = { moveResult ->
+                        advanceOrExitAfterRemoval(targetId)
                         if (moveResult.publicDeleteIntentSender != null) {
                             onNeedsPublicDeletePrompt(moveResult.publicDeleteIntentSender)
                         } else {
@@ -289,11 +402,12 @@ class DetailViewModel(
     }
 
     fun exportFromLockboxToGallery() {
+        val targetId = uiState.value.screenshot?.id ?: return
         if (isLockboxBusy.value) return
         viewModelScope.launch {
             isLockboxBusy.value = true
             try {
-                val result = repository.exportFromLockboxToGallery(screenshotId)
+                val result = repository.exportFromLockboxToGallery(targetId)
                 snackbarMessage.value = result.fold(
                     onSuccess = { "Exported back to gallery and unlocked" },
                     onFailure = { err -> err.message ?: "Failed to export to gallery" }
@@ -305,18 +419,40 @@ class DetailViewModel(
     }
 
     fun toggleArchive() {
+        val current = uiState.value.screenshot ?: return
         viewModelScope.launch {
-            val current = uiState.value.screenshot ?: return@launch
             val nextArchived = !current.isArchived
-            repository.setArchived(screenshotId, nextArchived)
+            repository.setArchived(current.id, nextArchived)
             snackbarMessage.value = if (nextArchived) "Moved to Archive" else "Restored to Vault"
+            if (nextArchived) {
+                advanceOrExitAfterRemoval(current.id)
+            }
         }
     }
 
     fun delete() {
+        val targetId = uiState.value.screenshot?.id ?: return
         viewModelScope.launch {
-            repository.deleteScreenshot(screenshotId)
-            isDeleted.value = true
+            advanceOrExitAfterRemoval(targetId)
+            repository.deleteScreenshot(targetId)
+            snackbarMessage.value = "Removed from VaultShot"
+        }
+    }
+
+    private fun advanceOrExitAfterRemoval(removedId: Long) {
+        val currentList = uiState.value.mediaItems
+        val currentIndex = currentList.indexOfFirst { it.id == removedId }
+        val remaining = currentList.filterNot { it.id == removedId }
+        if (remaining.isEmpty()) {
+            shouldNavigateBack.value = true
+        } else {
+            val nextIndex = if (currentIndex >= 0) {
+                currentIndex.coerceAtMost(remaining.lastIndex)
+            } else {
+                0
+            }
+            activeItemId.value = remaining[nextIndex].id
+            repository.setDetailBrowseIds(remaining.map { it.id })
         }
     }
 

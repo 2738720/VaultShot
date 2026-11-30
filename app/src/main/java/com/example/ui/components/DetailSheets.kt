@@ -1,0 +1,1077 @@
+package com.example.ui.components
+
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.gestures.detectVerticalDragGestures
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.Send
+import androidx.compose.material.icons.rounded.AutoAwesome
+import androidx.compose.material.icons.rounded.AutoDelete
+import androidx.compose.material.icons.rounded.Call
+import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.ContentCopy
+import androidx.compose.material.icons.rounded.Download
+import androidx.compose.material.icons.rounded.Email
+import androidx.compose.material.icons.rounded.LocalParking
+import androidx.compose.material.icons.rounded.LocalShipping
+import androidx.compose.material.icons.rounded.Lock
+import androidx.compose.material.icons.rounded.Memory
+import androidx.compose.material.icons.rounded.NotificationsActive
+import androidx.compose.material.icons.rounded.OpenInNew
+import androidx.compose.material.icons.rounded.Password
+import androidx.compose.material3.AssistChip
+import androidx.compose.material3.AssistChipDefaults
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.dp
+import com.example.R
+import com.example.data.local.ScreenshotEntity
+import com.example.data.model.QuickAction
+import com.example.data.model.QuickActionType
+import com.example.domain.ai.AskImageMessage
+import com.example.domain.ai.AskImagePromptBuilder
+import com.example.domain.ai.ModelStatus
+import com.example.domain.cleanup.ItemLifespan
+import com.example.domain.cleanup.SelfDestructPreset
+import com.example.domain.live.ChecklistItem
+import com.example.domain.models.ModelCatalog
+import com.example.ui.theme.JetBrainsMonoFontFamily
+import com.example.ui.util.DateFormatters
+
+enum class DetailSheetMode {
+    NONE,
+    INFO,
+    ASK_AI
+}
+
+/**
+ * Non-blocking half-height Info drawer (~52% max height) so the user can still see
+ * the photo/video clearly at the top while reading summary, timer, OCR text, and tags.
+ */
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+fun DetailInfoSheet(
+    screenshot: ScreenshotEntity,
+    maxSheetHeight: Dp,
+    quickActions: List<QuickAction>,
+    checklistItems: List<ChecklistItem>,
+    isSensitiveDetected: Boolean,
+    sensitiveReason: String?,
+    isReanalyzing: Boolean,
+    isLockboxBusy: Boolean,
+    modelStatus: ModelStatus,
+    onGenerateWithAi: () -> Unit,
+    onEditSummary: () -> Unit,
+    onSetSelfDestruct: (SelfDestructPreset) -> Unit,
+    onToggleReminder: (Boolean) -> Unit,
+    onQuickAction: (QuickAction) -> Unit,
+    onCopyAllOcr: () -> Unit,
+    onToggleChecklistItem: (Int) -> Unit,
+    onResetChecklist: () -> Unit,
+    onMoveToLockbox: () -> Unit,
+    onOpenModelManager: () -> Unit,
+    onDismiss: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    var checklistTabSelected by remember(screenshot.id) { mutableStateOf(false) }
+
+    val metadataSubtitle = remember(
+        screenshot.capturedAtMillis,
+        screenshot.width,
+        screenshot.height,
+        screenshot.fileSizeBytes,
+        screenshot.durationMillis
+    ) {
+        buildList {
+            add(DateFormatters.formatShortDate(screenshot.capturedAtMillis))
+            if (screenshot.isVideo && (screenshot.durationMillis ?: 0L) > 0L) {
+                add(DateFormatters.formatDuration(screenshot.durationMillis ?: 0L))
+            }
+            if (screenshot.width > 0 && screenshot.height > 0) {
+                add("${screenshot.width}×${screenshot.height}")
+            }
+            if (screenshot.fileSizeBytes > 0L) {
+                add(ModelCatalog.formatBytes(screenshot.fileSizeBytes))
+            }
+        }.joinToString(" • ")
+    }
+
+    SheetSurfaceContainer(
+        maxSheetHeight = maxSheetHeight,
+        onDismiss = onDismiss,
+        testTag = "detail_info_sheet",
+        modifier = modifier
+    ) {
+        // Header Row
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(start = 18.dp, end = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = "Details",
+                    style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
+                    color = MaterialTheme.colorScheme.onSurface
+                )
+                if (metadataSubtitle.isNotBlank()) {
+                    Text(
+                        text = metadataSubtitle,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+            }
+            IconButton(
+                onClick = onDismiss,
+                modifier = Modifier
+                    .size(48.dp)
+                    .testTag("detail_info_close_button")
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.Close,
+                    contentDescription = "Close details",
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+        }
+
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .verticalScroll(rememberScrollState())
+                .navigationBarsPadding()
+                .padding(start = 16.dp, end = 16.dp, top = 6.dp, bottom = 16.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            if (checklistItems.isNotEmpty()) {
+                DetailSheetModeTabs(
+                    selectedChecklistTab = checklistTabSelected,
+                    checkedCount = checklistItems.count { it.isChecked },
+                    totalCount = checklistItems.size,
+                    onSelectTab = { checklistTabSelected = it }
+                )
+            }
+
+            if (checklistTabSelected && checklistItems.isNotEmpty()) {
+                DetailChecklistTabContent(
+                    items = checklistItems,
+                    onToggleItem = onToggleChecklistItem,
+                    onReset = onResetChecklist
+                )
+            } else {
+                // Compact sensitive info prompt
+                if (!screenshot.isLocked && isSensitiveDetected) {
+                    Surface(
+                        shape = RoundedCornerShape(12.dp),
+                        color = MaterialTheme.colorScheme.tertiaryContainer.copy(alpha = 0.35f),
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.tertiary.copy(alpha = 0.4f)),
+                        modifier = Modifier.testTag("sensitive_lockbox_banner")
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 12.dp, vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Lock,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.tertiary,
+                                modifier = Modifier.size(16.dp)
+                            )
+                            Text(
+                                text = sensitiveReason ?: "Sensitive info detected",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = MaterialTheme.colorScheme.onSurface,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f)
+                            )
+                            TextButton(
+                                onClick = onMoveToLockbox,
+                                enabled = !isLockboxBusy,
+                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
+                                modifier = Modifier.testTag("banner_move_to_lockbox_button")
+                            ) {
+                                Text("Lockbox", style = MaterialTheme.typography.labelMedium)
+                            }
+                        }
+                    }
+                }
+
+                // 1. On-Device Summary + 1-tap "Generate with AI"
+                Surface(
+                    shape = RoundedCornerShape(14.dp),
+                    color = MaterialTheme.colorScheme.surfaceContainer,
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.7f))
+                ) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(12.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = "ON-DEVICE SUMMARY",
+                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                                color = MaterialTheme.colorScheme.primary
+                            )
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                TextButton(
+                                    onClick = onEditSummary,
+                                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
+                                    modifier = Modifier.testTag("detail_edit_summary_button")
+                                ) {
+                                    Text("Edit", style = MaterialTheme.typography.labelSmall)
+                                }
+                                FilledTonalButton(
+                                    onClick = {
+                                        if (modelStatus == ModelStatus.READY) {
+                                            onGenerateWithAi()
+                                        } else {
+                                            onOpenModelManager()
+                                        }
+                                    },
+                                    enabled = !isReanalyzing,
+                                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                                    shape = RoundedCornerShape(999.dp),
+                                    modifier = Modifier
+                                        .height(34.dp)
+                                        .testTag("generate_ai_summary_button")
+                                ) {
+                                    if (isReanalyzing) {
+                                        CircularProgressIndicator(
+                                            modifier = Modifier.size(13.dp),
+                                            strokeWidth = 2.dp
+                                        )
+                                    } else {
+                                        Icon(
+                                            imageVector = Icons.Rounded.AutoAwesome,
+                                            contentDescription = null,
+                                            modifier = Modifier.size(14.dp)
+                                        )
+                                    }
+                                    Spacer(modifier = Modifier.width(5.dp))
+                                    Text(
+                                        text = if (isReanalyzing) {
+                                            "Generating…"
+                                        } else {
+                                            "Generate with AI"
+                                        },
+                                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold)
+                                    )
+                                }
+                            }
+                        }
+
+                        Text(
+                            text = screenshot.aiSummary.ifBlank { screenshot.displayName },
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
+                    }
+                }
+
+                // 2. Self-Destruct Timer (compact single-row chips: 24h, 7d, 30d, Never)
+                if (!screenshot.isLocked) {
+                    val lifespan = screenshot.lifespanEnum
+                    val countdownLabel = remember(screenshot.selfDestructAtMillis, lifespan) {
+                        DateFormatters.formatSelfDestructCountdown(screenshot.effectiveCleanupAtMillis)
+                    }
+                    val isReady = remember(screenshot.selfDestructAtMillis, lifespan) {
+                        screenshot.isReadyForCleanup()
+                    }
+                    Surface(
+                        shape = RoundedCornerShape(14.dp),
+                        color = MaterialTheme.colorScheme.surfaceContainer,
+                        border = BorderStroke(
+                            1.dp,
+                            if (isReady) {
+                                MaterialTheme.colorScheme.error.copy(alpha = 0.45f)
+                            } else {
+                                MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.7f)
+                            }
+                        )
+                    ) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(12.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.AutoDelete,
+                                        contentDescription = null,
+                                        tint = if (isReady) {
+                                            MaterialTheme.colorScheme.error
+                                        } else {
+                                            MaterialTheme.colorScheme.primary
+                                        },
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                    Text(
+                                        text = "SELF-DESTRUCT TIMER",
+                                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                                Text(
+                                    text = countdownLabel,
+                                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                                    color = if (isReady) {
+                                        MaterialTheme.colorScheme.error
+                                    } else if (lifespan == ItemLifespan.PERMANENT) {
+                                        MaterialTheme.colorScheme.onSurfaceVariant
+                                    } else {
+                                        MaterialTheme.colorScheme.primary
+                                    }
+                                )
+                            }
+
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                SelfDestructPreset.entries.forEach { preset ->
+                                    val selected = lifespan == preset.lifespan
+                                    Surface(
+                                        onClick = { onSetSelfDestruct(preset) },
+                                        shape = RoundedCornerShape(10.dp),
+                                        color = if (selected) {
+                                            MaterialTheme.colorScheme.primaryContainer
+                                        } else {
+                                            MaterialTheme.colorScheme.surfaceContainerHigh
+                                        },
+                                        border = BorderStroke(
+                                            1.dp,
+                                            if (selected) {
+                                                MaterialTheme.colorScheme.primary.copy(alpha = 0.65f)
+                                            } else {
+                                                MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f)
+                                            }
+                                        ),
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .height(36.dp)
+                                            .testTag("timer_chip_${preset.label.lowercase()}")
+                                    ) {
+                                        Box(contentAlignment = Alignment.Center) {
+                                            Text(
+                                                text = preset.label,
+                                                style = MaterialTheme.typography.labelMedium.copy(
+                                                    fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium
+                                                ),
+                                                color = if (selected) {
+                                                    MaterialTheme.colorScheme.onPrimaryContainer
+                                                } else {
+                                                    MaterialTheme.colorScheme.onSurfaceVariant
+                                                },
+                                                maxLines = 1
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // Compact Deadline Reminder (only when an expiration date was detected)
+                screenshot.expirationDateMillis?.let { expiryMillis ->
+                    val countdown = remember(expiryMillis) { DateFormatters.buildCountdown(expiryMillis) }
+                    Surface(
+                        shape = RoundedCornerShape(14.dp),
+                        color = MaterialTheme.colorScheme.surfaceContainer,
+                        border = BorderStroke(1.dp, countdown.color.copy(alpha = 0.4f))
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 12.dp, vertical = 10.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Row(
+                                modifier = Modifier.weight(1f),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.NotificationsActive,
+                                    contentDescription = null,
+                                    tint = countdown.color,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                                Column {
+                                    Text(
+                                        text = screenshot.expirationLabel ?: "Detected Deadline",
+                                        style = MaterialTheme.typography.labelLarge,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    Text(
+                                        text = "${DateFormatters.formatFullDate(expiryMillis)} • ${countdown.shortText}",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                            }
+                            Switch(
+                                checked = screenshot.reminderEnabled,
+                                onCheckedChange = onToggleReminder,
+                                modifier = Modifier.testTag("detail_reminder_switch")
+                            )
+                        }
+                    }
+                }
+
+                // Quick Actions (Wi-Fi, URL, Tracking, Phone, etc.)
+                if (quickActions.isNotEmpty()) {
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        quickActions.forEach { action ->
+                            val icon = when (action.type) {
+                                QuickActionType.COPY_WIFI_PASSWORD -> Icons.Rounded.Password
+                                QuickActionType.COPY_TRACKING -> Icons.Rounded.LocalShipping
+                                QuickActionType.COPY_CODE -> Icons.Rounded.ContentCopy
+                                QuickActionType.COPY_PARKING_SPOT -> Icons.Rounded.LocalParking
+                                QuickActionType.OPEN_URL -> Icons.Rounded.OpenInNew
+                                QuickActionType.CALL_PHONE -> Icons.Rounded.Call
+                                QuickActionType.SEND_EMAIL -> Icons.Rounded.Email
+                            }
+                            AssistChip(
+                                onClick = { onQuickAction(action) },
+                                label = {
+                                    Text(
+                                        text = "${action.label}: ${action.value.take(20)}",
+                                        style = MaterialTheme.typography.labelSmall
+                                    )
+                                },
+                                leadingIcon = {
+                                    Icon(
+                                        imageVector = icon,
+                                        contentDescription = null,
+                                        tint = MaterialTheme.colorScheme.primary,
+                                        modifier = Modifier.size(15.dp)
+                                    )
+                                },
+                                shape = RoundedCornerShape(10.dp),
+                                colors = AssistChipDefaults.assistChipColors(
+                                    containerColor = MaterialTheme.colorScheme.surfaceContainerHigh
+                                ),
+                                modifier = Modifier.testTag("quick_action_${action.type.name.lowercase()}")
+                            )
+                        }
+                    }
+                }
+
+                // 3. Extracted OCR Text (compact scrollable box + Copy All)
+                Surface(
+                    shape = RoundedCornerShape(14.dp),
+                    color = MaterialTheme.colorScheme.surfaceContainerLowest,
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.7f))
+                ) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(12.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = if (screenshot.isVideo) "KEYFRAME OCR TEXT" else "EXTRACTED OCR TEXT",
+                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                                color = MaterialTheme.colorScheme.primary
+                            )
+                            if (screenshot.ocrText.isNotBlank()) {
+                                FilledTonalButton(
+                                    onClick = onCopyAllOcr,
+                                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                                    shape = RoundedCornerShape(999.dp),
+                                    modifier = Modifier
+                                        .height(32.dp)
+                                        .testTag("copy_all_ocr_button")
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.ContentCopy,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(13.dp)
+                                    )
+                                    Spacer(modifier = Modifier.width(5.dp))
+                                    Text(
+                                        text = stringResource(R.string.action_copy_all),
+                                        style = MaterialTheme.typography.labelSmall
+                                    )
+                                }
+                            }
+                        }
+
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 42.dp, max = 128.dp)
+                                .verticalScroll(rememberScrollState())
+                        ) {
+                            Text(
+                                text = screenshot.ocrText.ifBlank {
+                                    if (screenshot.isVideo) {
+                                        "No readable text detected in the video keyframe."
+                                    } else {
+                                        "No readable text detected in this image."
+                                    }
+                                },
+                                style = MaterialTheme.typography.bodySmall.copy(
+                                    fontFamily = JetBrainsMonoFontFamily,
+                                    color = if (screenshot.ocrText.isBlank()) {
+                                        MaterialTheme.colorScheme.onSurfaceVariant
+                                    } else {
+                                        MaterialTheme.colorScheme.onSurface
+                                    }
+                                )
+                            )
+                        }
+                    }
+                }
+
+                // 4. Smart Tags
+                if (screenshot.tagList.isNotEmpty()) {
+                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Text(
+                            text = "SMART TAGS",
+                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            screenshot.tagList.forEach { tag ->
+                                Surface(
+                                    shape = RoundedCornerShape(999.dp),
+                                    color = MaterialTheme.colorScheme.surfaceContainerHigh
+                                ) {
+                                    Text(
+                                        text = "#$tag",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/**
+ * Focused half-height "Ask This Image" modal sheet (~52% max height), keeping the top portion
+ * of the photo visible above while letting the user tap quick prompts or type a question.
+ */
+@Composable
+fun DetailAskAiSheet(
+    itemId: Long,
+    isVideo: Boolean,
+    maxSheetHeight: Dp,
+    modelStatus: ModelStatus,
+    messages: List<AskImageMessage>,
+    isGenerating: Boolean,
+    onAskQuestion: (String) -> Unit,
+    onCopyAnswer: (String) -> Unit,
+    onClearChat: () -> Unit,
+    onOpenModelManager: () -> Unit,
+    onDismiss: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    var inputText by rememberSaveable(itemId) { mutableStateOf("") }
+    val modelReady = modelStatus == ModelStatus.READY
+    val chatScrollState = rememberScrollState()
+
+    LaunchedEffect(messages.size, isGenerating) {
+        if (messages.isNotEmpty() || isGenerating) {
+            chatScrollState.animateScrollTo(chatScrollState.maxValue)
+        }
+    }
+
+    fun submitCurrentInput() {
+        val trimmed = inputText.trim()
+        if (trimmed.isNotEmpty() && !isGenerating && modelReady) {
+            onAskQuestion(trimmed)
+            inputText = ""
+        }
+    }
+
+    SheetSurfaceContainer(
+        maxSheetHeight = maxSheetHeight,
+        onDismiss = onDismiss,
+        testTag = "detail_ask_sheet",
+        modifier = modifier.imePadding()
+    ) {
+        // Header Row
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(start = 18.dp, end = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                modifier = Modifier.weight(1f)
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.AutoAwesome,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.size(18.dp)
+                )
+                Text(
+                    text = if (isVideo) "Ask This Video" else "Ask This Image",
+                    style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
+                    color = MaterialTheme.colorScheme.onSurface,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Surface(
+                    shape = RoundedCornerShape(999.dp),
+                    color = if (modelReady) {
+                        MaterialTheme.colorScheme.primaryContainer
+                    } else {
+                        MaterialTheme.colorScheme.surfaceContainerHigh
+                    }
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Memory,
+                            contentDescription = null,
+                            tint = if (modelReady) {
+                                MaterialTheme.colorScheme.onPrimaryContainer
+                            } else {
+                                MaterialTheme.colorScheme.onSurfaceVariant
+                            },
+                            modifier = Modifier.size(11.dp)
+                        )
+                        Text(
+                            text = if (modelReady) "Offline" else "No Model",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = if (modelReady) {
+                                MaterialTheme.colorScheme.onPrimaryContainer
+                            } else {
+                                MaterialTheme.colorScheme.onSurfaceVariant
+                            }
+                        )
+                    }
+                }
+            }
+
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                if (messages.isNotEmpty() && !isGenerating) {
+                    TextButton(
+                        onClick = onClearChat,
+                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
+                        modifier = Modifier.testTag("detail_ask_clear_button")
+                    ) {
+                        Text("Clear", style = MaterialTheme.typography.labelSmall)
+                    }
+                }
+                IconButton(
+                    onClick = onDismiss,
+                    modifier = Modifier
+                        .size(48.dp)
+                        .testTag("detail_ask_close_button")
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Close,
+                        contentDescription = "Close Ask AI",
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            }
+        }
+
+        if (!modelReady) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .navigationBarsPadding()
+                    .padding(horizontal = 16.dp, vertical = 12.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                Text(
+                    text = "Download an offline LiteRT-LM model to ask questions about text, visual tags, and dates completely on-device.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                Button(
+                    onClick = onOpenModelManager,
+                    shape = RoundedCornerShape(14.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(48.dp)
+                        .testTag("detail_ask_open_models_button")
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Download,
+                        contentDescription = null,
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text("Open Local AI Models", style = MaterialTheme.typography.labelLarge)
+                }
+            }
+        } else {
+            // Single-row scrollable quick prompt chips
+            LazyRow(
+                contentPadding = PaddingValues(horizontal = 16.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                items(AskImagePromptBuilder.SUGGESTION_CHIPS) { chip ->
+                    AssistChip(
+                        onClick = { if (!isGenerating) onAskQuestion(chip) },
+                        enabled = !isGenerating,
+                        label = {
+                            Text(
+                                text = chip,
+                                style = MaterialTheme.typography.labelMedium
+                            )
+                        },
+                        shape = RoundedCornerShape(999.dp),
+                        colors = AssistChipDefaults.assistChipColors(
+                            containerColor = MaterialTheme.colorScheme.surfaceContainerHigh
+                        ),
+                        modifier = Modifier.testTag(
+                            "detail_ask_chip_${chip.lowercase().replace(' ', '_')}"
+                        )
+                    )
+                }
+            }
+
+            // Scrollable Q&A messages
+            AnimatedVisibility(
+                visible = messages.isNotEmpty() || isGenerating,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .weight(1f, fill = false)
+            ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .verticalScroll(chatScrollState)
+                        .padding(horizontal = 16.dp, vertical = 8.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    messages.forEach { msg ->
+                        if (msg.isUser) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.End
+                            ) {
+                                Surface(
+                                    shape = RoundedCornerShape(
+                                        topStart = 14.dp,
+                                        topEnd = 14.dp,
+                                        bottomStart = 14.dp,
+                                        bottomEnd = 4.dp
+                                    ),
+                                    color = MaterialTheme.colorScheme.primaryContainer
+                                ) {
+                                    Text(
+                                        text = msg.text,
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        color = MaterialTheme.colorScheme.onPrimaryContainer,
+                                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
+                                    )
+                                }
+                            }
+                        } else {
+                            Surface(
+                                shape = RoundedCornerShape(
+                                    topStart = 14.dp,
+                                    topEnd = 14.dp,
+                                    bottomStart = 4.dp,
+                                    bottomEnd = 14.dp
+                                ),
+                                color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                                border = BorderStroke(
+                                    1.dp,
+                                    MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.7f)
+                                ),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Column(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 12.dp, vertical = 8.dp),
+                                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                                ) {
+                                    Text(
+                                        text = msg.text,
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        color = MaterialTheme.colorScheme.onSurface
+                                    )
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.End
+                                    ) {
+                                        TextButton(
+                                            onClick = { onCopyAnswer(msg.text) },
+                                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
+                                            modifier = Modifier.testTag("detail_ask_copy_answer_${msg.id}")
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Rounded.ContentCopy,
+                                                contentDescription = "Copy answer",
+                                                modifier = Modifier.size(14.dp)
+                                            )
+                                            Spacer(modifier = Modifier.width(4.dp))
+                                            Text("Copy", style = MaterialTheme.typography.labelSmall)
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    if (isGenerating) {
+                        Surface(
+                            shape = RoundedCornerShape(12.dp),
+                            color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("detail_ask_loading_indicator")
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 9.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                            ) {
+                                CircularProgressIndicator(
+                                    modifier = Modifier.size(15.dp),
+                                    strokeWidth = 2.dp,
+                                    color = MaterialTheme.colorScheme.primary
+                                )
+                                Text(
+                                    text = "Thinking offline on CPU…",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Input bar
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .navigationBarsPadding()
+                    .padding(horizontal = 16.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                OutlinedTextField(
+                    value = inputText,
+                    onValueChange = { inputText = it },
+                    placeholder = {
+                        Text(
+                            text = if (isVideo) {
+                                "Ask about this video…"
+                            } else {
+                                "Ask about this image…"
+                            },
+                            style = MaterialTheme.typography.bodyMedium
+                        )
+                    },
+                    singleLine = true,
+                    enabled = !isGenerating,
+                    shape = RoundedCornerShape(14.dp),
+                    colors = OutlinedTextFieldDefaults.colors(
+                        focusedContainerColor = MaterialTheme.colorScheme.surfaceContainerLowest,
+                        unfocusedContainerColor = MaterialTheme.colorScheme.surfaceContainerLowest
+                    ),
+                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
+                    keyboardActions = KeyboardActions(onSend = { submitCurrentInput() }),
+                    modifier = Modifier
+                        .weight(1f)
+                        .testTag("detail_ask_input")
+                )
+
+                Surface(
+                    shape = CircleShape,
+                    color = if (inputText.isNotBlank() && !isGenerating) {
+                        MaterialTheme.colorScheme.primary
+                    } else {
+                        MaterialTheme.colorScheme.surfaceContainerHigh
+                    }
+                ) {
+                    IconButton(
+                        onClick = { submitCurrentInput() },
+                        enabled = inputText.isNotBlank() && !isGenerating,
+                        modifier = Modifier
+                            .size(48.dp)
+                            .testTag("detail_ask_send_button")
+                    ) {
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Rounded.Send,
+                            contentDescription = "Send question",
+                            tint = if (inputText.isNotBlank() && !isGenerating) {
+                                MaterialTheme.colorScheme.onPrimary
+                            } else {
+                                MaterialTheme.colorScheme.onSurfaceVariant
+                            },
+                            modifier = Modifier.size(20.dp)
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun SheetSurfaceContainer(
+    maxSheetHeight: Dp,
+    onDismiss: () -> Unit,
+    testTag: String,
+    modifier: Modifier = Modifier,
+    content: @Composable androidx.compose.foundation.layout.ColumnScope.() -> Unit
+) {
+    var dragAccumulated by remember { mutableFloatStateOf(0f) }
+
+    Surface(
+        modifier = modifier
+            .fillMaxWidth()
+            .heightIn(max = maxSheetHeight)
+            .testTag(testTag),
+        shape = RoundedCornerShape(topStart = 26.dp, topEnd = 26.dp),
+        color = MaterialTheme.colorScheme.surfaceContainerLow,
+        tonalElevation = 6.dp,
+        shadowElevation = 16.dp,
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
+    ) {
+        Column(modifier = Modifier.fillMaxWidth()) {
+            // Drag handle area (drag down to dismiss)
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .pointerInput(Unit) {
+                        detectVerticalDragGestures(
+                            onDragStart = { dragAccumulated = 0f },
+                            onVerticalDrag = { _, dragAmount ->
+                                dragAccumulated += dragAmount
+                            },
+                            onDragEnd = {
+                                if (dragAccumulated > 56f) {
+                                    onDismiss()
+                                }
+                                dragAccumulated = 0f
+                            }
+                        )
+                    }
+                    .padding(top = 10.dp, bottom = 4.dp),
+                contentAlignment = Alignment.Center
+            ) {
+                Box(
+                    modifier = Modifier
+                        .width(38.dp)
+                        .height(4.dp)
+                        .clip(RoundedCornerShape(999.dp))
+                        .background(MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.35f))
+                )
+            }
+            content()
+        }
+    }
+}

@@ -96,6 +96,13 @@ class ScreenshotRepository(
     private val _downloadedModels = MutableStateFlow<Map<String, Long>>(emptyMap())
     val downloadedModels: StateFlow<Map<String, Long>> = _downloadedModels.asStateFlow()
 
+    private val _detailBrowseIds = MutableStateFlow<List<Long>>(emptyList())
+    val detailBrowseIds: StateFlow<List<Long>> = _detailBrowseIds.asStateFlow()
+
+    fun setDetailBrowseIds(ids: List<Long>) {
+        _detailBrowseIds.value = ids
+    }
+
     fun modelsDirectory(): File = File(context.filesDir, "models").apply { mkdirs() }
 
     suspend fun refreshDownloadedModels() = withContext(Dispatchers.IO) {

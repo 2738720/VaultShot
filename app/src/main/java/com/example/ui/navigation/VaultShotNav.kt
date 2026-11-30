@@ -213,6 +213,7 @@ fun VaultShotApp(
             WidgetDeepLinkTarget.OPEN_DETAIL -> {
                 val id = request.screenshotId
                 if (id != null && id > 0L) {
+                    container.repository.setDetailBrowseIds(emptyList())
                     navController.navigate(DetailRoute(id))
                 }
             }
@@ -248,6 +249,7 @@ fun VaultShotApp(
                         }
                         Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
                     }
+                    container.repository.setDetailBrowseIds(emptyList())
                     navController.navigate(DetailRoute(id))
                 }
             }
@@ -339,6 +341,9 @@ fun VaultShotApp(
                         VaultScreen(
                             viewModel = vm,
                             onScreenshotClick = { id ->
+                                container.repository.setDetailBrowseIds(
+                                    vm.uiState.value.screenshots.map { it.id }
+                                )
                                 navController.navigate(DetailRoute(id))
                             },
                             onOpenModelManager = {
@@ -360,6 +365,9 @@ fun VaultShotApp(
                         ExpiringScreen(
                             viewModel = vm,
                             onScreenshotClick = { id ->
+                                val orderedIds = (vm.uiState.value.upcomingItems + vm.uiState.value.expiredItems)
+                                    .map { it.id }
+                                container.repository.setDetailBrowseIds(orderedIds)
                                 navController.navigate(DetailRoute(id))
                             },
                             onOpenCleanupQueue = {
@@ -398,6 +406,9 @@ fun VaultShotApp(
                         LockboxScreen(
                             viewModel = vm,
                             onItemClick = { id ->
+                                container.repository.setDetailBrowseIds(
+                                    vm.uiState.value.lockedItems.map { it.id }
+                                )
                                 navController.navigate(DetailRoute(id))
                             },
                             onShareSafeClick = { id ->
@@ -461,14 +472,14 @@ fun VaultShotApp(
                         DetailScreen(
                             viewModel = vm,
                             onNavigateBack = { navController.popBackStack() },
-                            onShareSafe = {
-                                navController.navigate(RedactionRoute(route.screenshotId))
+                            onShareSafe = { activeId ->
+                                navController.navigate(RedactionRoute(activeId))
                             },
-                            onSmartCrop = {
-                                navController.navigate(SmartCropRoute(route.screenshotId))
+                            onSmartCrop = { activeId ->
+                                navController.navigate(SmartCropRoute(activeId))
                             },
-                            onSmartTranslate = {
-                                navController.navigate(SmartTranslateRoute(route.screenshotId))
+                            onSmartTranslate = { activeId ->
+                                navController.navigate(SmartTranslateRoute(activeId))
                             },
                             onOpenModelManager = {
                                 navController.navigate(ModelsRoute)
@@ -490,6 +501,7 @@ fun VaultShotApp(
                             viewModel = vm,
                             onNavigateBack = { navController.popBackStack() },
                             onOpenItem = { id ->
+                                container.repository.setDetailBrowseIds(ids)
                                 navController.navigate(DetailRoute(id))
                             },
                             onOpenModelManager = {

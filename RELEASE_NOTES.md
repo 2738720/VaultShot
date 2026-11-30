@@ -1,5 +1,5 @@
 ## What's New
 
-- Much faster library scanning — bulk indexing now uses fast on-device ML Kit (OCR, visual labels, QR/barcodes), 64-bit perceptual hashing, and local rules only, saving the local LLM strictly for when you ask questions or summarize a specific photo.
-- True background indexing — gallery scans now run in a foreground WorkManager service with a quiet live progress notification (`Indexing VaultShot: X / Y`), so scanning keeps going when you switch apps and never freezes when you come back.
-- Added a **Stop** button right on the scanning progress bar (and in the notification) so you can pause an active scan anytime.
+- Swipe left and right directly inside the photo viewer to move through your screenshots, photos, and videos in your current Vault filter or search order.
+- Redesigned the Detail screen into a cleaner, Google Photos-style dark canvas — tap the photo for full screen, with a minimal top bar (Back, tappable Category chip, and a single Lockbox/Archive/Delete menu) and a single pinned bottom bar for Share Safe, Smart Crop, Translate, Copy, Ask AI, and Info.
+- Replaced the crowded full-screen drawer with sleek half-height Info and Ask AI sheets so you can still see the photo at the top while reading OCR text, setting self-destruct timers, generating an AI summary on demand, or asking questions.
