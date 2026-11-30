@@ -105,6 +105,7 @@ fun SettingsScreen(
     viewModel: SettingsViewModel,
     onOpenModelManager: () -> Unit,
     onOpenTranslationLanguages: () -> Unit,
+    onOpenMonitoredFolders: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
@@ -305,6 +306,87 @@ fun SettingsScreen(
                     title = "Media Sources",
                     icon = Icons.Rounded.PhotoLibrary
                 ) {
+                    val monitoredFoldersSubtitle = remember(
+                        uiState.settings.useMonitoredFolders,
+                        uiState.settings.monitoredBucketIds,
+                        uiState.settings.monitoredFolderNames
+                    ) {
+                        if (uiState.settings.useMonitoredFolders) {
+                            val names = uiState.settings.monitoredFolderNames.sorted()
+                            val count = uiState.settings.monitoredBucketIds.size
+                            when {
+                                count == 0 -> "No folders selected — tap to pick folders"
+                                names.size == 1 && names.first().contains("screenshot", ignoreCase = true) ->
+                                    "Screenshots Only (${names.first()})"
+                                names.isNotEmpty() ->
+                                    "$count folder${if (count == 1) "" else "s"}: ${names.take(3).joinToString(", ")}" +
+                                        if (names.size > 3) " +${names.size - 3}" else ""
+                                else -> "$count folder${if (count == 1) "" else "s"} selected"
+                            }
+                        } else {
+                            "Choose exact folders (Screenshots, Downloads, Camera…)"
+                        }
+                    }
+
+                    Surface(
+                        onClick = onOpenMonitoredFolders,
+                        shape = RoundedCornerShape(12.dp),
+                        color = if (uiState.settings.useMonitoredFolders) {
+                            MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.35f)
+                        } else {
+                            MaterialTheme.colorScheme.surfaceContainer
+                        },
+                        border = BorderStroke(
+                            1.dp,
+                            if (uiState.settings.useMonitoredFolders) {
+                                MaterialTheme.colorScheme.primary.copy(alpha = 0.4f)
+                            } else {
+                                MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.7f)
+                            }
+                        ),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(vertical = 4.dp)
+                            .testTag("settings_monitored_folders_row")
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 12.dp, vertical = 12.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(12.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.FolderOpen,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(22.dp)
+                            )
+                            Column(
+                                modifier = Modifier.weight(1f),
+                                verticalArrangement = Arrangement.spacedBy(2.dp)
+                            ) {
+                                Text(
+                                    text = "Monitored Folders",
+                                    style = MaterialTheme.typography.bodyLarge.copy(fontWeight = FontWeight.Medium),
+                                    color = MaterialTheme.colorScheme.onSurface
+                                )
+                                Text(
+                                    text = monitoredFoldersSubtitle,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                            Icon(
+                                imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowRight,
+                                contentDescription = "Open Monitored Folders",
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+
+                    Spacer(modifier = Modifier.height(6.dp))
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
                     SettingsSwitchRow(
                         title = "Screenshots",
                         subtitle = "Index images from your device Screenshots folder",

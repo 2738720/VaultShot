@@ -1,7 +1,5 @@
 ## What's New
 
-- **Unlimited Photo & Video Scanning:** Removed the old 60-item scan limit so VaultShot indexes your entire photo and video library, and fixed the "All Photos / Camera Roll" toggle to immediately kick off a fresh full-device scan (excluding trashed and pending files).
-- **Bigger, High-Contrast Detail Controls:** Gave the Detail bottom action bar a solid dark translucent backdrop with a crisp top divider, larger 25dp icons, and sharper labels so tall screenshots never clash with the buttons.
-- **Swipe Down Anywhere to Dismiss Info Sheet:** Switched the Details and Ask AI panels to native Material 3 modal bottom sheets so pulling down from anywhere on the sheet smoothly closes it.
-- **Selectable OCR Text:** You can now long-press and highlight specific words or lines inside Extracted OCR Text (in addition to the 1-tap Copy All button).
-- **Fixed Offline Translation Downloads:** Added dedicated R8 keep rules for ML Kit Translate, cleaned up download conditions, and surfaced real error messages so offline language packs download reliably in release builds.
+- **Monitored Folders & Screenshots-Only Mode:** Pick the exact device folders VaultShot scans and shows (like Screenshots, Downloads, Camera, or WhatsApp Images) with item counts and a 1-tap "Screenshots Only" preset in Settings.
+- **Searchable Personal Notes:** Jot down quick context on any photo or video right inside the Details sheet (like "Parking level 3B" or "Gift idea")—it auto-saves locally and is instantly searchable offline.
+- **1-Tap Smart Action Chips:** Automatically spots links, street addresses, event dates, phone numbers, emails, and tracking numbers in OCR text and surfaces quick 1-tap chips to Open Link, Open in Maps, Add to Calendar, Call, Email, or Copy Tracking #.

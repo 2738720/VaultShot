@@ -35,10 +35,13 @@ import androidx.compose.material.icons.rounded.Call
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.Download
+import androidx.compose.material.icons.rounded.EditNote
 import androidx.compose.material.icons.rounded.Email
+import androidx.compose.material.icons.rounded.Event
 import androidx.compose.material.icons.rounded.LocalParking
 import androidx.compose.material.icons.rounded.LocalShipping
 import androidx.compose.material.icons.rounded.Lock
+import androidx.compose.material.icons.rounded.Map
 import androidx.compose.material.icons.rounded.Memory
 import androidx.compose.material.icons.rounded.NotificationsActive
 import androidx.compose.material.icons.rounded.OpenInNew
@@ -63,6 +66,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -83,6 +87,7 @@ import com.example.R
 import com.example.data.local.ScreenshotEntity
 import com.example.data.model.QuickAction
 import com.example.data.model.QuickActionType
+import com.example.data.repository.ScreenshotRepository
 import com.example.domain.ai.AskImageMessage
 import com.example.domain.ai.AskImagePromptBuilder
 import com.example.domain.ai.ModelStatus
@@ -92,6 +97,7 @@ import com.example.domain.live.ChecklistItem
 import com.example.domain.models.ModelCatalog
 import com.example.ui.theme.JetBrainsMonoFontFamily
 import com.example.ui.util.DateFormatters
+import kotlinx.coroutines.delay
 
 enum class DetailSheetMode {
     NONE,
@@ -117,6 +123,7 @@ fun DetailInfoSheet(
     modelStatus: ModelStatus,
     onGenerateWithAi: () -> Unit,
     onEditSummary: () -> Unit,
+    onUpdateUserNote: (String) -> Unit,
     onSetSelfDestruct: (SelfDestructPreset) -> Unit,
     onToggleReminder: (Boolean) -> Unit,
     onQuickAction: (QuickAction) -> Unit,
@@ -129,6 +136,47 @@ fun DetailInfoSheet(
     modifier: Modifier = Modifier
 ) {
     var checklistTabSelected by remember(screenshot.id) { mutableStateOf(false) }
+    val isTransientExternal = screenshot.id == ScreenshotRepository.EXTERNAL_VIEW_ITEM_ID
+    var noteDraft by remember(screenshot.id) { mutableStateOf(screenshot.userNote.orEmpty()) }
+    var lastSavedNote by remember(screenshot.id) { mutableStateOf(screenshot.userNote.orEmpty()) }
+    var noteSaveStatus by remember(screenshot.id) { mutableStateOf("") }
+
+    // Keep local draft synced if DB updates externally while user hasn't edited locally
+    LaunchedEffect(screenshot.userNote, screenshot.id) {
+        val persisted = screenshot.userNote.orEmpty()
+        if (noteDraft == lastSavedNote && persisted != noteDraft) {
+            noteDraft = persisted
+            lastSavedNote = persisted
+        }
+    }
+
+    // Debounced auto-save for Personal Note (450ms after typing pauses)
+    LaunchedEffect(screenshot.id, noteDraft) {
+        if (isTransientExternal) return@LaunchedEffect
+        val trimmedDraft = noteDraft.trim()
+        val trimmedSaved = lastSavedNote.trim()
+        if (trimmedDraft == trimmedSaved) {
+            if (noteSaveStatus == "Saving…") noteSaveStatus = "Saved"
+            return@LaunchedEffect
+        }
+        noteSaveStatus = "Saving…"
+        delay(450L)
+        onUpdateUserNote(trimmedDraft)
+        lastSavedNote = trimmedDraft
+        noteSaveStatus = if (trimmedDraft.isEmpty()) "" else "Saved"
+    }
+
+    // Flush any unsaved note edits immediately when closing the sheet or switching items
+    DisposableEffect(screenshot.id) {
+        onDispose {
+            if (!isTransientExternal) {
+                val trimmedDraft = noteDraft.trim()
+                if (trimmedDraft != lastSavedNote.trim()) {
+                    onUpdateUserNote(trimmedDraft)
+                }
+            }
+        }
+    }
 
     val metadataSubtitle = remember(
         screenshot.capturedAtMillis,
@@ -256,6 +304,142 @@ fun DetailInfoSheet(
                             ) {
                                 Text("Lockbox", style = MaterialTheme.typography.labelMedium)
                             }
+                        }
+                    }
+                }
+
+                // 1-Tap Smart Action Chips (horizontal row: Open Link, Open in Maps, Add to Calendar, Call, Email, Copy Tracking #)
+                if (quickActions.isNotEmpty()) {
+                    LazyRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("smart_actions_row")
+                    ) {
+                        items(
+                            items = quickActions,
+                            key = { "${it.type.name}_${it.value}" }
+                        ) { action ->
+                            val icon = when (action.type) {
+                                QuickActionType.OPEN_URL -> Icons.Rounded.OpenInNew
+                                QuickActionType.OPEN_MAPS -> Icons.Rounded.Map
+                                QuickActionType.ADD_TO_CALENDAR -> Icons.Rounded.Event
+                                QuickActionType.CALL_PHONE -> Icons.Rounded.Call
+                                QuickActionType.SEND_EMAIL -> Icons.Rounded.Email
+                                QuickActionType.COPY_TRACKING -> Icons.Rounded.LocalShipping
+                                QuickActionType.COPY_WIFI_PASSWORD -> Icons.Rounded.Password
+                                QuickActionType.COPY_PARKING_SPOT -> Icons.Rounded.LocalParking
+                                QuickActionType.COPY_CODE -> Icons.Rounded.ContentCopy
+                            }
+                            AssistChip(
+                                onClick = { onQuickAction(action) },
+                                label = {
+                                    Text(
+                                        text = action.label,
+                                        style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                                        maxLines = 1
+                                    )
+                                },
+                                leadingIcon = {
+                                    Icon(
+                                        imageVector = icon,
+                                        contentDescription = null,
+                                        tint = MaterialTheme.colorScheme.primary,
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                },
+                                shape = RoundedCornerShape(999.dp),
+                                colors = AssistChipDefaults.assistChipColors(
+                                    containerColor = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f),
+                                    labelColor = MaterialTheme.colorScheme.onSurface
+                                ),
+                                border = BorderStroke(
+                                    1.dp,
+                                    MaterialTheme.colorScheme.primary.copy(alpha = 0.35f)
+                                ),
+                                modifier = Modifier.testTag("quick_action_${action.type.name.lowercase()}")
+                            )
+                        }
+                    }
+                }
+
+                // Personal Note (auto-saved locally & searchable via FTS4)
+                if (!isTransientExternal) {
+                    Surface(
+                        shape = RoundedCornerShape(14.dp),
+                        color = MaterialTheme.colorScheme.surfaceContainer,
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.7f))
+                    ) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(12.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.EditNote,
+                                        contentDescription = null,
+                                        tint = MaterialTheme.colorScheme.primary,
+                                        modifier = Modifier.size(17.dp)
+                                    )
+                                    Text(
+                                        text = "PERSONAL NOTE",
+                                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                                        color = MaterialTheme.colorScheme.primary
+                                    )
+                                }
+                                Text(
+                                    text = noteSaveStatus.ifBlank { "Searchable offline" },
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = if (noteSaveStatus == "Saved") {
+                                        MaterialTheme.colorScheme.primary
+                                    } else {
+                                        MaterialTheme.colorScheme.onSurfaceVariant
+                                    }
+                                )
+                            }
+
+                            OutlinedTextField(
+                                value = noteDraft,
+                                onValueChange = { noteDraft = it },
+                                placeholder = {
+                                    Text(
+                                        text = "Add context (e.g., Parking level 3B, Gift idea)…",
+                                        style = MaterialTheme.typography.bodySmall
+                                    )
+                                },
+                                textStyle = MaterialTheme.typography.bodyMedium,
+                                minLines = 1,
+                                maxLines = 3,
+                                shape = RoundedCornerShape(12.dp),
+                                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
+                                keyboardActions = KeyboardActions(
+                                    onDone = {
+                                        val trimmed = noteDraft.trim()
+                                        if (trimmed != lastSavedNote.trim()) {
+                                            onUpdateUserNote(trimmed)
+                                            lastSavedNote = trimmed
+                                            noteSaveStatus = if (trimmed.isEmpty()) "" else "Saved"
+                                        }
+                                    }
+                                ),
+                                colors = OutlinedTextFieldDefaults.colors(
+                                    focusedContainerColor = MaterialTheme.colorScheme.surfaceContainerLowest,
+                                    unfocusedContainerColor = MaterialTheme.colorScheme.surfaceContainerLowest
+                                ),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("detail_personal_note_input")
+                            )
                         }
                     }
                 }
@@ -500,48 +684,6 @@ fun DetailInfoSheet(
                                 checked = screenshot.reminderEnabled,
                                 onCheckedChange = onToggleReminder,
                                 modifier = Modifier.testTag("detail_reminder_switch")
-                            )
-                        }
-                    }
-                }
-
-                // Quick Actions (Wi-Fi, URL, Tracking, Phone, etc.)
-                if (quickActions.isNotEmpty()) {
-                    FlowRow(
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                        verticalArrangement = Arrangement.spacedBy(6.dp)
-                    ) {
-                        quickActions.forEach { action ->
-                            val icon = when (action.type) {
-                                QuickActionType.COPY_WIFI_PASSWORD -> Icons.Rounded.Password
-                                QuickActionType.COPY_TRACKING -> Icons.Rounded.LocalShipping
-                                QuickActionType.COPY_CODE -> Icons.Rounded.ContentCopy
-                                QuickActionType.COPY_PARKING_SPOT -> Icons.Rounded.LocalParking
-                                QuickActionType.OPEN_URL -> Icons.Rounded.OpenInNew
-                                QuickActionType.CALL_PHONE -> Icons.Rounded.Call
-                                QuickActionType.SEND_EMAIL -> Icons.Rounded.Email
-                            }
-                            AssistChip(
-                                onClick = { onQuickAction(action) },
-                                label = {
-                                    Text(
-                                        text = "${action.label}: ${action.value.take(20)}",
-                                        style = MaterialTheme.typography.labelSmall
-                                    )
-                                },
-                                leadingIcon = {
-                                    Icon(
-                                        imageVector = icon,
-                                        contentDescription = null,
-                                        tint = MaterialTheme.colorScheme.primary,
-                                        modifier = Modifier.size(15.dp)
-                                    )
-                                },
-                                shape = RoundedCornerShape(10.dp),
-                                colors = AssistChipDefaults.assistChipColors(
-                                    containerColor = MaterialTheme.colorScheme.surfaceContainerHigh
-                                ),
-                                modifier = Modifier.testTag("quick_action_${action.type.name.lowercase()}")
                             )
                         }
                     }

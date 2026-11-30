@@ -134,18 +134,34 @@ class VaultViewModel(
         val deleting = values[9] as Boolean
         val message = values[10] as String?
 
+        val folderFilteredAllActive = if (settings.useMonitoredFolders) {
+            allActive.filter { item ->
+                item.bucketId == null || item.bucketId in settings.monitoredBucketIds
+            }
+        } else {
+            allActive
+        }
+
+        val folderFilteredSearched = if (settings.useMonitoredFolders) {
+            searched.filter { item ->
+                item.bucketId == null || item.bucketId in settings.monitoredBucketIds
+            }
+        } else {
+            searched
+        }
+
         val filtered = when (filter) {
-            VaultFilter.ALL -> searched
-            VaultFilter.EXPIRING_SOON -> searched
+            VaultFilter.ALL -> folderFilteredSearched
+            VaultFilter.EXPIRING_SOON -> folderFilteredSearched
                 .filter { DateFormatters.isExpiringSoon(it.expirationDateMillis) }
                 .sortedBy { it.expirationDateMillis ?: Long.MAX_VALUE }
             else -> {
                 val targetCategory = filter.toCategoryOrNull()
-                searched.filter { it.categoryEnum == targetCategory }
+                folderFilteredSearched.filter { it.categoryEnum == targetCategory }
             }
         }
 
-        val activeIdSet = allActive.mapTo(HashSet()) { it.id }
+        val activeIdSet = folderFilteredAllActive.mapTo(HashSet()) { it.id }
         val validSelection = chosenIds.filter { it in activeIdSet }
 
         VaultUiState(
@@ -153,7 +169,7 @@ class VaultViewModel(
             selectedFilter = filter,
             screenshots = filtered,
             selectedIds = validSelection,
-            totalVaultCount = allActive.size,
+            totalVaultCount = folderFilteredAllActive.size,
             indexingProgress = progress,
             modelStatus = modelStatus,
             settings = settings,
@@ -273,11 +289,19 @@ class VaultViewModel(
         viewModelScope.launch {
             permissionRefreshTrigger.value++
             val currentSettings = uiState.value.settings
-            val anySourceEnabled = currentSettings.indexScreenshots ||
-                currentSettings.indexAllPhotos ||
-                currentSettings.indexVideos
+            val anySourceEnabled = if (currentSettings.useMonitoredFolders) {
+                currentSettings.monitoredBucketIds.isNotEmpty()
+            } else {
+                currentSettings.indexScreenshots ||
+                    currentSettings.indexAllPhotos ||
+                    currentSettings.indexVideos
+            }
             if (!anySourceEnabled) {
-                snackbarMessage.value = "Enable a Media Source in Settings to scan"
+                snackbarMessage.value = if (currentSettings.useMonitoredFolders) {
+                    "Select at least one folder in Monitored Folders to scan"
+                } else {
+                    "Enable a Media Source in Settings to scan"
+                }
                 return@launch
             }
             if (!repository.hasPermissionForEnabledSources(currentSettings)) {

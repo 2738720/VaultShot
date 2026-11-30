@@ -140,9 +140,20 @@ class SettingsViewModel(
     fun setIndexAllPhotos(enabled: Boolean) {
         viewModelScope.launch {
             repository.updateIndexAllPhotos(enabled)
+            if (enabled && uiState.value.settings.useMonitoredFolders) {
+                repository.updateMonitoredFolders(
+                    useCustomFilter = false,
+                    bucketIds = emptySet(),
+                    folderNames = emptySet(),
+                    triggerScan = false
+                )
+            }
             permissionRefreshTrigger.value++
             if (enabled) {
-                val updatedSettings = uiState.value.settings.copy(indexAllPhotos = true)
+                val updatedSettings = uiState.value.settings.copy(
+                    indexAllPhotos = true,
+                    useMonitoredFolders = false
+                )
                 if (!updatedSettings.hasCompletedInitialSetup) {
                     repository.completeInitialSetup()
                 }
@@ -280,11 +291,19 @@ class SettingsViewModel(
     fun scanNow() {
         viewModelScope.launch {
             val currentSettings = uiState.value.settings
-            val anySourceEnabled = currentSettings.indexScreenshots ||
-                currentSettings.indexAllPhotos ||
-                currentSettings.indexVideos
+            val anySourceEnabled = if (currentSettings.useMonitoredFolders) {
+                currentSettings.monitoredBucketIds.isNotEmpty()
+            } else {
+                currentSettings.indexScreenshots ||
+                    currentSettings.indexAllPhotos ||
+                    currentSettings.indexVideos
+            }
             if (!anySourceEnabled) {
-                snackbarMessage.value = "Enable at least one Media Source above to scan"
+                snackbarMessage.value = if (currentSettings.useMonitoredFolders) {
+                    "Enable at least one folder in Monitored Folders to scan"
+                } else {
+                    "Enable at least one Media Source above to scan"
+                }
                 return@launch
             }
             if (!repository.hasPermissionForEnabledSources(currentSettings)) {

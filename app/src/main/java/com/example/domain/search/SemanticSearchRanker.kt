@@ -69,6 +69,7 @@ object SemanticSearchRanker {
         val summary = entity.aiSummary.lowercase(Locale.US)
         val ocr = entity.ocrText.lowercase(Locale.US)
         val tags = entity.tags.lowercase(Locale.US)
+        val note = entity.userNote.orEmpty().lowercase(Locale.US)
         val category = entity.categoryEnum.displayName.lowercase(Locale.US)
         val name = entity.displayName.lowercase(Locale.US)
         val dateText = entity.expirationDateMillis?.let {
@@ -76,6 +77,7 @@ object SemanticSearchRanker {
         }.orEmpty()
         val expLabel = entity.expirationLabel.orEmpty().lowercase(Locale.US)
 
+        if (note.contains(lowerQuery)) score += 70
         if (summary.contains(lowerQuery)) score += 60
         if (ocr.contains(lowerQuery)) score += 50
         if (tags.contains(lowerQuery)) score += 45
@@ -84,6 +86,7 @@ object SemanticSearchRanker {
         var directTokenHits = 0
         for (token in tokens) {
             var hit = false
+            if (note.contains(token)) { score += 30; hit = true }
             if (summary.contains(token)) { score += 24; hit = true }
             if (tags.contains(token)) { score += 22; hit = true }
             if (ocr.contains(token)) { score += 18; hit = true }
@@ -99,6 +102,7 @@ object SemanticSearchRanker {
 
         for (syn in expandedTokens) {
             if (syn !in tokens) {
+                if (note.contains(syn)) score += 12
                 if (tags.contains(syn)) score += 10
                 if (summary.contains(syn)) score += 8
                 if (ocr.contains(syn)) score += 6

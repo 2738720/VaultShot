@@ -8,6 +8,7 @@ import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
+import androidx.datastore.preferences.core.stringSetPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import com.example.domain.models.DeviceCapabilityDetector
 import kotlinx.coroutines.flow.Flow
@@ -60,7 +61,10 @@ data class VaultSettingsState(
     val installedModelName: String? = null,
     val lastScanMillis: Long = 0L,
     val translateWifiOnly: Boolean = true,
-    val lowRamCoolCpuMode: Boolean = true
+    val lowRamCoolCpuMode: Boolean = true,
+    val useMonitoredFolders: Boolean = false,
+    val monitoredBucketIds: Set<String> = emptySet(),
+    val monitoredFolderNames: Set<String> = emptySet()
 )
 
 class VaultPreferences(private val context: Context) {
@@ -89,6 +93,9 @@ class VaultPreferences(private val context: Context) {
         val LAST_SCAN_MILLIS = longPreferencesKey("last_scan_millis")
         val TRANSLATE_WIFI_ONLY = booleanPreferencesKey("translate_wifi_only")
         val LOW_RAM_COOL_CPU_MODE = booleanPreferencesKey("low_ram_cool_cpu_mode")
+        val USE_MONITORED_FOLDERS = booleanPreferencesKey("use_monitored_folders")
+        val MONITORED_BUCKET_IDS = stringSetPreferencesKey("monitored_bucket_ids")
+        val MONITORED_FOLDER_NAMES = stringSetPreferencesKey("monitored_folder_names")
     }
 
     val settingsFlow: Flow<VaultSettingsState> = context.vaultDataStore.data.map { prefs ->
@@ -120,7 +127,10 @@ class VaultPreferences(private val context: Context) {
             installedModelName = prefs[Keys.MODEL_NAME],
             lastScanMillis = prefs[Keys.LAST_SCAN_MILLIS] ?: 0L,
             translateWifiOnly = prefs[Keys.TRANSLATE_WIFI_ONLY] ?: true,
-            lowRamCoolCpuMode = prefs[Keys.LOW_RAM_COOL_CPU_MODE] ?: defaultLowRamCoolCpuMode
+            lowRamCoolCpuMode = prefs[Keys.LOW_RAM_COOL_CPU_MODE] ?: defaultLowRamCoolCpuMode,
+            useMonitoredFolders = prefs[Keys.USE_MONITORED_FOLDERS] ?: false,
+            monitoredBucketIds = prefs[Keys.MONITORED_BUCKET_IDS] ?: emptySet(),
+            monitoredFolderNames = prefs[Keys.MONITORED_FOLDER_NAMES] ?: emptySet()
         )
     }
 
@@ -202,5 +212,17 @@ class VaultPreferences(private val context: Context) {
 
     suspend fun setLowRamCoolCpuMode(enabled: Boolean) {
         context.vaultDataStore.edit { it[Keys.LOW_RAM_COOL_CPU_MODE] = enabled }
+    }
+
+    suspend fun setMonitoredFolders(
+        useCustomFilter: Boolean,
+        bucketIds: Set<String>,
+        folderNames: Set<String>
+    ) {
+        context.vaultDataStore.edit { prefs ->
+            prefs[Keys.USE_MONITORED_FOLDERS] = useCustomFilter
+            prefs[Keys.MONITORED_BUCKET_IDS] = bucketIds
+            prefs[Keys.MONITORED_FOLDER_NAMES] = folderNames
+        }
     }
 }

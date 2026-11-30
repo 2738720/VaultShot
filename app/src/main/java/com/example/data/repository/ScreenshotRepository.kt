@@ -29,6 +29,7 @@ import com.example.domain.live.BarcodePassScanner
 import com.example.domain.live.DetectedBarcodeSummary
 import com.example.domain.lockbox.LockboxStorageManager
 import com.example.domain.lockbox.SensitiveContentClassifier
+import com.example.domain.media.DeviceMediaFolder
 import com.example.domain.media.MediaStoreScreenshotScanner
 import com.example.domain.media.VideoKeyframeExtractor
 import com.example.domain.ocr.MlKitImageLabeler
@@ -377,7 +378,8 @@ class ScreenshotRepository(
                     selfDestructAtMillis = selfDestructAtMillis,
                     fileSizeBytes = fileSize,
                     visualLabels = visualLabelList.joinToString(", "),
-                    perceptualHash = perceptualHash
+                    perceptualHash = perceptualHash,
+                    userNote = trimmedNote.ifBlank { null }
                 )
                 val insertedId = dao.upsert(entity)
                 if (insertedId > 0L) savedIds.add(insertedId)
@@ -470,7 +472,8 @@ class ScreenshotRepository(
                     selfDestructAtMillis = selfDestructAtMillis,
                     fileSizeBytes = fileSize,
                     visualLabels = visualLabelList.joinToString(", "),
-                    perceptualHash = perceptualHash
+                    perceptualHash = perceptualHash,
+                    userNote = trimmedNote.ifBlank { null }
                 )
                 val insertedId = dao.upsert(entity)
                 if (insertedId > 0L) savedIds.add(insertedId)
@@ -543,14 +546,27 @@ class ScreenshotRepository(
         onProgress: suspend (current: Int, total: Int, label: String) -> Unit = { _, _, _ -> }
     ): Int = withContext(Dispatchers.IO) {
         val currentSettings = preferences.settingsFlow.first()
-        val anySourceEnabled = currentSettings.indexScreenshots ||
-            currentSettings.indexAllPhotos ||
-            currentSettings.indexVideos
+        val anySourceEnabled = if (currentSettings.useMonitoredFolders) {
+            currentSettings.monitoredBucketIds.isNotEmpty()
+        } else {
+            currentSettings.indexScreenshots ||
+                currentSettings.indexAllPhotos ||
+                currentSettings.indexVideos
+        }
         if (!anySourceEnabled || !mediaScanner.hasPermissionForEnabledSources(currentSettings)) {
             return@withContext 0
         }
 
         val scanLabel = when {
+            currentSettings.useMonitoredFolders -> {
+                val count = currentSettings.monitoredBucketIds.size
+                if (count == 1) {
+                    val singleName = currentSettings.monitoredFolderNames.firstOrNull() ?: "selected folder"
+                    "Scanning $singleName…"
+                } else {
+                    "Scanning $count monitored folders…"
+                }
+            }
             currentSettings.indexAllPhotos && currentSettings.indexVideos -> "Scanning photos & videos…"
             currentSettings.indexAllPhotos -> "Scanning photo library…"
             currentSettings.indexVideos && !currentSettings.indexScreenshots -> "Scanning videos…"
@@ -565,12 +581,19 @@ class ScreenshotRepository(
         try {
             if (isCancelled()) throw CancellationException("Indexing cancelled")
 
+            backfillMissingBucketIds()
             val existingUris = dao.getAllContentUris().toSet()
+            val allowedBucketIds = if (currentSettings.useMonitoredFolders) {
+                currentSettings.monitoredBucketIds
+            } else {
+                null
+            }
             val newItems = mediaScanner.scanNewMedia(
                 alreadyIndexedUris = existingUris,
                 includeScreenshots = currentSettings.indexScreenshots,
                 includeAllPhotos = currentSettings.indexAllPhotos,
-                includeVideos = currentSettings.indexVideos
+                includeVideos = currentSettings.indexVideos,
+                allowedBucketIds = allowedBucketIds
             )
             val total = newItems.size
             if (total == 0) {
@@ -711,7 +734,8 @@ class ScreenshotRepository(
                         selfDestructAtMillis = lifespan.selfDestructAtMillis,
                         fileSizeBytes = item.fileSizeBytes,
                         visualLabels = visualLabelList.joinToString(", "),
-                        perceptualHash = perceptualHash
+                        perceptualHash = perceptualHash,
+                        bucketId = item.bucketId
                     )
                     dao.upsert(entity)
                 } else {
@@ -826,7 +850,8 @@ class ScreenshotRepository(
                         selfDestructAtMillis = lifespan.selfDestructAtMillis,
                         fileSizeBytes = item.fileSizeBytes,
                         visualLabels = visualLabelList.joinToString(", "),
-                        perceptualHash = perceptualHash
+                        perceptualHash = perceptualHash,
+                        bucketId = item.bucketId
                     )
                     dao.upsert(entity)
                 }
@@ -860,6 +885,53 @@ class ScreenshotRepository(
         if (newSummary.isNotBlank()) {
             dao.update(current.copy(aiSummary = newSummary.trim()))
             VaultShotWidgetUpdater.requestRefreshAll(context)
+        }
+    }
+
+    suspend fun updateUserNote(id: Long, note: String?) = withContext(Dispatchers.IO) {
+        if (id == EXTERNAL_VIEW_ITEM_ID) return@withContext
+        val normalized = note?.trim()?.takeIf { it.isNotEmpty() }
+        dao.updateUserNote(id, normalized)
+    }
+
+    suspend fun queryDeviceFolders(): List<DeviceMediaFolder> = mediaScanner.queryDeviceFolders()
+
+    suspend fun backfillMissingBucketIds() = withContext(Dispatchers.IO) {
+        val allActive = dao.getAllActiveOnce()
+        val missing = allActive.filter { it.bucketId == null && it.contentUri.startsWith("content://") }
+        if (missing.isEmpty()) return@withContext
+        val uriToBucket = mediaScanner.queryBucketIdsByContentUri()
+        if (uriToBucket.isEmpty()) return@withContext
+        missing.forEach { entity ->
+            val bucketId = uriToBucket[entity.contentUri]
+            if (bucketId != null) {
+                dao.updateBucketId(entity.id, bucketId)
+            }
+        }
+    }
+
+    suspend fun updateMonitoredFolders(
+        useCustomFilter: Boolean,
+        bucketIds: Set<String>,
+        folderNames: Set<String>,
+        triggerScan: Boolean = true
+    ) = withContext(Dispatchers.IO) {
+        preferences.setMonitoredFolders(
+            useCustomFilter = useCustomFilter,
+            bucketIds = bucketIds,
+            folderNames = folderNames
+        )
+        if (useCustomFilter) {
+            backfillMissingBucketIds()
+            if (triggerScan && bucketIds.isNotEmpty()) {
+                val current = preferences.settingsFlow.first()
+                if (!current.hasCompletedInitialSetup) {
+                    completeInitialSetup()
+                }
+                enqueueBackgroundScan(replaceExisting = true)
+            }
+        } else if (triggerScan) {
+            enqueueBackgroundScan(replaceExisting = true)
         }
     }
 

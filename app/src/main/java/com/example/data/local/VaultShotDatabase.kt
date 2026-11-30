@@ -9,7 +9,7 @@ import androidx.sqlite.db.SupportSQLiteDatabase
 
 @Database(
     entities = [ScreenshotEntity::class, ScreenshotFtsEntity::class],
-    version = 8,
+    version = 9,
     exportSchema = false
 )
 abstract class VaultShotDatabase : RoomDatabase() {
@@ -66,6 +66,55 @@ abstract class VaultShotDatabase : RoomDatabase() {
             }
         }
 
+        private val MIGRATION_8_9 = object : Migration(8, 9) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE screenshots ADD COLUMN user_note TEXT")
+                db.execSQL("ALTER TABLE screenshots ADD COLUMN bucket_id TEXT")
+
+                // Recreate FTS4 virtual table and Room content-sync triggers to include user_note
+                db.execSQL("DROP TRIGGER IF EXISTS `room_fts_content_sync_screenshots_fts_BEFORE_UPDATE`")
+                db.execSQL("DROP TRIGGER IF EXISTS `room_fts_content_sync_screenshots_fts_BEFORE_DELETE`")
+                db.execSQL("DROP TRIGGER IF EXISTS `room_fts_content_sync_screenshots_fts_AFTER_UPDATE`")
+                db.execSQL("DROP TRIGGER IF EXISTS `room_fts_content_sync_screenshots_fts_AFTER_INSERT`")
+                db.execSQL("DROP TABLE IF EXISTS `screenshots_fts`")
+
+                db.execSQL(
+                    "CREATE VIRTUAL TABLE IF NOT EXISTS `screenshots_fts` USING FTS4(" +
+                        "`display_name` TEXT NOT NULL, " +
+                        "`ocr_text` TEXT NOT NULL, " +
+                        "`ai_summary` TEXT NOT NULL, " +
+                        "`category` TEXT NOT NULL, " +
+                        "`tags` TEXT NOT NULL, " +
+                        "`expiration_label` TEXT, " +
+                        "`user_note` TEXT, " +
+                        "content=`screenshots`)"
+                )
+                db.execSQL(
+                    "CREATE TRIGGER IF NOT EXISTS `room_fts_content_sync_screenshots_fts_BEFORE_UPDATE` " +
+                        "BEFORE UPDATE ON `screenshots` BEGIN " +
+                        "DELETE FROM `screenshots_fts` WHERE `docid`=OLD.`rowid`; END"
+                )
+                db.execSQL(
+                    "CREATE TRIGGER IF NOT EXISTS `room_fts_content_sync_screenshots_fts_BEFORE_DELETE` " +
+                        "BEFORE DELETE ON `screenshots` BEGIN " +
+                        "DELETE FROM `screenshots_fts` WHERE `docid`=OLD.`rowid`; END"
+                )
+                db.execSQL(
+                    "CREATE TRIGGER IF NOT EXISTS `room_fts_content_sync_screenshots_fts_AFTER_UPDATE` " +
+                        "AFTER UPDATE ON `screenshots` BEGIN " +
+                        "INSERT INTO `screenshots_fts`(`docid`, `display_name`, `ocr_text`, `ai_summary`, `category`, `tags`, `expiration_label`, `user_note`) " +
+                        "VALUES (NEW.`rowid`, NEW.`display_name`, NEW.`ocr_text`, NEW.`ai_summary`, NEW.`category`, NEW.`tags`, NEW.`expiration_label`, NEW.`user_note`); END"
+                )
+                db.execSQL(
+                    "CREATE TRIGGER IF NOT EXISTS `room_fts_content_sync_screenshots_fts_AFTER_INSERT` " +
+                        "AFTER INSERT ON `screenshots` BEGIN " +
+                        "INSERT INTO `screenshots_fts`(`docid`, `display_name`, `ocr_text`, `ai_summary`, `category`, `tags`, `expiration_label`, `user_note`) " +
+                        "VALUES (NEW.`rowid`, NEW.`display_name`, NEW.`ocr_text`, NEW.`ai_summary`, NEW.`category`, NEW.`tags`, NEW.`expiration_label`, NEW.`user_note`); END"
+                )
+                db.execSQL("INSERT INTO `screenshots_fts`(`screenshots_fts`) VALUES('rebuild')")
+            }
+        }
+
         @Volatile
         private var INSTANCE: VaultShotDatabase? = null
 
@@ -82,7 +131,8 @@ abstract class VaultShotDatabase : RoomDatabase() {
                         MIGRATION_4_5,
                         MIGRATION_5_6,
                         MIGRATION_6_7,
-                        MIGRATION_7_8
+                        MIGRATION_7_8,
+                        MIGRATION_8_9
                     )
                     .fallbackToDestructiveMigration(dropAllTables = true)
                     .build()

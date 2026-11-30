@@ -9,6 +9,7 @@ import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
+import android.provider.CalendarContract
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.IntentSenderRequest
@@ -299,7 +300,41 @@ fun DetailScreen(
             QuickActionType.OPEN_URL -> {
                 val intent = Intent(Intent.ACTION_VIEW, Uri.parse(action.value))
                 runCatching { context.startActivity(intent) }
-                    .onFailure { copyToClipboard("URL", action.value) }
+                    .onFailure { copyToClipboard("Link", action.value) }
+            }
+            QuickActionType.OPEN_MAPS -> {
+                val geoIntent = Intent(
+                    Intent.ACTION_VIEW,
+                    Uri.parse("geo:0,0?q=${Uri.encode(action.value)}")
+                )
+                val opened = runCatching { context.startActivity(geoIntent) }.isSuccess
+                if (!opened) {
+                    val webMaps = Intent(
+                        Intent.ACTION_VIEW,
+                        Uri.parse("https://maps.google.com/?q=${Uri.encode(action.value)}")
+                    )
+                    runCatching { context.startActivity(webMaps) }
+                        .onFailure { copyToClipboard("Address", action.value) }
+                }
+            }
+            QuickActionType.ADD_TO_CALENDAR -> {
+                val eventTitle = action.subtitle?.takeIf { it.isNotBlank() }
+                    ?: screenshot.aiSummary.ifBlank { screenshot.displayName }
+                val calIntent = Intent(Intent.ACTION_INSERT).apply {
+                    data = CalendarContract.Events.CONTENT_URI
+                    putExtra(CalendarContract.Events.TITLE, eventTitle)
+                    action.eventTimeMillis?.let { startMillis ->
+                        putExtra(CalendarContract.EXTRA_EVENT_BEGIN_TIME, startMillis)
+                        putExtra(CalendarContract.EXTRA_EVENT_END_TIME, startMillis + 3_600_000L)
+                    }
+                    val desc = screenshot.userNote?.takeIf { it.isNotBlank() }
+                        ?: screenshot.ocrText.take(300)
+                    if (desc.isNotBlank()) {
+                        putExtra(CalendarContract.Events.DESCRIPTION, desc)
+                    }
+                }
+                runCatching { context.startActivity(calIntent) }
+                    .onFailure { copyToClipboard("Event date", action.value) }
             }
             QuickActionType.CALL_PHONE -> {
                 val intent = Intent(Intent.ACTION_DIAL, Uri.parse("tel:${action.value}"))
@@ -837,6 +872,7 @@ fun DetailScreen(
                 modelStatus = uiState.modelStatus,
                 onGenerateWithAi = { viewModel.generateAiSummary() },
                 onEditSummary = { showSummaryDialog = true },
+                onUpdateUserNote = { note -> viewModel.updateUserNote(note) },
                 onSetSelfDestruct = { preset -> viewModel.setSelfDestructPreset(preset) },
                 onToggleReminder = { enabled -> onReminderSwitchChanged(enabled) },
                 onQuickAction = { action -> handleQuickAction(action) },

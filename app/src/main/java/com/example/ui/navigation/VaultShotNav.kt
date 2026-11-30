@@ -79,6 +79,8 @@ import com.example.domain.intents.IncomingSystemIntent
 import com.example.domain.media.MediaClipboardHelper
 import com.example.ui.components.SaveSharedMediaSheet
 import com.example.ui.screens.MediaPickerScreen
+import com.example.ui.screens.MonitoredFoldersScreen
+import com.example.ui.viewmodel.MonitoredFoldersViewModel
 import com.example.ui.viewmodel.SmartCropViewModel
 import com.example.ui.viewmodel.SmartTranslateViewModel
 import com.example.ui.viewmodel.TranslationLanguagesViewModel
@@ -105,6 +107,9 @@ data object ModelsRoute
 
 @Serializable
 data object TranslationLanguagesRoute
+
+@Serializable
+data object MonitoredFoldersRoute
 
 @Serializable
 data class DetailRoute(val screenshotId: Long)
@@ -497,7 +502,20 @@ fun VaultShotApp(
                             },
                             onOpenTranslationLanguages = {
                                 navController.navigate(TranslationLanguagesRoute)
+                            },
+                            onOpenMonitoredFolders = {
+                                navController.navigate(MonitoredFoldersRoute)
                             }
+                        )
+                    }
+
+                    composable<MonitoredFoldersRoute> {
+                        val vm: MonitoredFoldersViewModel = viewModel(
+                            factory = MonitoredFoldersViewModel.Factory(container.repository)
+                        )
+                        MonitoredFoldersScreen(
+                            viewModel = vm,
+                            onNavigateBack = { navController.popBackStack() }
                         )
                     }
 

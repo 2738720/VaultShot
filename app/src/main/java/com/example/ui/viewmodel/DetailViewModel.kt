@@ -186,7 +186,14 @@ class DetailViewModel(
         val entity = items.firstOrNull { it.id == currentId } ?: directEntity ?: items.firstOrNull()
         val resolvedId = entity?.id ?: currentId
 
-        val actions = entity?.let { QuickActionExtractor.extract(it.ocrText) }.orEmpty()
+        val actions = entity?.let {
+            QuickActionExtractor.extract(
+                ocrText = it.ocrText,
+                fallbackDateMillis = it.expirationDateMillis,
+                fallbackEventTitle = it.expirationLabel ?: it.aiSummary.ifBlank { it.displayName },
+                userNote = it.userNote
+            )
+        }.orEmpty()
         val checklist = entity?.let { ChecklistExtractor.extract(it) }.orEmpty()
         val classification = entity?.let {
             SensitiveContentClassifier.evaluate(it.ocrText, it.displayName, it.aiSummary)
@@ -351,6 +358,14 @@ class DetailViewModel(
         viewModelScope.launch {
             repository.updateSummary(targetId, summary)
             snackbarMessage.value = "Summary updated"
+        }
+    }
+
+    fun updateUserNote(note: String) {
+        val targetId = uiState.value.screenshot?.id ?: return
+        if (targetId == ScreenshotRepository.EXTERNAL_VIEW_ITEM_ID) return
+        viewModelScope.launch {
+            repository.updateUserNote(targetId, note)
         }
     }
 

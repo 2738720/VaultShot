@@ -452,62 +452,270 @@ object QuickActionExtractor {
         RegexOption.IGNORE_CASE
     )
     private val TRACKING_REGEX = Regex(
-        """(?:tracking(?:\s*#|\s*number)?\s*[:\-]?\s*)?(\b1Z[0-9A-Z]{10,20}\b|\b(?:94|92|93)\d{18,22}\b)""",
+        """(?:tracking(?:\s*#|\s*number|\s*id)?\s*[:\-]?\s*)?(\b1Z[0-9A-Z]{10,20}\b|\b(?:94|92|93|95)\d{18,22}\b|\bTBA\d{10,15}\b)""",
+        RegexOption.IGNORE_CASE
+    )
+    private val LABELED_TRACKING_REGEX = Regex(
+        """(?:tracking(?:\s*#|\s*number|\s*id)?|waybill|shipment\s*#)\s*[:\-]?\s*([A-Z0-9]{10,24})""",
         RegexOption.IGNORE_CASE
     )
     private val CODE_REGEX = Regex(
         """(?:confirmation|order|code|ticket|promo)\s*(?:#|code|id)?\s*[:\-]?\s*([A-Z0-9][A-Z0-9\-]{4,18})""",
         RegexOption.IGNORE_CASE
     )
-    private val URL_REGEX = Regex("""https?://[^\s\n]+""", RegexOption.IGNORE_CASE)
-    private val PHONE_REGEX = Regex("""(?:\+1[\s\-]?)?(?:\(\d{3}\)|\d{3})[\s\-]\d{3}[\s\-]\d{4}""")
+    private val URL_REGEX = Regex(
+        """(?:https?://[^\s\n<>()\[\]"']+|(?<![@\w])www\.[A-Za-z0-9\-]+(?:\.[A-Za-z0-9\-]+)+(?:/[^\s\n<>()\[\]"']*)?)""",
+        RegexOption.IGNORE_CASE
+    )
+    private val PHONE_REGEX = Regex(
+        """(?<!\d)(?:\+?1[\s.\-]?)?(?:\(\d{3}\)|\d{3})[\s.\-]\d{3}[\s.\-]\d{4}(?!\d)"""
+    )
     private val EMAIL_REGEX = Regex("""[A-Za-z0-9._%+\-]+@[A-Za-z0-9.\-]+\.[A-Za-z]{2,}""")
+    private val STREET_ADDRESS_REGEX = Regex(
+        """\b(\d{1,5}\s+(?:[NSEW]\.?\s+)?(?:[A-Za-z0-9.'\-]+\s+){1,4}(?:Street|St\.?|Avenue|Ave\.?|Road|Rd\.?|Boulevard|Blvd\.?|Drive|Dr\.?|Lane|Ln\.?|Court|Ct\.?|Way|Place|Pl\.?|Parkway|Pkwy\.?|Trail|Trl\.?|Circle|Cir\.?|Terrace|Ter\.?|Square|Sq\.?|Plaza|Plz\.?)(?:,?\s*(?:Ste|Suite|Apt|Unit|#)\s*[A-Za-z0-9\-]+)?(?:,\s*[A-Za-z .'\-]+(?:,\s*[A-Z]{2}(?:\s+\d{5}(?:-\d{4})?)?)?)?)\b""",
+        RegexOption.IGNORE_CASE
+    )
     private val PARKING_REGEX = Regex(
         """(?:level\s+)?P\d(?:\s*[-–]\s*[A-Za-z]+)?(?:.*?spot\s*[A-Za-z0-9\-]+)?""",
         RegexOption.IGNORE_CASE
     )
+    private val MONTH_DATE_REGEX = Regex(
+        """\b(Jan(?:uary)?|Feb(?:ruary)?|Mar(?:ch)?|Apr(?:il)?|May|Jun(?:e)?|Jul(?:y)?|Aug(?:ust)?|Sep(?:tember)?|Oct(?:ober)?|Nov(?:ember)?|Dec(?:ember)?)\.?\s+(\d{1,2})(?:st|nd|rd|th)?(?:,?\s*(20\d{2}))?\b""",
+        RegexOption.IGNORE_CASE
+    )
+    private val ISO_DATE_REGEX = Regex("""\b(20\d{2})-(\d{1,2})-(\d{1,2})\b""")
+    private val SLASH_DATE_REGEX = Regex("""\b(\d{1,2})/(\d{1,2})/(20\d{2})\b""")
+    private val TIME_REGEX = Regex("""\b(\d{1,2})(?::(\d{2}))?\s*(AM|PM)\b""", RegexOption.IGNORE_CASE)
 
-    fun extract(ocrText: String): List<QuickAction> {
+    fun extract(
+        ocrText: String,
+        fallbackDateMillis: Long? = null,
+        fallbackEventTitle: String? = null,
+        userNote: String? = null
+    ): List<QuickAction> {
+        val combinedText = buildString {
+            if (ocrText.isNotBlank()) append(ocrText)
+            if (!userNote.isNullOrBlank()) {
+                if (isNotEmpty()) append('\n')
+                append(userNote)
+            }
+        }
         val actions = mutableListOf<QuickAction>()
-        val seenValues = mutableSetOf<String>()
+        val seenKeys = mutableSetOf<String>()
 
-        fun addUnique(type: QuickActionType, label: String, value: String) {
-            val clean = value.trim().trimEnd('.', ',', ';')
-            if (clean.isNotEmpty() && seenValues.add("${type.name}:$clean")) {
-                actions.add(QuickAction(type, label, clean))
+        fun addUnique(
+            type: QuickActionType,
+            label: String,
+            value: String,
+            subtitle: String? = null,
+            eventTimeMillis: Long? = null
+        ) {
+            val clean = value.trim().trimEnd('.', ',', ';', ')', ']')
+            if (clean.isNotEmpty() && seenKeys.add("${type.name}:${clean.lowercase(Locale.US)}")) {
+                actions.add(
+                    QuickAction(
+                        type = type,
+                        label = label,
+                        value = clean,
+                        subtitle = subtitle,
+                        eventTimeMillis = eventTimeMillis
+                    )
+                )
             }
         }
 
-        PASSWORD_REGEX.find(ocrText)?.groupValues?.getOrNull(1)?.let { pw ->
-            addUnique(QuickActionType.COPY_WIFI_PASSWORD, "Copy Password", pw)
+        // 1. URLs -> "Open Link"
+        URL_REGEX.find(combinedText)?.value?.let { rawUrl ->
+            val cleanUrl = rawUrl.trimEnd('.', ',', ';', ')', ']', '"', '\'')
+            val normalizedUrl = if (cleanUrl.startsWith("http://", ignoreCase = true) ||
+                cleanUrl.startsWith("https://", ignoreCase = true)
+            ) {
+                cleanUrl
+            } else {
+                "https://$cleanUrl"
+            }
+            val hostPreview = normalizedUrl
+                .removePrefix("https://")
+                .removePrefix("http://")
+                .removePrefix("www.")
+                .substringBefore('/')
+            addUnique(
+                type = QuickActionType.OPEN_URL,
+                label = "Open Link",
+                value = normalizedUrl,
+                subtitle = hostPreview.take(26)
+            )
         }
 
-        TRACKING_REGEX.find(ocrText)?.groupValues?.getOrNull(1)?.let { tracking ->
-            addUnique(QuickActionType.COPY_TRACKING, "Copy Tracking #", tracking)
-        }
-
-        PARKING_REGEX.find(ocrText)?.value?.let { spot ->
-            addUnique(QuickActionType.COPY_PARKING_SPOT, "Copy Spot", spot)
-        }
-
-        CODE_REGEX.find(ocrText)?.groupValues?.getOrNull(1)?.let { code ->
-            if (!seenValues.any { it.endsWith(code) }) {
-                addUnique(QuickActionType.COPY_CODE, "Copy Code", code)
+        // 2. Street Addresses -> "Open in Maps"
+        STREET_ADDRESS_REGEX.find(combinedText)?.groupValues?.getOrNull(1)?.let { address ->
+            val cleanAddress = address.replace(Regex("\\s+"), " ").trim()
+            if (cleanAddress.length >= 8) {
+                addUnique(
+                    type = QuickActionType.OPEN_MAPS,
+                    label = "Open in Maps",
+                    value = cleanAddress,
+                    subtitle = cleanAddress.take(28)
+                )
             }
         }
 
-        URL_REGEX.find(ocrText)?.value?.let { url ->
-            addUnique(QuickActionType.OPEN_URL, "Open URL", url)
+        // 3. Event Dates -> "Add to Calendar"
+        val detectedEvent = extractEventDate(combinedText, fallbackDateMillis)
+        if (detectedEvent != null) {
+            val (eventMillis, formattedDate) = detectedEvent
+            addUnique(
+                type = QuickActionType.ADD_TO_CALENDAR,
+                label = "Add to Calendar",
+                value = formattedDate,
+                subtitle = fallbackEventTitle?.takeIf { it.isNotBlank() }?.take(60),
+                eventTimeMillis = eventMillis
+            )
         }
 
-        PHONE_REGEX.find(ocrText)?.value?.let { phone ->
-            addUnique(QuickActionType.CALL_PHONE, "Call $phone", phone)
+        // 4. Phone Numbers -> "Call"
+        PHONE_REGEX.find(combinedText)?.value?.let { phone ->
+            addUnique(
+                type = QuickActionType.CALL_PHONE,
+                label = "Call",
+                value = phone,
+                subtitle = phone
+            )
         }
 
-        EMAIL_REGEX.find(ocrText)?.value?.let { email ->
-            addUnique(QuickActionType.SEND_EMAIL, "Email", email)
+        // 5. Email Addresses -> "Email"
+        EMAIL_REGEX.find(combinedText)?.value?.let { email ->
+            addUnique(
+                type = QuickActionType.SEND_EMAIL,
+                label = "Email",
+                value = email,
+                subtitle = email.take(26)
+            )
         }
 
-        return actions.take(5)
+        // 6. Tracking Numbers -> "Copy Tracking #"
+        val tracking = TRACKING_REGEX.find(combinedText)?.groupValues?.getOrNull(1)
+            ?: LABELED_TRACKING_REGEX.find(combinedText)?.groupValues?.getOrNull(1)
+        if (!tracking.isNullOrBlank()) {
+            addUnique(
+                type = QuickActionType.COPY_TRACKING,
+                label = "Copy Tracking #",
+                value = tracking,
+                subtitle = tracking.take(18)
+            )
+        }
+
+        // 7. Wi-Fi password, parking spot, confirmation codes
+        PASSWORD_REGEX.find(combinedText)?.groupValues?.getOrNull(1)?.let { pw ->
+            addUnique(QuickActionType.COPY_WIFI_PASSWORD, "Copy Password", pw, subtitle = pw.take(16))
+        }
+
+        PARKING_REGEX.find(combinedText)?.value?.let { spot ->
+            addUnique(QuickActionType.COPY_PARKING_SPOT, "Copy Spot", spot, subtitle = spot.take(20))
+        }
+
+        CODE_REGEX.find(combinedText)?.groupValues?.getOrNull(1)?.let { code ->
+            if (!seenKeys.any { it.endsWith(code.lowercase(Locale.US)) }) {
+                addUnique(QuickActionType.COPY_CODE, "Copy Code", code, subtitle = code.take(18))
+            }
+        }
+
+        return actions.take(8)
+    }
+
+    private fun extractEventDate(text: String, fallbackDateMillis: Long?): Pair<Long, String>? {
+        val dateFormat = java.text.SimpleDateFormat("MMM d, yyyy", Locale.US)
+        if (fallbackDateMillis != null && fallbackDateMillis > 0L) {
+            return fallbackDateMillis to dateFormat.format(java.util.Date(fallbackDateMillis))
+        }
+
+        val cal = Calendar.getInstance()
+        val currentYear = cal.get(Calendar.YEAR)
+
+        fun applyOptionalTime(target: Calendar) {
+            val timeMatch = TIME_REGEX.find(text)
+            if (timeMatch != null) {
+                val rawHour = timeMatch.groupValues[1].toIntOrNull() ?: 9
+                val minute = timeMatch.groupValues[2].toIntOrNull() ?: 0
+                val amPm = timeMatch.groupValues[3].uppercase(Locale.US)
+                val hour24 = when {
+                    amPm == "PM" && rawHour in 1..11 -> rawHour + 12
+                    amPm == "AM" && rawHour == 12 -> 0
+                    else -> rawHour.coerceIn(0, 23)
+                }
+                target.set(Calendar.HOUR_OF_DAY, hour24)
+                target.set(Calendar.MINUTE, minute.coerceIn(0, 59))
+            } else {
+                target.set(Calendar.HOUR_OF_DAY, 9)
+                target.set(Calendar.MINUTE, 0)
+            }
+            target.set(Calendar.SECOND, 0)
+            target.set(Calendar.MILLISECOND, 0)
+        }
+
+        MONTH_DATE_REGEX.find(text)?.let { match ->
+            val monthIndex = parseMonthIndex(match.groupValues[1]) ?: return@let
+            val day = match.groupValues[2].toIntOrNull() ?: return@let
+            if (day !in 1..31) return@let
+            val year = match.groupValues[3].toIntOrNull() ?: currentYear
+            val target = Calendar.getInstance().apply {
+                set(Calendar.YEAR, year)
+                set(Calendar.MONTH, monthIndex)
+                set(Calendar.DAY_OF_MONTH, day)
+            }
+            applyOptionalTime(target)
+            val millis = target.timeInMillis
+            return millis to dateFormat.format(java.util.Date(millis))
+        }
+
+        ISO_DATE_REGEX.find(text)?.let { match ->
+            val year = match.groupValues[1].toIntOrNull() ?: return@let
+            val month = match.groupValues[2].toIntOrNull() ?: return@let
+            val day = match.groupValues[3].toIntOrNull() ?: return@let
+            if (month in 1..12 && day in 1..31) {
+                val target = Calendar.getInstance().apply {
+                    set(Calendar.YEAR, year)
+                    set(Calendar.MONTH, month - 1)
+                    set(Calendar.DAY_OF_MONTH, day)
+                }
+                applyOptionalTime(target)
+                val millis = target.timeInMillis
+                return millis to dateFormat.format(java.util.Date(millis))
+            }
+        }
+
+        SLASH_DATE_REGEX.find(text)?.let { match ->
+            val month = match.groupValues[1].toIntOrNull() ?: return@let
+            val day = match.groupValues[2].toIntOrNull() ?: return@let
+            val year = match.groupValues[3].toIntOrNull() ?: return@let
+            if (month in 1..12 && day in 1..31) {
+                val target = Calendar.getInstance().apply {
+                    set(Calendar.YEAR, year)
+                    set(Calendar.MONTH, month - 1)
+                    set(Calendar.DAY_OF_MONTH, day)
+                }
+                applyOptionalTime(target)
+                val millis = target.timeInMillis
+                return millis to dateFormat.format(java.util.Date(millis))
+            }
+        }
+
+        return null
+    }
+
+    private fun parseMonthIndex(token: String): Int? = when (token.lowercase(Locale.US).take(3)) {
+        "jan" -> Calendar.JANUARY
+        "feb" -> Calendar.FEBRUARY
+        "mar" -> Calendar.MARCH
+        "apr" -> Calendar.APRIL
+        "may" -> Calendar.MAY
+        "jun" -> Calendar.JUNE
+        "jul" -> Calendar.JULY
+        "aug" -> Calendar.AUGUST
+        "sep" -> Calendar.SEPTEMBER
+        "oct" -> Calendar.OCTOBER
+        "nov" -> Calendar.NOVEMBER
+        "dec" -> Calendar.DECEMBER
+        else -> null
     }
 }
