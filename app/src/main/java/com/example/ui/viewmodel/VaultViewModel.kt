@@ -5,6 +5,8 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
 import androidx.work.WorkInfo
+import com.example.data.local.CollectionMediaCrossRef
+import com.example.data.local.CustomCollectionEntity
 import com.example.data.local.ScreenshotEntity
 import com.example.data.model.VaultFilter
 import com.example.data.preferences.VaultGridLayout
@@ -27,6 +29,9 @@ import kotlinx.coroutines.launch
 data class VaultUiState(
     val searchQuery: String = "",
     val selectedFilter: VaultFilter = VaultFilter.ALL,
+    val selectedCollectionId: Long? = null,
+    val customCollections: List<CustomCollectionEntity> = emptyList(),
+    val collectionItemCounts: Map<Long, Int> = emptyMap(),
     val screenshots: List<ScreenshotEntity> = emptyList(),
     val selectedIds: List<Long> = emptyList(),
     val totalVaultCount: Int = 0,
@@ -35,10 +40,14 @@ data class VaultUiState(
     val settings: VaultSettingsState = VaultSettingsState(),
     val hasMediaPermission: Boolean = false,
     val isDeletingSelection: Boolean = false,
+    val isExporting: Boolean = false,
     val snackbarMessage: String? = null
 ) {
     val isMultiSelectMode: Boolean
         get() = selectedIds.isNotEmpty()
+
+    val selectedCollection: CustomCollectionEntity?
+        get() = selectedCollectionId?.let { id -> customCollections.firstOrNull { it.id == id } }
 
     val selectedItems: List<ScreenshotEntity>
         get() {
@@ -56,8 +65,10 @@ class VaultViewModel(
     private val searchQuery = MutableStateFlow("")
     private val selectedIds = MutableStateFlow<List<Long>>(emptyList())
     private val selectedFilter = MutableStateFlow(VaultFilter.ALL)
+    private val selectedCollectionId = MutableStateFlow<Long?>(null)
     private val permissionRefreshTrigger = MutableStateFlow(0)
     private val isDeletingSelection = MutableStateFlow(false)
+    private val isExporting = MutableStateFlow(false)
     private val snackbarMessage = MutableStateFlow<String?>(null)
 
     private var pendingDeleteIds: List<Long> = emptyList()
@@ -107,32 +118,57 @@ class VaultViewModel(
         }
     }
 
+    private val collectionsBundleFlow = combine(
+        selectedCollectionId,
+        repository.customCollections,
+        repository.collectionCrossRefs
+    ) { activeColId, collections, crossRefs ->
+        Triple(activeColId, collections, crossRefs)
+    }
+
+    private val actionFlagsFlow = combine(
+        selectedIds,
+        isDeletingSelection,
+        isExporting,
+        snackbarMessage
+    ) { chosen, deleting, exporting, message ->
+        ActionFlags(chosen, deleting, exporting, message)
+    }
+
+    private data class ActionFlags(
+        val selectedIds: List<Long>,
+        val isDeleting: Boolean,
+        val isExporting: Boolean,
+        val snackbarMessage: String?
+    )
+
     val uiState: StateFlow<VaultUiState> = combine(
         searchQuery,
         selectedFilter,
+        collectionsBundleFlow,
         searchResultsFlow,
         repository.activeScreenshots,
         repository.indexingProgress,
         repository.aiAnalyzer.modelStatus,
         repository.settings,
         permissionRefreshTrigger,
-        selectedIds,
-        isDeletingSelection,
-        snackbarMessage
+        actionFlagsFlow
     ) { values ->
         val query = values[0] as String
         val filter = values[1] as VaultFilter
         @Suppress("UNCHECKED_CAST")
-        val searched = values[2] as List<ScreenshotEntity>
+        val colBundle = values[2] as Triple<Long?, List<CustomCollectionEntity>, List<CollectionMediaCrossRef>>
         @Suppress("UNCHECKED_CAST")
-        val allActive = values[3] as List<ScreenshotEntity>
-        val progress = values[4] as IndexingProgress
-        val modelStatus = values[5] as ModelStatus
-        val settings = values[6] as VaultSettingsState
+        val searched = values[3] as List<ScreenshotEntity>
         @Suppress("UNCHECKED_CAST")
-        val chosenIds = values[8] as List<Long>
-        val deleting = values[9] as Boolean
-        val message = values[10] as String?
+        val allActive = values[4] as List<ScreenshotEntity>
+        val progress = values[5] as IndexingProgress
+        val modelStatus = values[6] as ModelStatus
+        val settings = values[7] as VaultSettingsState
+        val flags = values[9] as ActionFlags
+
+        val (rawSelectedColId, collections, crossRefs) = colBundle
+        val activeCollectionId = rawSelectedColId?.takeIf { id -> collections.any { it.id == id } }
 
         val folderFilteredAllActive = if (settings.useMonitoredFolders) {
             allActive.filter { item ->
@@ -150,7 +186,20 @@ class VaultViewModel(
             searched
         }
 
-        val filtered = when (filter) {
+        val activeIdSet = folderFilteredAllActive.mapTo(HashSet()) { it.id }
+
+        val countsByCollection = HashMap<Long, Int>()
+        val memberIdsForSelectedCollection = HashSet<Long>()
+        crossRefs.forEach { ref ->
+            if (ref.screenshotId in activeIdSet) {
+                countsByCollection[ref.collectionId] = (countsByCollection[ref.collectionId] ?: 0) + 1
+                if (ref.collectionId == activeCollectionId) {
+                    memberIdsForSelectedCollection.add(ref.screenshotId)
+                }
+            }
+        }
+
+        val categoryFiltered = when (filter) {
             VaultFilter.ALL -> folderFilteredSearched
             VaultFilter.EXPIRING_SOON -> folderFilteredSearched
                 .filter { DateFormatters.isExpiringSoon(it.expirationDateMillis) }
@@ -161,12 +210,20 @@ class VaultViewModel(
             }
         }
 
-        val activeIdSet = folderFilteredAllActive.mapTo(HashSet()) { it.id }
-        val validSelection = chosenIds.filter { it in activeIdSet }
+        val filtered = if (activeCollectionId != null) {
+            categoryFiltered.filter { it.id in memberIdsForSelectedCollection }
+        } else {
+            categoryFiltered
+        }
+
+        val validSelection = flags.selectedIds.filter { it in activeIdSet }
 
         VaultUiState(
             searchQuery = query,
             selectedFilter = filter,
+            selectedCollectionId = activeCollectionId,
+            customCollections = collections,
+            collectionItemCounts = countsByCollection,
             screenshots = filtered,
             selectedIds = validSelection,
             totalVaultCount = folderFilteredAllActive.size,
@@ -174,8 +231,9 @@ class VaultViewModel(
             modelStatus = modelStatus,
             settings = settings,
             hasMediaPermission = repository.hasPermissionForEnabledSources(settings),
-            isDeletingSelection = deleting,
-            snackbarMessage = message
+            isDeletingSelection = flags.isDeleting,
+            isExporting = flags.isExporting,
+            snackbarMessage = flags.snackbarMessage
         )
     }.stateIn(
         scope = viewModelScope,
@@ -189,6 +247,93 @@ class VaultViewModel(
 
     fun onFilterSelected(filter: VaultFilter) {
         selectedFilter.value = filter
+        if (filter == VaultFilter.ALL) {
+            selectedCollectionId.value = null
+        }
+    }
+
+    fun onCollectionSelected(collectionId: Long?) {
+        selectedCollectionId.value = if (selectedCollectionId.value == collectionId) {
+            null
+        } else {
+            collectionId
+        }
+    }
+
+    fun createCollection(
+        name: String,
+        iconKey: String,
+        colorHex: Long,
+        autoSortKeywords: String,
+        applyToExisting: Boolean,
+        assignCurrentSelection: Boolean = false
+    ) {
+        val trimmed = name.trim()
+        if (trimmed.isEmpty()) return
+        val idsToAssign = if (assignCurrentSelection) uiState.value.selectedIds else emptyList()
+        viewModelScope.launch {
+            val (colId, matchedCount) = repository.createCollection(
+                name = trimmed,
+                iconKey = iconKey,
+                colorHex = colorHex,
+                autoSortKeywords = autoSortKeywords,
+                applyToExisting = applyToExisting
+            )
+            if (idsToAssign.isNotEmpty() && colId > 0L) {
+                repository.addMediaItemsToCollection(colId, idsToAssign)
+                clearSelection()
+                snackbarMessage.value = "Created \"$trimmed\" with ${idsToAssign.size} selected item${if (idsToAssign.size == 1) "" else "s"}"
+            } else if (matchedCount > 0) {
+                snackbarMessage.value = "Created \"$trimmed\" • Auto-sorted $matchedCount matching item${if (matchedCount == 1) "" else "s"}"
+            } else {
+                snackbarMessage.value = "Created collection \"$trimmed\""
+            }
+        }
+    }
+
+    fun updateCollection(
+        collection: CustomCollectionEntity,
+        applyToExisting: Boolean
+    ) {
+        if (collection.name.isBlank()) return
+        viewModelScope.launch {
+            val matchedCount = repository.updateCollection(collection, applyToExisting)
+            snackbarMessage.value = if (matchedCount > 0) {
+                "Updated \"${collection.name.trim()}\" • Auto-sorted $matchedCount item${if (matchedCount == 1) "" else "s"}"
+            } else {
+                "Updated collection \"${collection.name.trim()}\""
+            }
+        }
+    }
+
+    fun deleteCollection(collectionId: Long) {
+        val name = uiState.value.customCollections.firstOrNull { it.id == collectionId }?.name
+        viewModelScope.launch {
+            if (selectedCollectionId.value == collectionId) {
+                selectedCollectionId.value = null
+            }
+            repository.deleteCollection(collectionId)
+            snackbarMessage.value = if (name != null) {
+                "Deleted collection \"$name\""
+            } else {
+                "Collection deleted"
+            }
+        }
+    }
+
+    fun addSelectedItemsToCollection(collectionId: Long) {
+        val ids = uiState.value.selectedIds
+        if (ids.isEmpty()) return
+        val colName = uiState.value.customCollections.firstOrNull { it.id == collectionId }?.name ?: "collection"
+        viewModelScope.launch {
+            repository.addMediaItemsToCollection(collectionId, ids)
+            clearSelection()
+            snackbarMessage.value = "Added ${ids.size} item${if (ids.size == 1) "" else "s"} to \"$colName\""
+        }
+    }
+
+    fun setExporting(exporting: Boolean) {
+        isExporting.value = exporting
     }
 
     fun updateGridLayout(layout: VaultGridLayout) {

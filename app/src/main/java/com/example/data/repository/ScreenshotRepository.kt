@@ -6,6 +6,9 @@ import android.media.MediaMetadataRetriever
 import android.net.Uri
 import android.provider.OpenableColumns
 import android.webkit.MimeTypeMap
+import com.example.data.local.CollectionMediaCrossRef
+import com.example.data.local.CustomCollectionDao
+import com.example.data.local.CustomCollectionEntity
 import com.example.data.local.ScreenshotDao
 import com.example.data.local.ScreenshotEntity
 import com.example.data.model.ScreenshotCategory
@@ -64,6 +67,7 @@ data class IndexingProgress(
 class ScreenshotRepository(
     private val context: Context,
     private val dao: ScreenshotDao,
+    private val collectionDao: CustomCollectionDao,
     private val preferences: VaultPreferences,
     private val ocrEngine: MlKitOcrEngine,
     private val imageLabeler: MlKitImageLabeler,
@@ -78,6 +82,8 @@ class ScreenshotRepository(
     val lockedCount: Flow<Int> = dao.observeLockedCount()
     val expiringScreenshots: Flow<List<ScreenshotEntity>> = dao.observeExpiringScreenshots()
     val cleanupCandidates: Flow<List<ScreenshotEntity>> = dao.observeCleanupCandidates()
+    val customCollections: Flow<List<CustomCollectionEntity>> = collectionDao.observeAllCollections()
+    val collectionCrossRefs: Flow<List<CollectionMediaCrossRef>> = collectionDao.observeAllCrossRefs()
     val settings: Flow<VaultSettingsState> = preferences.settingsFlow
 
     private val lockboxStorage = LockboxStorageManager(context)
@@ -268,6 +274,7 @@ class ScreenshotRepository(
         val currentSettings = preferences.settingsFlow.first()
         val defaultLead = currentSettings.defaultReminderLeadHours
         val keyframeExtractor = VideoKeyframeExtractor(context)
+        val activeCollections = collectionDao.getAllCollectionsOnce()
         val savedIds = mutableListOf<Long>()
 
         uris.forEachIndexed { index, incomingUri ->
@@ -382,7 +389,10 @@ class ScreenshotRepository(
                     userNote = trimmedNote.ifBlank { null }
                 )
                 val insertedId = dao.upsert(entity)
-                if (insertedId > 0L) savedIds.add(insertedId)
+                if (insertedId > 0L) {
+                    savedIds.add(insertedId)
+                    autoSortItemIntoCollections(insertedId, entity, activeCollections)
+                }
             } else {
                 var width = 1080
                 var height = 1920
@@ -476,7 +486,10 @@ class ScreenshotRepository(
                     userNote = trimmedNote.ifBlank { null }
                 )
                 val insertedId = dao.upsert(entity)
-                if (insertedId > 0L) savedIds.add(insertedId)
+                if (insertedId > 0L) {
+                    savedIds.add(insertedId)
+                    autoSortItemIntoCollections(insertedId, entity, activeCollections)
+                }
             }
         }
 
@@ -602,6 +615,7 @@ class ScreenshotRepository(
             }
 
             val defaultLead = currentSettings.defaultReminderLeadHours
+            val activeCollections = collectionDao.getAllCollectionsOnce()
 
             newItems.forEachIndexed { index, item ->
                 if (isCancelled()) {
@@ -737,7 +751,15 @@ class ScreenshotRepository(
                         perceptualHash = perceptualHash,
                         bucketId = item.bucketId
                     )
-                    dao.upsert(entity)
+                    val insertedId = dao.upsert(entity)
+                    val resolvedId = if (insertedId > 0L) {
+                        insertedId
+                    } else {
+                        dao.getByContentUri(entity.contentUri)?.id ?: 0L
+                    }
+                    if (resolvedId > 0L && activeCollections.isNotEmpty()) {
+                        autoSortItemIntoCollections(resolvedId, entity, activeCollections)
+                    }
                 } else {
                     // Single-pass bitmap decode for OCR + Image Labeling + Barcode/QR + 64-bit dHash
                     val fastBitmap = RedactionRenderer.loadNormalizedBitmap(
@@ -853,7 +875,15 @@ class ScreenshotRepository(
                         perceptualHash = perceptualHash,
                         bucketId = item.bucketId
                     )
-                    dao.upsert(entity)
+                    val insertedId = dao.upsert(entity)
+                    val resolvedId = if (insertedId > 0L) {
+                        insertedId
+                    } else {
+                        dao.getByContentUri(entity.contentUri)?.id ?: 0L
+                    }
+                    if (resolvedId > 0L && activeCollections.isNotEmpty()) {
+                        autoSortItemIntoCollections(resolvedId, entity, activeCollections)
+                    }
                 }
 
                 indexedCount++
@@ -933,6 +963,148 @@ class ScreenshotRepository(
         } else if (triggerScan) {
             enqueueBackgroundScan(replaceExisting = true)
         }
+    }
+
+    fun observeCollectionIdsForMedia(screenshotId: Long): Flow<List<Long>> =
+        collectionDao.observeCollectionIdsForMedia(screenshotId)
+
+    suspend fun createCollection(
+        name: String,
+        iconKey: String,
+        colorHex: Long,
+        autoSortKeywords: String,
+        applyToExisting: Boolean = true
+    ): Pair<Long, Int> = withContext(Dispatchers.IO) {
+        val cleanName = name.trim()
+        require(cleanName.isNotEmpty()) { "Collection name cannot be empty" }
+        val entity = CustomCollectionEntity(
+            name = cleanName,
+            iconKey = iconKey,
+            colorHex = colorHex,
+            autoSortKeywords = normalizeKeywordsCsv(autoSortKeywords)
+        )
+        val id = collectionDao.insertCollection(entity)
+        val created = entity.copy(id = id)
+        val matchedCount = if (applyToExisting && created.keywordList.isNotEmpty()) {
+            applyCollectionAutoSortToExisting(created)
+        } else {
+            0
+        }
+        id to matchedCount
+    }
+
+    suspend fun updateCollection(
+        collection: CustomCollectionEntity,
+        applyToExisting: Boolean = true
+    ): Int = withContext(Dispatchers.IO) {
+        val cleaned = collection.copy(
+            name = collection.name.trim(),
+            autoSortKeywords = normalizeKeywordsCsv(collection.autoSortKeywords)
+        )
+        collectionDao.updateCollection(cleaned)
+        if (applyToExisting && cleaned.keywordList.isNotEmpty()) {
+            applyCollectionAutoSortToExisting(cleaned)
+        } else {
+            0
+        }
+    }
+
+    suspend fun deleteCollection(collectionId: Long) = withContext(Dispatchers.IO) {
+        collectionDao.deleteCollectionById(collectionId)
+    }
+
+    suspend fun toggleMediaInCollection(
+        collectionId: Long,
+        screenshotId: Long,
+        currentlyInCollection: Boolean
+    ) = withContext(Dispatchers.IO) {
+        if (screenshotId == EXTERNAL_VIEW_ITEM_ID) return@withContext
+        if (currentlyInCollection) {
+            collectionDao.removeMediaFromCollection(collectionId, screenshotId)
+        } else {
+            collectionDao.addMediaToCollection(
+                CollectionMediaCrossRef(
+                    collectionId = collectionId,
+                    screenshotId = screenshotId
+                )
+            )
+        }
+    }
+
+    suspend fun addMediaItemsToCollection(
+        collectionId: Long,
+        screenshotIds: List<Long>
+    ) = withContext(Dispatchers.IO) {
+        val refs = screenshotIds
+            .filter { it > 0L }
+            .distinct()
+            .map { id ->
+                CollectionMediaCrossRef(
+                    collectionId = collectionId,
+                    screenshotId = id
+                )
+            }
+        if (refs.isNotEmpty()) {
+            collectionDao.addMediaToCollections(refs)
+        }
+    }
+
+    private suspend fun applyCollectionAutoSortToExisting(collection: CustomCollectionEntity): Int {
+        if (collection.keywordList.isEmpty()) return 0
+        val activeItems = dao.getAllActiveOnce()
+        val matchingRefs = activeItems
+            .filter { item ->
+                collection.matchesMedia(
+                    ocrText = item.ocrText,
+                    tags = item.tags,
+                    summary = item.aiSummary,
+                    userNote = item.userNote
+                )
+            }
+            .map { item ->
+                CollectionMediaCrossRef(
+                    collectionId = collection.id,
+                    screenshotId = item.id
+                )
+            }
+        if (matchingRefs.isNotEmpty()) {
+            collectionDao.addMediaToCollections(matchingRefs)
+        }
+        return matchingRefs.size
+    }
+
+    private suspend fun autoSortItemIntoCollections(
+        screenshotId: Long,
+        entity: ScreenshotEntity,
+        collections: List<CustomCollectionEntity>
+    ) {
+        if (screenshotId <= 0L || collections.isEmpty()) return
+        val matchingRefs = collections
+            .filter { col ->
+                col.matchesMedia(
+                    ocrText = entity.ocrText,
+                    tags = entity.tags,
+                    summary = entity.aiSummary,
+                    userNote = entity.userNote
+                )
+            }
+            .map { col ->
+                CollectionMediaCrossRef(
+                    collectionId = col.id,
+                    screenshotId = screenshotId
+                )
+            }
+        if (matchingRefs.isNotEmpty()) {
+            collectionDao.addMediaToCollections(matchingRefs)
+        }
+    }
+
+    private fun normalizeKeywordsCsv(raw: String): String {
+        return raw.split(",")
+            .map { it.trim() }
+            .filter { it.isNotEmpty() }
+            .distinctBy { it.lowercase() }
+            .joinToString(", ")
     }
 
     suspend fun reanalyzeScreenshot(id: Long): Boolean = withContext(Dispatchers.IO) {

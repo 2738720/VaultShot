@@ -38,6 +38,7 @@ class AppContainer(
     val repository: ScreenshotRepository = ScreenshotRepository(
         context = application,
         dao = database.screenshotDao(),
+        collectionDao = database.customCollectionDao(),
         preferences = preferences,
         ocrEngine = ocrEngine,
         imageLabeler = imageLabeler,

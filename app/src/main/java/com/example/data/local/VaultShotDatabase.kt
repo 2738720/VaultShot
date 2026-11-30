@@ -8,12 +8,18 @@ import androidx.room.migration.Migration
 import androidx.sqlite.db.SupportSQLiteDatabase
 
 @Database(
-    entities = [ScreenshotEntity::class, ScreenshotFtsEntity::class],
-    version = 9,
+    entities = [
+        ScreenshotEntity::class,
+        ScreenshotFtsEntity::class,
+        CustomCollectionEntity::class,
+        CollectionMediaCrossRef::class
+    ],
+    version = 10,
     exportSchema = false
 )
 abstract class VaultShotDatabase : RoomDatabase() {
     abstract fun screenshotDao(): ScreenshotDao
+    abstract fun customCollectionDao(): CustomCollectionDao
 
     companion object {
         private val MIGRATION_2_3 = object : Migration(2, 3) {
@@ -115,6 +121,37 @@ abstract class VaultShotDatabase : RoomDatabase() {
             }
         }
 
+        private val MIGRATION_9_10 = object : Migration(9, 10) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    "CREATE TABLE IF NOT EXISTS `custom_collections` (" +
+                        "`id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, " +
+                        "`name` TEXT NOT NULL, " +
+                        "`icon_key` TEXT NOT NULL, " +
+                        "`color_hex` INTEGER NOT NULL, " +
+                        "`auto_sort_keywords` TEXT NOT NULL, " +
+                        "`created_at_millis` INTEGER NOT NULL)"
+                )
+                db.execSQL(
+                    "CREATE TABLE IF NOT EXISTS `collection_media_cross_ref` (" +
+                        "`collection_id` INTEGER NOT NULL, " +
+                        "`screenshot_id` INTEGER NOT NULL, " +
+                        "`added_at_millis` INTEGER NOT NULL, " +
+                        "PRIMARY KEY(`collection_id`, `screenshot_id`), " +
+                        "FOREIGN KEY(`collection_id`) REFERENCES `custom_collections`(`id`) ON UPDATE NO ACTION ON DELETE CASCADE , " +
+                        "FOREIGN KEY(`screenshot_id`) REFERENCES `screenshots`(`id`) ON UPDATE NO ACTION ON DELETE CASCADE )"
+                )
+                db.execSQL(
+                    "CREATE INDEX IF NOT EXISTS `index_collection_media_cross_ref_collection_id` " +
+                        "ON `collection_media_cross_ref` (`collection_id`)"
+                )
+                db.execSQL(
+                    "CREATE INDEX IF NOT EXISTS `index_collection_media_cross_ref_screenshot_id` " +
+                        "ON `collection_media_cross_ref` (`screenshot_id`)"
+                )
+            }
+        }
+
         @Volatile
         private var INSTANCE: VaultShotDatabase? = null
 
@@ -132,7 +169,8 @@ abstract class VaultShotDatabase : RoomDatabase() {
                         MIGRATION_5_6,
                         MIGRATION_6_7,
                         MIGRATION_7_8,
-                        MIGRATION_8_9
+                        MIGRATION_8_9,
+                        MIGRATION_9_10
                     )
                     .fallbackToDestructiveMigration(dropAllTables = true)
                     .build()

@@ -43,6 +43,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.Bolt
 import androidx.compose.material.icons.rounded.Check
@@ -51,11 +52,14 @@ import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.CompareArrows
 import androidx.compose.material.icons.rounded.ContentCopy
+import androidx.compose.material.icons.rounded.CreateNewFolder
 import androidx.compose.material.icons.rounded.Dashboard
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.DocumentScanner
 import androidx.compose.material.icons.rounded.Download
+import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.GridView
+import androidx.compose.material.icons.rounded.IosShare
 import androidx.compose.material.icons.rounded.Memory
 import androidx.compose.material.icons.rounded.NotificationsActive
 import androidx.compose.material.icons.rounded.PhotoLibrary
@@ -93,6 +97,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -116,18 +121,26 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import coil.compose.AsyncImage
 import coil.request.ImageRequest
 import com.example.R
+import com.example.data.local.CustomCollectionEntity
 import com.example.data.local.ScreenshotEntity
 import com.example.data.model.VaultFilter
 import com.example.data.preferences.VaultGridLayout
 import com.example.domain.ai.ModelStatus
+import com.example.domain.export.VaultMediaExporter
 import com.example.domain.media.MediaClipboardHelper
 import com.example.domain.media.MediaStoreScreenshotScanner
+import com.example.ui.components.AssignCollectionsSheet
 import com.example.ui.components.CategoryBadgePill
+import com.example.ui.components.CollectionEditorDialog
+import com.example.ui.components.CollectionVisuals
 import com.example.ui.components.CountdownPill
+import com.example.ui.components.ExportSelectionSheet
 import com.example.ui.components.IndexingBanner
 import com.example.ui.components.PrivacyBadgePill
 import com.example.ui.util.DateFormatters
 import com.example.ui.viewmodel.VaultViewModel
+import java.io.File
+import kotlinx.coroutines.launch
 
 private val QUICK_SEARCH_PROMPTS = listOf(
     "parking spot",
@@ -150,10 +163,45 @@ fun VaultScreen(
 ) {
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
     val context = LocalContext.current
+    val coroutineScope = rememberCoroutineScope()
     val snackbarHostState = remember { SnackbarHostState() }
     var searchExpanded by rememberSaveable { mutableStateOf(false) }
     var dismissedModelBanner by rememberSaveable { mutableStateOf(false) }
     var showLayoutMenu by remember { mutableStateOf(false) }
+    var showExportSheet by remember { mutableStateOf(false) }
+    var showBulkCollectionsSheet by remember { mutableStateOf(false) }
+    var showCollectionEditor by remember { mutableStateOf(false) }
+    var editingCollection by remember { mutableStateOf<CustomCollectionEntity?>(null) }
+    var assignSelectionAfterCreate by remember { mutableStateOf(false) }
+    var pendingSaveFile by remember { mutableStateOf<File?>(null) }
+
+    val savePdfLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.CreateDocument("application/pdf")
+    ) { destUri ->
+        val src = pendingSaveFile
+        pendingSaveFile = null
+        if (destUri != null && src != null) {
+            coroutineScope.launch {
+                val ok = VaultMediaExporter.copyFileToUri(context, src, destUri)
+                viewModel.showMessage(if (ok) "PDF saved to device" else "Could not save PDF")
+                if (ok) viewModel.clearSelection()
+            }
+        }
+    }
+
+    val saveMarkdownLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.CreateDocument("text/markdown")
+    ) { destUri ->
+        val src = pendingSaveFile
+        pendingSaveFile = null
+        if (destUri != null && src != null) {
+            coroutineScope.launch {
+                val ok = VaultMediaExporter.copyFileToUri(context, src, destUri)
+                viewModel.showMessage(if (ok) "Markdown (.md) saved to device" else "Could not save Markdown file")
+                if (ok) viewModel.clearSelection()
+            }
+        }
+    }
 
     LaunchedEffect(searchFocusNonce) {
         if (searchFocusNonce > 0) {
@@ -254,7 +302,10 @@ fun VaultScreen(
                 MultiSelectTopActionBar(
                     selectedCount = uiState.selectedIds.size,
                     isDeleting = uiState.isDeletingSelection,
+                    isExporting = uiState.isExporting,
                     onCancel = { viewModel.clearSelection() },
+                    onExport = { showExportSheet = true },
+                    onAddToCollection = { showBulkCollectionsSheet = true },
                     onCopy = {
                         val copied = MediaClipboardHelper.copyMediaToClipboard(
                             context,
@@ -609,6 +660,184 @@ fun VaultScreen(
                 }
             }
 
+            Spacer(modifier = Modifier.height(6.dp))
+
+            // Custom Collections Strip (+ New Collection + user collections with item counts & long-press to edit)
+            LazyRow(
+                contentPadding = PaddingValues(horizontal = 16.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("vault_collections_row")
+            ) {
+                item(key = "add_collection_chip") {
+                    Surface(
+                        onClick = {
+                            editingCollection = null
+                            assignSelectionAfterCreate = false
+                            showCollectionEditor = true
+                        },
+                        shape = RoundedCornerShape(999.dp),
+                        color = MaterialTheme.colorScheme.surfaceContainer,
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                        modifier = Modifier.testTag("vault_new_collection_button")
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(5.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Add,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(16.dp)
+                            )
+                            Text(
+                                text = if (uiState.customCollections.isEmpty()) "New Collection" else "New",
+                                style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                                color = MaterialTheme.colorScheme.primary
+                            )
+                        }
+                    }
+                }
+
+                items(
+                    items = uiState.customCollections,
+                    key = { "col_${it.id}" }
+                ) { collection ->
+                    val isSelected = uiState.selectedCollectionId == collection.id
+                    val accent = CollectionVisuals.colorFor(collection.colorHex)
+                    val count = uiState.collectionItemCounts[collection.id] ?: 0
+                    Surface(
+                        shape = RoundedCornerShape(999.dp),
+                        color = if (isSelected) accent.copy(alpha = 0.22f) else MaterialTheme.colorScheme.surfaceContainer,
+                        border = BorderStroke(
+                            width = if (isSelected) 1.5.dp else 1.dp,
+                            color = if (isSelected) accent else MaterialTheme.colorScheme.outlineVariant
+                        ),
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(999.dp))
+                            .combinedClickable(
+                                onClick = { viewModel.onCollectionSelected(collection.id) },
+                                onLongClick = {
+                                    editingCollection = collection
+                                    assignSelectionAfterCreate = false
+                                    showCollectionEditor = true
+                                }
+                            )
+                            .testTag("collection_chip_${collection.id}")
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 11.dp, vertical = 7.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Icon(
+                                imageVector = CollectionVisuals.iconFor(collection.iconKey),
+                                contentDescription = null,
+                                tint = accent,
+                                modifier = Modifier.size(15.dp)
+                            )
+                            Text(
+                                text = collection.name,
+                                style = MaterialTheme.typography.labelMedium.copy(
+                                    fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium
+                                ),
+                                color = MaterialTheme.colorScheme.onSurface,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            Text(
+                                text = count.toString(),
+                                style = MaterialTheme.typography.labelSmall,
+                                color = if (isSelected) accent else MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+                }
+            }
+
+            // Active Custom Collection Banner (shows Auto-Sort rule & quick Edit / Clear actions)
+            uiState.selectedCollection?.let { activeCol ->
+                val accent = CollectionVisuals.colorFor(activeCol.colorHex)
+                Surface(
+                    shape = RoundedCornerShape(14.dp),
+                    color = accent.copy(alpha = 0.12f),
+                    border = BorderStroke(1.dp, accent.copy(alpha = 0.4f)),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 6.dp)
+                        .testTag("active_collection_banner")
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(start = 12.dp, end = 4.dp, top = 6.dp, bottom = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Icon(
+                            imageVector = CollectionVisuals.iconFor(activeCol.iconKey),
+                            contentDescription = null,
+                            tint = accent,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = activeCol.name,
+                                style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
+                                color = MaterialTheme.colorScheme.onSurface,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            Text(
+                                text = if (activeCol.keywordList.isNotEmpty()) {
+                                    "Auto-sort: ${activeCol.keywordList.joinToString(", ")}"
+                                } else {
+                                    "Tap edit to rename or add auto-sort keywords"
+                                },
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                        IconButton(
+                            onClick = {
+                                editingCollection = activeCol
+                                assignSelectionAfterCreate = false
+                                showCollectionEditor = true
+                            },
+                            modifier = Modifier
+                                .size(40.dp)
+                                .testTag("active_collection_edit_button")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Edit,
+                                contentDescription = "Edit collection",
+                                tint = MaterialTheme.colorScheme.onSurface,
+                                modifier = Modifier.size(18.dp)
+                            )
+                        }
+                        IconButton(
+                            onClick = { viewModel.onCollectionSelected(null) },
+                            modifier = Modifier
+                                .size(40.dp)
+                                .testTag("active_collection_clear_button")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Close,
+                                contentDescription = "Show all items",
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.size(18.dp)
+                            )
+                        }
+                    }
+                }
+            }
+
             IndexingBanner(
                 progress = uiState.indexingProgress,
                 onCancel = { viewModel.cancelIndexing() }
@@ -711,6 +940,7 @@ fun VaultScreen(
                         query = uiState.searchQuery,
                         onReset = {
                             viewModel.onSearchQueryChange("")
+                            viewModel.onCollectionSelected(null)
                             viewModel.onFilterSelected(VaultFilter.ALL)
                         },
                         modifier = Modifier.weight(1f)
@@ -849,13 +1079,178 @@ fun VaultScreen(
                 .padding(bottom = 12.dp)
         )
     }
+
+    if (showExportSheet && uiState.selectedItems.isNotEmpty()) {
+        val itemsToExport = uiState.selectedItems
+        ExportSelectionSheet(
+            selectedCount = itemsToExport.size,
+            isExporting = uiState.isExporting,
+            onSharePdf = { includeOcr ->
+                coroutineScope.launch {
+                    viewModel.setExporting(true)
+                    try {
+                        val pdfFile = VaultMediaExporter.exportToPdf(
+                            context = context,
+                            items = itemsToExport,
+                            includeOcrText = includeOcr
+                        )
+                        showExportSheet = false
+                        val launched = VaultMediaExporter.launchShareSheet(
+                            context = context,
+                            file = pdfFile,
+                            mimeType = "application/pdf",
+                            chooserTitle = "Share PDF Export"
+                        )
+                        if (launched) {
+                            viewModel.clearSelection()
+                        } else {
+                            viewModel.showMessage("No app available to share PDF")
+                        }
+                    } catch (e: Exception) {
+                        viewModel.showMessage("PDF export failed: ${e.message ?: "error"}")
+                    } finally {
+                        viewModel.setExporting(false)
+                    }
+                }
+            },
+            onSavePdf = { includeOcr ->
+                coroutineScope.launch {
+                    viewModel.setExporting(true)
+                    try {
+                        val pdfFile = VaultMediaExporter.exportToPdf(
+                            context = context,
+                            items = itemsToExport,
+                            includeOcrText = includeOcr
+                        )
+                        pendingSaveFile = pdfFile
+                        showExportSheet = false
+                        savePdfLauncher.launch(pdfFile.name)
+                    } catch (e: Exception) {
+                        viewModel.showMessage("PDF export failed: ${e.message ?: "error"}")
+                    } finally {
+                        viewModel.setExporting(false)
+                    }
+                }
+            },
+            onShareMarkdown = {
+                coroutineScope.launch {
+                    viewModel.setExporting(true)
+                    try {
+                        val mdFile = VaultMediaExporter.exportToMarkdown(
+                            context = context,
+                            items = itemsToExport
+                        )
+                        showExportSheet = false
+                        val launched = VaultMediaExporter.launchShareSheet(
+                            context = context,
+                            file = mdFile,
+                            mimeType = "text/markdown",
+                            chooserTitle = "Share Markdown Export"
+                        )
+                        if (launched) {
+                            viewModel.clearSelection()
+                        } else {
+                            viewModel.showMessage("No app available to share Markdown")
+                        }
+                    } catch (e: Exception) {
+                        viewModel.showMessage("Markdown export failed: ${e.message ?: "error"}")
+                    } finally {
+                        viewModel.setExporting(false)
+                    }
+                }
+            },
+            onSaveMarkdown = {
+                coroutineScope.launch {
+                    viewModel.setExporting(true)
+                    try {
+                        val mdFile = VaultMediaExporter.exportToMarkdown(
+                            context = context,
+                            items = itemsToExport
+                        )
+                        pendingSaveFile = mdFile
+                        showExportSheet = false
+                        saveMarkdownLauncher.launch(mdFile.name)
+                    } catch (e: Exception) {
+                        viewModel.showMessage("Markdown export failed: ${e.message ?: "error"}")
+                    } finally {
+                        viewModel.setExporting(false)
+                    }
+                }
+            },
+            onDismiss = { showExportSheet = false }
+        )
+    }
+
+    if (showBulkCollectionsSheet && uiState.isMultiSelectMode) {
+        AssignCollectionsSheet(
+            title = "Add to Collection",
+            subtitle = "Add ${uiState.selectedIds.size} selected item${if (uiState.selectedIds.size == 1) "" else "s"} to a custom collection",
+            collections = uiState.customCollections,
+            assignedCollectionIds = emptySet(),
+            onToggleCollection = { col ->
+                showBulkCollectionsSheet = false
+                viewModel.addSelectedItemsToCollection(col.id)
+            },
+            onCreateNewClick = {
+                showBulkCollectionsSheet = false
+                editingCollection = null
+                assignSelectionAfterCreate = true
+                showCollectionEditor = true
+            },
+            onEditCollection = { col ->
+                showBulkCollectionsSheet = false
+                editingCollection = col
+                assignSelectionAfterCreate = false
+                showCollectionEditor = true
+            },
+            onDismiss = { showBulkCollectionsSheet = false }
+        )
+    }
+
+    if (showCollectionEditor) {
+        CollectionEditorDialog(
+            existing = editingCollection,
+            onSave = { name, iconKey, colorHex, keywords, applyToExisting ->
+                val target = editingCollection
+                if (target == null) {
+                    viewModel.createCollection(
+                        name = name,
+                        iconKey = iconKey,
+                        colorHex = colorHex,
+                        autoSortKeywords = keywords,
+                        applyToExisting = applyToExisting,
+                        assignCurrentSelection = assignSelectionAfterCreate
+                    )
+                } else {
+                    viewModel.updateCollection(
+                        collection = target.copy(
+                            name = name,
+                            iconKey = iconKey,
+                            colorHex = colorHex,
+                            autoSortKeywords = keywords
+                        ),
+                        applyToExisting = applyToExisting
+                    )
+                }
+            },
+            onDelete = { colId -> viewModel.deleteCollection(colId) },
+            onDismiss = {
+                showCollectionEditor = false
+                editingCollection = null
+                assignSelectionAfterCreate = false
+            }
+        )
+    }
 }
 
 @Composable
 private fun MultiSelectTopActionBar(
     selectedCount: Int,
     isDeleting: Boolean,
+    isExporting: Boolean,
     onCancel: () -> Unit,
+    onExport: () -> Unit,
+    onAddToCollection: () -> Unit,
     onCopy: () -> Unit,
     onCompare: () -> Unit,
     onDelete: () -> Unit
@@ -879,7 +1274,7 @@ private fun MultiSelectTopActionBar(
         ) {
             Row(
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(4.dp)
+                horizontalArrangement = Arrangement.spacedBy(2.dp)
             ) {
                 IconButton(
                     onClick = onCancel,
@@ -891,16 +1286,47 @@ private fun MultiSelectTopActionBar(
                     )
                 }
                 Text(
-                    text = "$selectedCount selected",
-                    style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
+                    text = "$selectedCount",
+                    style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
                     color = MaterialTheme.colorScheme.onSurface
                 )
             }
 
             Row(
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(2.dp)
+                horizontalArrangement = Arrangement.spacedBy(0.dp)
             ) {
+                IconButton(
+                    onClick = onExport,
+                    enabled = !isExporting && !isDeleting,
+                    modifier = Modifier.testTag("vault_multiselect_export_button")
+                ) {
+                    if (isExporting) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(18.dp),
+                            strokeWidth = 2.dp
+                        )
+                    } else {
+                        Icon(
+                            imageVector = Icons.Rounded.IosShare,
+                            contentDescription = "Export selected as PDF or Markdown",
+                            tint = MaterialTheme.colorScheme.primary
+                        )
+                    }
+                }
+
+                IconButton(
+                    onClick = onAddToCollection,
+                    enabled = !isDeleting,
+                    modifier = Modifier.testTag("vault_multiselect_collection_button")
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.CreateNewFolder,
+                        contentDescription = "Add selected to collection",
+                        tint = MaterialTheme.colorScheme.primary
+                    )
+                }
+
                 IconButton(
                     onClick = onCopy,
                     modifier = Modifier.testTag("vault_multiselect_copy_button")

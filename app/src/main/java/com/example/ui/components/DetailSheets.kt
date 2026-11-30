@@ -34,6 +34,7 @@ import androidx.compose.material.icons.rounded.AutoDelete
 import androidx.compose.material.icons.rounded.Call
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.ContentCopy
+import androidx.compose.material.icons.rounded.CreateNewFolder
 import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.EditNote
 import androidx.compose.material.icons.rounded.Email
@@ -84,6 +85,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.example.R
+import com.example.data.local.CustomCollectionEntity
 import com.example.data.local.ScreenshotEntity
 import com.example.data.model.QuickAction
 import com.example.data.model.QuickActionType
@@ -121,6 +123,9 @@ fun DetailInfoSheet(
     isReanalyzing: Boolean,
     isLockboxBusy: Boolean,
     modelStatus: ModelStatus,
+    customCollections: List<CustomCollectionEntity>,
+    assignedCollectionIds: Set<Long>,
+    onManageCollections: () -> Unit,
     onGenerateWithAi: () -> Unit,
     onEditSummary: () -> Unit,
     onUpdateUserNote: (String) -> Unit,
@@ -440,6 +445,100 @@ fun DetailInfoSheet(
                                     .fillMaxWidth()
                                     .testTag("detail_personal_note_input")
                             )
+                        }
+                    }
+
+                    // Custom Collections Membership Card
+                    val assignedCollections = remember(customCollections, assignedCollectionIds) {
+                        customCollections.filter { it.id in assignedCollectionIds }
+                    }
+                    Surface(
+                        shape = RoundedCornerShape(14.dp),
+                        color = MaterialTheme.colorScheme.surfaceContainer,
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.7f))
+                    ) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(12.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.CreateNewFolder,
+                                        contentDescription = null,
+                                        tint = MaterialTheme.colorScheme.primary,
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                    Text(
+                                        text = "COLLECTIONS",
+                                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                                        color = MaterialTheme.colorScheme.primary
+                                    )
+                                }
+                                FilledTonalButton(
+                                    onClick = onManageCollections,
+                                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                                    shape = RoundedCornerShape(999.dp),
+                                    modifier = Modifier
+                                        .height(32.dp)
+                                        .testTag("detail_manage_collections_button")
+                                ) {
+                                    Text(
+                                        text = if (assignedCollections.isEmpty()) "+ Add" else "Manage",
+                                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold)
+                                    )
+                                }
+                            }
+
+                            if (assignedCollections.isEmpty()) {
+                                Text(
+                                    text = "Not in any custom collection yet",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            } else {
+                                FlowRow(
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    assignedCollections.forEach { col ->
+                                        val accent = CollectionVisuals.colorFor(col.colorHex)
+                                        Surface(
+                                            onClick = onManageCollections,
+                                            shape = RoundedCornerShape(999.dp),
+                                            color = accent.copy(alpha = 0.16f),
+                                            border = BorderStroke(1.dp, accent.copy(alpha = 0.5f))
+                                        ) {
+                                            Row(
+                                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.spacedBy(5.dp)
+                                            ) {
+                                                Icon(
+                                                    imageVector = CollectionVisuals.iconFor(col.iconKey),
+                                                    contentDescription = null,
+                                                    tint = accent,
+                                                    modifier = Modifier.size(14.dp)
+                                                )
+                                                Text(
+                                                    text = col.name,
+                                                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                                                    color = MaterialTheme.colorScheme.onSurface
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+                            }
                         }
                     }
                 }

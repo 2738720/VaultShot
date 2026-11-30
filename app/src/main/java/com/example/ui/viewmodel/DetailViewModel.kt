@@ -5,6 +5,7 @@ import android.content.IntentSender
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
+import com.example.data.local.CustomCollectionEntity
 import com.example.data.local.ScreenshotEntity
 import com.example.data.model.QuickAction
 import com.example.data.model.ScreenshotCategory
@@ -46,6 +47,8 @@ data class DetailUiState(
     val modelStatus: ModelStatus = ModelStatus.NOT_INSTALLED,
     val askMessages: List<AskImageMessage> = emptyList(),
     val isAskingAi: Boolean = false,
+    val customCollections: List<CustomCollectionEntity> = emptyList(),
+    val assignedCollectionIds: Set<Long> = emptySet(),
     val snackbarMessage: String? = null,
     val shouldNavigateBack: Boolean = false
 )
@@ -156,6 +159,15 @@ class DetailViewModel(
         (map[currentId].orEmpty()) to asking
     }
 
+    private val collectionsStateFlow = combine(
+        repository.customCollections,
+        activeItemId.flatMapLatest { id ->
+            repository.observeCollectionIdsForMedia(id)
+        }
+    ) { collections, assignedIds ->
+        collections to assignedIds.toSet()
+    }
+
     val uiState: StateFlow<DetailUiState> = combine(
         mediaItemsFlow,
         activeItemId,
@@ -166,6 +178,7 @@ class DetailViewModel(
         repository.aiAnalyzer.modelStatus,
         barcodePass,
         askStateFlow,
+        collectionsStateFlow,
         snackbarMessage,
         shouldNavigateBack
     ) { values ->
@@ -180,8 +193,10 @@ class DetailViewModel(
         val pass = values[7] as DetectedBarcodePass?
         @Suppress("UNCHECKED_CAST")
         val askPair = values[8] as Pair<List<AskImageMessage>, Boolean>
-        val message = values[9] as String?
-        val navBack = values[10] as Boolean
+        @Suppress("UNCHECKED_CAST")
+        val collectionsPair = values[9] as Pair<List<CustomCollectionEntity>, Set<Long>>
+        val message = values[10] as String?
+        val navBack = values[11] as Boolean
 
         val entity = items.firstOrNull { it.id == currentId } ?: directEntity ?: items.firstOrNull()
         val resolvedId = entity?.id ?: currentId
@@ -215,6 +230,8 @@ class DetailViewModel(
             modelStatus = modelStatus,
             askMessages = askPair.first,
             isAskingAi = askPair.second,
+            customCollections = collectionsPair.first,
+            assignedCollectionIds = collectionsPair.second,
             snackbarMessage = message,
             shouldNavigateBack = navBack
         )
@@ -366,6 +383,72 @@ class DetailViewModel(
         if (targetId == ScreenshotRepository.EXTERNAL_VIEW_ITEM_ID) return
         viewModelScope.launch {
             repository.updateUserNote(targetId, note)
+        }
+    }
+
+    fun toggleCollectionMembership(collectionId: Long) {
+        val targetId = uiState.value.screenshot?.id ?: return
+        if (targetId == ScreenshotRepository.EXTERNAL_VIEW_ITEM_ID) return
+        val currentlyIn = collectionId in uiState.value.assignedCollectionIds
+        val colName = uiState.value.customCollections.firstOrNull { it.id == collectionId }?.name
+        viewModelScope.launch {
+            repository.toggleMediaInCollection(collectionId, targetId, currentlyIn)
+            if (colName != null) {
+                snackbarMessage.value = if (currentlyIn) {
+                    "Removed from \"$colName\""
+                } else {
+                    "Added to \"$colName\""
+                }
+            }
+        }
+    }
+
+    fun createCollectionAndAssign(
+        name: String,
+        iconKey: String,
+        colorHex: Long,
+        autoSortKeywords: String,
+        applyToExisting: Boolean
+    ) {
+        val targetId = uiState.value.screenshot?.id ?: return
+        val trimmed = name.trim()
+        if (trimmed.isEmpty()) return
+        viewModelScope.launch {
+            val (colId, matched) = repository.createCollection(
+                name = trimmed,
+                iconKey = iconKey,
+                colorHex = colorHex,
+                autoSortKeywords = autoSortKeywords,
+                applyToExisting = applyToExisting
+            )
+            if (colId > 0L && targetId != ScreenshotRepository.EXTERNAL_VIEW_ITEM_ID) {
+                repository.addMediaItemsToCollection(colId, listOf(targetId))
+            }
+            snackbarMessage.value = if (matched > 0) {
+                "Created \"$trimmed\" & auto-sorted $matched items"
+            } else {
+                "Added to new collection \"$trimmed\""
+            }
+        }
+    }
+
+    fun updateCollection(collection: CustomCollectionEntity, applyToExisting: Boolean) {
+        if (collection.name.isBlank()) return
+        viewModelScope.launch {
+            val matched = repository.updateCollection(collection, applyToExisting)
+            snackbarMessage.value = if (matched > 0) {
+                "Updated \"${collection.name.trim()}\" • Auto-sorted $matched items"
+            } else {
+                "Updated \"${collection.name.trim()}\""
+            }
+        }
+    }
+
+    fun deleteCollection(collectionId: Long) {
+        val name = uiState.value.customCollections.firstOrNull { it.id == collectionId }?.name
+        viewModelScope.launch {
+            repository.deleteCollection(collectionId)
+            snackbarMessage.value = if (name != null) "Deleted \"$name\"" else "Collection deleted"
         }
     }
 

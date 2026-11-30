@@ -120,12 +120,15 @@ import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import coil.compose.AsyncImage
 import coil.request.ImageRequest
+import com.example.data.local.CustomCollectionEntity
 import com.example.data.local.ScreenshotEntity
 import com.example.data.model.QuickAction
 import com.example.data.model.QuickActionType
 import com.example.data.model.ScreenshotCategory
 import com.example.data.repository.ScreenshotRepository
 import com.example.domain.media.MediaClipboardHelper
+import com.example.ui.components.AssignCollectionsSheet
+import com.example.ui.components.CollectionEditorDialog
 import com.example.ui.components.DetailAskAiSheet
 import com.example.ui.components.DetailInfoSheet
 import com.example.ui.components.DetailSheetMode
@@ -160,6 +163,9 @@ fun DetailScreen(
     var showSensitiveAutoPrompt by remember { mutableStateOf(false) }
     var promptedSensitiveIds by remember { mutableStateOf(emptySet<Long>()) }
     var showPassModal by remember { mutableStateOf(false) }
+    var showAssignCollectionsSheet by remember { mutableStateOf(false) }
+    var showCollectionEditor by remember { mutableStateOf(false) }
+    var editingCollection by remember { mutableStateOf<CustomCollectionEntity?>(null) }
 
     var activeScale by remember { mutableFloatStateOf(1f) }
     var activeOffset by remember { mutableStateOf(Offset.Zero) }
@@ -870,6 +876,9 @@ fun DetailScreen(
                 isReanalyzing = uiState.isReanalyzing,
                 isLockboxBusy = uiState.isLockboxBusy,
                 modelStatus = uiState.modelStatus,
+                customCollections = uiState.customCollections,
+                assignedCollectionIds = uiState.assignedCollectionIds,
+                onManageCollections = { showAssignCollectionsSheet = true },
                 onGenerateWithAi = { viewModel.generateAiSummary() },
                 onEditSummary = { showSummaryDialog = true },
                 onUpdateUserNote = { note -> viewModel.updateUserNote(note) },
@@ -1067,6 +1076,62 @@ fun DetailScreen(
             title = screenshot.aiSummary.ifBlank { screenshot.displayName },
             onCopyCode = { value -> copyToClipboard(activePass.formatLabel, value) },
             onDismiss = { showPassModal = false }
+        )
+    }
+
+    if (showAssignCollectionsSheet) {
+        AssignCollectionsSheet(
+            title = "Custom Collections",
+            subtitle = "Toggle collections for this item or create a new auto-sort rule",
+            collections = uiState.customCollections,
+            assignedCollectionIds = uiState.assignedCollectionIds,
+            onToggleCollection = { col ->
+                viewModel.toggleCollectionMembership(col.id)
+            },
+            onCreateNewClick = {
+                showAssignCollectionsSheet = false
+                editingCollection = null
+                showCollectionEditor = true
+            },
+            onEditCollection = { col ->
+                showAssignCollectionsSheet = false
+                editingCollection = col
+                showCollectionEditor = true
+            },
+            onDismiss = { showAssignCollectionsSheet = false }
+        )
+    }
+
+    if (showCollectionEditor) {
+        CollectionEditorDialog(
+            existing = editingCollection,
+            onSave = { name, iconKey, colorHex, keywords, applyToExisting ->
+                val target = editingCollection
+                if (target == null) {
+                    viewModel.createCollectionAndAssign(
+                        name = name,
+                        iconKey = iconKey,
+                        colorHex = colorHex,
+                        autoSortKeywords = keywords,
+                        applyToExisting = applyToExisting
+                    )
+                } else {
+                    viewModel.updateCollection(
+                        collection = target.copy(
+                            name = name,
+                            iconKey = iconKey,
+                            colorHex = colorHex,
+                            autoSortKeywords = keywords
+                        ),
+                        applyToExisting = applyToExisting
+                    )
+                }
+            },
+            onDelete = { colId -> viewModel.deleteCollection(colId) },
+            onDismiss = {
+                showCollectionEditor = false
+                editingCollection = null
+            }
         )
     }
 }
