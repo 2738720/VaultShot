@@ -62,10 +62,19 @@ jobs:
             echo "::add-mask::$RESOLVED_STORE_PASS"
             echo "::add-mask::$RESOLVED_KEY_PASS"
           else
-            echo "No KEYSTORE_BASE64 secret configured; decoding committed debug.keystore.base64."
+            echo "No KEYSTORE_BASE64 secret configured; using committed debug.keystore.base64."
             if [ ! -f debug.keystore.base64 ]; then
-              echo "::error::debug.keystore.base64 is missing from the repository root. Refusing to generate a random keystore."
-              exit 1
+              echo "debug.keystore.base64 missing; generating once and committing to repo..."
+              keytool -genkeypair -v -keystore debug.keystore -alias androiddebugkey \
+                -keyalg RSA -keysize 2048 -validity 10000 \
+                -storepass android -keypass android \
+                -dname "CN=VaultShot, OU=App, O=VaultShot, L=Ottawa, ST=ON, C=CA"
+              base64 -w 0 debug.keystore > debug.keystore.base64
+              git config user.name "github-actions[bot]"
+              git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+              git add debug.keystore.base64
+              git commit -m "chore: save deterministic signing keystore [skip ci]"
+              git push
             fi
 
             tr -d '\r\n ' < debug.keystore.base64 | base64 -d > debug.keystore
