@@ -1,163 +1,111 @@
 <div align="center">
 
-# VaultShot
+# 📸 VaultShot
 
-**An offline-first Android gallery, screenshot organizer, and photo/video editor.**
+### Your 100% Offline, AI-Powered Gallery, Screenshot Vault & Media Studio for Android.
 
-No accounts, no cloud uploads, no subscriptions. Everything runs locally on your phone—including OCR search, translation, photo retouching, and video editing.
+[![Latest Release](https://img.shields.io/github/v/release/2738720/VaultShot?style=for-the-badge&color=00C896&label=Download)](https://github.com/2738720/VaultShot/releases/latest)
+[![Platform](https://img.shields.io/badge/Android-10%2B-3DDC84?style=for-the-badge&logo=android&logoColor=white)](#installation)
+[![Kotlin](https://img.shields.io/badge/Kotlin-Jetpack%20Compose-7F52FF?style=for-the-badge&logo=kotlin&logoColor=white)](#tech-stack)
+[![Offline](https://img.shields.io/badge/100%25%20Offline-Zero%20Cloud-1E293B?style=for-the-badge&logo=shield&logoColor=white)](#privacy--offline-ai)
 
-[![Release](https://img.shields.io/github/v/release/2738720/VaultShot?style=flat-square&color=2DD4BF&label=release)](https://github.com/2738720/VaultShot/releases/latest)
-[![Android](https://img.shields.io/badge/Android-7.0%2B-3DDC84?style=flat-square&logo=android&logoColor=white)](https://github.com/2738720/VaultShot/releases)
-[![Kotlin](https://img.shields.io/badge/Kotlin-Compose%20M3-7F52FF?style=flat-square&logo=kotlin&logoColor=white)](#tech-stack)
-[![Offline](https://img.shields.io/badge/100%25-On--Device-0F172A?style=flat-square)](#offline-models--languages)
+**Stop scrolling through thousands of screenshots to find one receipt, password, or meme.**  
+VaultShot turns your Android gallery into an instantly searchable, private media hub—complete with a built-in **Pro Photo Studio**, **Pro Video Studio**, and **on-device AI retouching**.
 
-[Screenshots](#screenshots) • [Features](#features) • [Download](#download--updates) • [Offline Models](#offline-models--languages) • [Build from Source](#building-from-source)
+[Download Latest APK](https://github.com/2738720/VaultShot/releases/latest) • [Features](#-what-makes-vaultshot-different) • [Local AI Models](#-on-demand-local-ai) • [Build from Source](#-build-from-source)
 
 </div>
 
 ---
 
-## Screenshots
+## 📱 Preview
+
+> *Add your screenshots to `docs/screenshots/` to display them here.*
 
 <div align="center">
   <table>
     <tr>
-      <td align="center" width="25%">
-        <img src="docs/screenshots/vault-grid.jpg" alt="VaultShot main grid" width="210" />
-        <br />
-        <sub><b>Vault Grid & Collections</b></sub>
-      </td>
-      <td align="center" width="25%">
-        <img src="docs/screenshots/detail-actions.jpg" alt="Detail view with smart actions and personal notes" width="210" />
-        <br />
-        <sub><b>Smart Actions & Notes</b></sub>
-      </td>
-      <td align="center" width="25%">
-        <img src="docs/screenshots/photo-studio.jpg" alt="Pro Photo Studio editor" width="210" />
-        <br />
-        <sub><b>Pro Photo Studio</b></sub>
-      </td>
-      <td align="center" width="25%">
-        <img src="docs/screenshots/video-studio.jpg" alt="Pro Video Studio timeline editor" width="210" />
-        <br />
-        <sub><b>Pro Video Studio</b></sub>
-      </td>
+      <td align="center"><img src="docs/screenshots/vault_grid.png" width="200" alt="Vault Grid"/><br/><b>Smart Vault & OCR Search</b></td>
+      <td align="center"><img src="docs/screenshots/detail_chips.png" width="200" alt="Detail Screen"/><br/><b>1-Tap Smart Chips & Notes</b></td>
+      <td align="center"><img src="docs/screenshots/photo_studio.png" width="200" alt="Photo Studio"/><br/><b>Pro Photo Studio + AI</b></td>
+      <td align="center"><img src="docs/screenshots/video_studio.png" width="200" alt="Video Studio"/><br/><b>Pro Video Studio</b></td>
     </tr>
   </table>
 </div>
 
 ---
 
-## Features
+## ✨ What Makes VaultShot Different?
 
-### Gallery, Search & Organization
-- **Full-device indexing & folder control:** Index your whole gallery or pick exact folders in **Settings → Monitored Folders** (with a one-tap **Screenshots Only** preset).
-- **Instant offline OCR & FTS4 search:** ML Kit extracts text and labels from photos, screenshots, and video keyframes locally so you can find any receipt, note, or chat in milliseconds.
-- **Personal Notes:** Jot down quick context on any item (like `"Parking level 3B"` or `"Gate B"`) inside the swipe-down Info sheet—notes auto-save locally and are indexed for search.
-- **1-Tap Smart Action Chips:** Automatically spots URLs, phone numbers, emails, addresses, and codes in OCR text so you can open, call, copy, or map them in one tap.
-- **Custom Collections & Auto-Sort:** Create collections (`Receipts`, `Study Notes`, `Recipes`) with optional comma-separated keywords that automatically file matching captures as they come in.
-- **Multi-Select Export (PDF & Markdown):** Select items from the grid to bundle them into a clean multi-page PDF or a Markdown digest with extracted OCR text and notes.
-- **Everyday tools:** Flexible **Masonry / Comfortable / Compact** grids, interactive recipe/list **Checklists**, side-by-side **Compare Mode**, full-brightness **Show Pass** QR/barcode mode, **Duplicate Cleaner** (64-bit dHash), **Expiring Cleanup Queue**, and 3 Android home screen widgets (`Search`, `Expiring Next`, `Latest Media`).
-- **Built-in Video Player & Android Integration:** Videos play directly inside the detail pager via Media3 ExoPlayer (with seek, mute, and clean memory release). VaultShot also registers as a default gallery viewer, system media picker, and share target.
-
-### Pro Photo Studio
-Tap **Edit** on any photo or screenshot to open a full offline editor:
-- **Tune & AI Auto-Enhance:** 10 live sliders (Exposure, Contrast, Highlights, Shadows, Saturation, Vibrance, Warmth, Tint, Sharpness, Vignette) plus a one-tap histogram/color-balance Auto-Enhance.
-- **Crop & Geometry:** Freeform and preset ratios (`1:1`, `4:3`, `16:9`, `Original`), `-45°` to `+45°` straighten slider, 90° rotate, and horizontal/vertical flip.
-- **Filters & Markup:** 8 presets (`Original`, `Vivid`, `Warm`, `Cool`, `B&W`, `High Contrast`, `Cinematic`, `Document Scan`) plus crisp vector drawing (Pen, Highlighter, Arrow, Rectangle, Circle), draggable/pinchable Text layers, and Selective Blur / Pixelate brushes.
-- **Pinch-to-Zoom everywhere:** Zoom up to `6×` and pan with two fingers in every mode—including Draw, Blur/Pixelate, Retouch, and Magic Eraser—with a floating **Reset Zoom** chip.
-- **Background Cutout:** One-tap ML Kit Subject Segmentation to export transparent PNGs, swap solid backgrounds, or add portrait background blur.
-- **AI Retouch & Magic Eraser:** Runs the optional **LaMa-Dilated** model locally on GPU (with fast 4-thread CPU XNNPACK fallback) on native-resolution 512×512 patches, or switch to **Quick Non-AI Mode** if you'd rather not download the model.
-- **Non-destructive history & flexible saving:** Undo/Redo stack, press-and-hold **Compare**, and save either as a new copy (default) or overwrite the original.
-
-### Pro Video Studio
-Tap **Edit** on any video to edit completely offline using Media3 Transformer:
-- **Timeline & Multi-Clip:** Live ExoPlayer preview with draggable Start/End trim handles, split at playhead, delete unwanted segments, reorder clips, or append more clips from your device.
-- **Audio Mixing:** Mute original audio or mix in a local music track with independent volume sliders.
-- **Framing, Text, Speed & Filters:** Aspect ratio presets (`Original`, `9:16`, `16:9`, `1:1`, `4:5`), 90° rotation, draggable text overlays, playback speed (`0.5×`, `1×`, `1.5×`, `2×`), and color filters.
-
-### Privacy & On-Device Vision
-- **Biometric Lockbox:** Move sensitive screenshots (passwords, 2FA backup codes, IDs, banking info) into private app storage protected by Fingerprint, Face, or PIN, with an option to delete the public gallery copy.
-- **Share Safe Auto-Redaction:** Automatically detects emails, phone numbers, card numbers, prices, addresses, and OTP/Wi-Fi codes and masks them before sharing—tap boxes to toggle or draw extra redactions without modifying the original.
-- **1-Tap Smart Translate:** Translates text directly on top of the image while matching font size and background color across 59 offline ML Kit languages.
-- **AI Smart Crop & Ask This Image:** Auto-detect receipts/products or draw a quick Circle-to-Crop lasso, and run local Q&A or summaries on any capture using LiteRT-LM.
-
----
-
-## Download & Updates
-
-Grab the latest APK from [**GitHub Releases**](https://github.com/2738720/VaultShot/releases/latest) (Android **7.0 / API 24** or higher):
-
-| APK | Target devices |
+| 🔍 Smart Search & Organization | 🎨 Pro Photo Studio (Offline AI) |
 | :--- | :--- |
-| **`VaultShot-*-arm64.apk`** | Modern 64-bit Android phones *(recommended for almost everyone)* |
-| **`VaultShot-*-arm32.apk`** | Older 32-bit Android devices |
+| **Instant OCR & FTS4 Search:** Search any word inside your screenshots, receipts, or documents in milliseconds. | **AI Retouch & Magic Eraser:** Paint over acne, blemishes, or unwanted objects using on-device **LaMa-Dilated** inpainting. |
+| **1-Tap Smart Action Chips:** Auto-detects links, addresses, dates, phone numbers, and tracking #s right from OCR text. | **1-Tap Background Remover:** Cut out people, pets, or objects into transparent PNGs via **ML Kit Subject Segmentation**. |
+| **Custom Collections & Auto-Sort:** Set keyword rules (e.g., `invoice, tax`) so new screenshots file themselves automatically. | **AI Auto-Enhance & Full Tune Suite:** Auto-optimize Exposure, Contrast, Highlights, Shadows, Warmth, Vibrance & more. |
+| **Searchable Notes & Self-Destruct:** Add personal notes to any photo or set `24h` / `7d` / `30d` auto-delete timers. | **Pinch-to-Zoom Markup:** Zoom up to 6× while drawing, highlighting, adding text, or blurring sensitive info. |
 
-**In-App Updates (Optional):** VaultShot includes an optional GitHub Releases checker under **Settings → About & Updates**. It shows release notes before downloading, picks the matching `arm64`/`arm32` build automatically, and uses deterministic APK signing so updates install right over your existing app. Turn off **Automatically check for updates** if you want zero network calls to GitHub.
-
----
-
-## Offline Models & Languages
-
-To keep the APK small, VaultShot does **not** bundle any LLMs, inpainting weights, or translation dictionaries. Everything works out of the box with fast local heuristics, and extra models can be downloaded on demand in Settings:
-
-### Local AI Models (`Settings → Manage & Download Local AI Models`)
-| Model | Purpose | Download Size | RAM Guidance |
-| :--- | :--- | :---: | :--- |
-| **LaMa-Dilated** | Photo Studio AI Retouch & Magic Eraser | ~174 MB | 4 GB+ RAM |
-| **Qwen3 0.6B** | Ask This Image & summaries | ~328 MB | 4 GB+ RAM |
-| **LFM2.5 450M** | Ultra-light local Q&A & vision | ~410 MB | 3–4 GB RAM |
-| **LFM2.5 1.2B** | Fast CPU Q&A | ~736 MB | 4–6 GB RAM |
-| **Qwen3 1.7B** | Balanced summaries & extraction | ~932 MB | 6 GB+ RAM |
-| **Gemma 4 E2B** | Richer local document reasoning | ~1.5 GB | 6–8 GB RAM |
-| **Qwen3 4B** | Highest accuracy (flagships) | ~2.5 GB | 10 GB+ RAM |
-
-You can also sideload your own `.litertlm` file directly from storage.
-
-### Offline Translation (`Settings → Translation Languages`)
-Search and manage all **59 ML Kit language packs** (~30 MB each), check total storage used, delete packs anytime, and optionally restrict downloads to Wi-Fi only.
+| 🎬 Pro Video Studio | 🛡️ Default Gallery & System Integration |
+| :--- | :--- |
+| **Built-In ExoPlayer:** Watch videos natively inside the app—no bouncing out to external players. | **Default Gallery App:** Set VaultShot as your primary photo & video viewer across Android. |
+| **Multi-Clip Timeline:** Split clips at the playhead, trim, delete middle segments, reorder, or append extra clips. | **Searchable Picture Picker:** Pick photos in other apps using VaultShot's full OCR search. |
+| **Audio Mixing & Overlays:** Mute audio, mix in local background music, add text overlays, and adjust speed (`0.5×`–`2×`). | **Share-to-VaultShot & Export:** Share directly into VaultShot, or batch-export selections to **PDF** or **Markdown**. |
+| **Hardware-Accelerated Export:** Fast `720p` / `1080p` MP4 exports powered by **Jetpack Media3 Transformer**. | **Folder Picker:** Scan your whole gallery or flip on **Screenshots-Only Mode** to stay focused. |
 
 ---
 
-## Tech Stack
+## 🧠 On-Demand Local AI (Small APK, Big Power)
 
-- **UI & Architecture:** Kotlin, Jetpack Compose, Material 3, Navigation Compose, Coroutines & Flow, Coil
-- **Local Data & Background:** Room (with FTS4 full-text search), DataStore Preferences, WorkManager, AndroidX Biometric
-- **Media & Editing:** Media3 (`ExoPlayer`, `Transformer`, `Effect`), Android `PdfDocument`
-- **On-Device ML:** ML Kit (Text Recognition, Image Labeling, Object Detection, Barcode Scanning, Subject Segmentation, Language ID, Translate), LiteRT + GPU Delegate, LiteRT-LM
-- **Networking (Optional):** OkHttp (only used when you download models or check GitHub Releases)
+VaultShot is engineered to run smoothly even on **4 GB RAM** devices. Heavy AI models are **never bundled in the APK**—download only what you want, whenever you want, straight from Settings:
+
+| Feature | Engine | Storage Impact | Runs Offline? |
+| :--- | :--- | :--- | :---: |
+| **OCR & Smart Action Chips** | Google ML Kit Text & Entity Extraction | Bundled (Lightweight) | ✅ |
+| **Background Removal** | ML Kit Subject Segmentation | ~200 KB (Play Services) | ✅ |
+| **Offline Translation** | ML Kit Translate | ~30 MB per language (On-Demand) | ✅ |
+| **AI Retouch & Magic Eraser** | LaMa-Dilated (`.tflite` via LiteRT) | ~174 MB (Optional Download) | ✅ |
+| **On-Device AI Summaries** | LiteRT-LM (e.g., Qwen 3 0.6B) | Optional Download | ✅ |
 
 ---
 
-## Building from Source
+## 🔒 Privacy First
+
+* **Zero Cloud Uploads:** Your photos, OCR text, notes, and AI edits never leave your phone.
+* **Zero Trackers or Ads:** 100% open-source with no telemetry.
+* **Optional Auto-Updater:** VaultShot includes an optional in-app GitHub Releases updater with release notes preview and one-tap APK install. Turn it off in Settings and the app makes **zero network requests**.
+
+---
+
+## 📥 Installation
+
+1. Head to the [**Latest Release**](https://github.com/2738720/VaultShot/releases/latest) page.
+2. Download the APK for your device:
+   * **`VaultShot-vX.X.X-arm64.apk`** — For almost all modern Android phones *(recommended)*.
+   * **`VaultShot-vX.X.X-arm32.apk`** — For older 32-bit Android devices.
+3. Install the APK. Future updates can be installed directly inside the app via **Settings → Check for Updates**.
+
+---
+
+## 🛠️ Tech Stack & Architecture
 
 <details>
-<summary><b>Build instructions (JDK 17, Android SDK 36)</b></summary>
+<summary><b>Click to expand technical details & build instructions</b></summary>
 
+### Tech Stack
+* **UI:** Kotlin, Jetpack Compose, Material 3
+* **Database & Search:** Room Database with **FTS4** full-text indexing & Jetpack DataStore
+* **Background Indexing:** WorkManager foreground service with live progress notifications
+* **Media Playback & Editing:** Jetpack **Media3** (`ExoPlayer`, `Transformer`, `Effect`, `Composition`)
+* **On-Device AI:** Google ML Kit (OCR, Translation, Subject Segmentation) & LiteRT / TFLite (`LaMa-Dilated`)
+* **CI/CD:** Automated split-APK builds & semantic releases via GitHub Actions
+
+### Build from Source
 ```bash
-git clone https://github.com/2738720/VaultShot.git
+git clone [https://github.com/2738720/VaultShot.git](https://github.com/2738720/VaultShot.git)
 cd VaultShot
-
-# Decode the included deterministic keystore (or supply your own via env vars)
-base64 -d debug.keystore.base64 > my-upload-key.jks
-keytool -changealias \
-  -keystore my-upload-key.jks \
-  -storepass android \
-  -alias androiddebugkey \
-  -destalias upload \
-  -keypass android
-
-# Build R8-minified arm64-v8a and armeabi-v7a release APKs
-KEYSTORE_PATH="$PWD/my-upload-key.jks" \
-STORE_PASSWORD=android \
-KEY_PASSWORD=android \
-./gradlew assembleRelease
-```
-
-Output APKs:
-```text
-app/build/outputs/apk/release/app-arm64-v8a-release.apk
-app/build/outputs/apk/release/app-armeabi-v7a-release.apk
-```
-
+./gradlew assembleDebug
 </details>
+<div align="center">
+<b>Built for speed, privacy, and total control over your media.</b>
+
+⭐ Star the repo if you find VaultShot useful!
+</div>
