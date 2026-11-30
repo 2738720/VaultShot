@@ -90,11 +90,11 @@ object OnDeviceTranslateEngine {
     ): Result<Unit> = withContext(Dispatchers.IO) {
         val manager = RemoteModelManager.getInstance()
         val model = TranslateRemoteModel.Builder(languageCode).build()
-        val conditionsBuilder = DownloadConditions.Builder()
-        if (requireWifi) {
-            conditionsBuilder.requireWifi()
+        val conditions = if (requireWifi) {
+            DownloadConditions.Builder().requireWifi().build()
+        } else {
+            DownloadConditions.Builder().build()
         }
-        val conditions = conditionsBuilder.build()
 
         suspendCancellableCoroutine { continuation ->
             manager.download(model, conditions)
@@ -104,9 +104,17 @@ object OnDeviceTranslateEngine {
                     }
                 }
                 .addOnFailureListener { error ->
-                    Log.w(TAG, "Failed downloading language pack '$languageCode': ${error.message}")
+                    Log.w(TAG, "Failed downloading language pack '$languageCode': ${error.message}", error)
                     if (continuation.isActive) {
                         continuation.resume(Result.failure(error))
+                    }
+                }
+                .addOnCanceledListener {
+                    Log.w(TAG, "Download canceled for language pack '$languageCode'")
+                    if (continuation.isActive) {
+                        continuation.resume(
+                            Result.failure(IllegalStateException("Download was canceled by the system"))
+                        )
                     }
                 }
         }
@@ -123,9 +131,16 @@ object OnDeviceTranslateEngine {
                     }
                 }
                 .addOnFailureListener { error ->
-                    Log.w(TAG, "Failed deleting language pack '$languageCode': ${error.message}")
+                    Log.w(TAG, "Failed deleting language pack '$languageCode': ${error.message}", error)
                     if (continuation.isActive) {
                         continuation.resume(Result.failure(error))
+                    }
+                }
+                .addOnCanceledListener {
+                    if (continuation.isActive) {
+                        continuation.resume(
+                            Result.failure(IllegalStateException("Delete request was canceled"))
+                        )
                     }
                 }
         }

@@ -78,6 +78,7 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.FilterChip
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -337,10 +338,10 @@ fun DetailScreen(
             .background(CanvasDarkBackground)
     ) {
         val screenHeight = maxHeight
-        val maxSheetHeight = (screenHeight * 0.54f).coerceAtLeast(300.dp)
+        val maxSheetHeight = (screenHeight * 0.56f).coerceAtLeast(320.dp)
         val mediaBottomPadding by animateDpAsState(
-            targetValue = if (sheetMode != DetailSheetMode.NONE) screenHeight * 0.48f else 0.dp,
-            animationSpec = tween(durationMillis = 220),
+            targetValue = 0.dp,
+            animationSpec = tween(durationMillis = 200),
             label = "media_bottom_inset"
         )
 
@@ -741,7 +742,7 @@ fun DetailScreen(
             }
         }
 
-        // 3. SINGLE-ROW GOOGLE PHOTOS-STYLE BOTTOM ACTION BAR (+ floating Show Pass pill if QR detected)
+        // 3. HIGH-CONTRAST SOLID DARK TRANSLUCENT BOTTOM ACTION BAR (+ floating Show Pass pill if QR detected)
         AnimatedVisibility(
             visible = chromeVisible && sheetMode == DetailSheetMode.NONE,
             enter = fadeIn(tween(180)) + slideInVertically(tween(180)) { it / 2 },
@@ -751,18 +752,7 @@ fun DetailScreen(
                 .fillMaxWidth()
         ) {
             Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .background(
-                        Brush.verticalGradient(
-                            colors = listOf(
-                                Color.Transparent,
-                                Color(0xBB05080E),
-                                Color(0xF005080E)
-                            )
-                        )
-                    )
-                    .navigationBarsPadding(),
+                modifier = Modifier.fillMaxWidth(),
                 horizontalAlignment = Alignment.CenterHorizontally
             ) {
                 val detectedPass = uiState.barcodePass
@@ -773,7 +763,7 @@ fun DetailScreen(
                         color = MaterialTheme.colorScheme.tertiary,
                         shadowElevation = 4.dp,
                         modifier = Modifier
-                            .padding(bottom = 8.dp)
+                            .padding(bottom = 10.dp)
                             .testTag("detail_show_pass_button")
                     ) {
                         Row(
@@ -796,37 +786,45 @@ fun DetailScreen(
                     }
                 }
 
-                DetailBottomActionBar(
-                    isVideo = screenshot.isVideo,
-                    isVideoPlaying = isActiveVideoPlaying,
-                    onShareSafe = { onShareSafe(screenshot.id) },
-                    onSmartCrop = { onSmartCrop(screenshot.id) },
-                    onTranslate = { onSmartTranslate(screenshot.id) },
-                    onCopy = {
-                        val copied = MediaClipboardHelper.copyMediaToClipboard(
-                            context,
-                            listOf(screenshot)
+                Surface(
+                    color = Color(0xE60B111A),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .navigationBarsPadding()
+                    ) {
+                        HorizontalDivider(
+                            thickness = 1.dp,
+                            color = Color.White.copy(alpha = 0.12f)
                         )
-                        viewModel.showMessage(
-                            if (copied > 0) "Copied to clipboard" else "Unable to copy media"
+                        DetailBottomActionBar(
+                            isVideo = screenshot.isVideo,
+                            isVideoPlaying = isActiveVideoPlaying,
+                            onShareSafe = { onShareSafe(screenshot.id) },
+                            onSmartCrop = { onSmartCrop(screenshot.id) },
+                            onTranslate = { onSmartTranslate(screenshot.id) },
+                            onCopy = {
+                                val copied = MediaClipboardHelper.copyMediaToClipboard(
+                                    context,
+                                    listOf(screenshot)
+                                )
+                                viewModel.showMessage(
+                                    if (copied > 0) "Copied to clipboard" else "Unable to copy media"
+                                )
+                            },
+                            onToggleVideoPlay = { videoPlayToggleNonce += 1 },
+                            onAskAi = { sheetMode = DetailSheetMode.ASK_AI },
+                            onInfo = { sheetMode = DetailSheetMode.INFO }
                         )
-                    },
-                    onToggleVideoPlay = { videoPlayToggleNonce += 1 },
-                    onAskAi = { sheetMode = DetailSheetMode.ASK_AI },
-                    onInfo = { sheetMode = DetailSheetMode.INFO }
-                )
+                    }
+                }
             }
         }
 
-        // 4. NON-BLOCKING HALF-HEIGHT INFO SHEET (~54% max height)
-        AnimatedVisibility(
-            visible = sheetMode == DetailSheetMode.INFO,
-            enter = slideInVertically(tween(220)) { it } + fadeIn(tween(180)),
-            exit = slideOutVertically(tween(200)) { it } + fadeOut(tween(150)),
-            modifier = Modifier
-                .align(Alignment.BottomCenter)
-                .fillMaxWidth()
-        ) {
+        // 4. MATERIAL 3 MODAL BOTTOM SHEET FOR DETAILS / INFO (swipe down anywhere to dismiss)
+        if (sheetMode == DetailSheetMode.INFO) {
             DetailInfoSheet(
                 screenshot = screenshot,
                 maxSheetHeight = maxSheetHeight,
@@ -851,15 +849,8 @@ fun DetailScreen(
             )
         }
 
-        // 5. NON-BLOCKING HALF-HEIGHT ASK AI SHEET (~54% max height)
-        AnimatedVisibility(
-            visible = sheetMode == DetailSheetMode.ASK_AI,
-            enter = slideInVertically(tween(220)) { it } + fadeIn(tween(180)),
-            exit = slideOutVertically(tween(200)) { it } + fadeOut(tween(150)),
-            modifier = Modifier
-                .align(Alignment.BottomCenter)
-                .fillMaxWidth()
-        ) {
+        // 5. MATERIAL 3 MODAL BOTTOM SHEET FOR ASK AI (swipe down anywhere to dismiss)
+        if (sheetMode == DetailSheetMode.ASK_AI) {
             DetailAskAiSheet(
                 itemId = screenshot.id,
                 isVideo = screenshot.isVideo,
@@ -881,7 +872,7 @@ fun DetailScreen(
             modifier = Modifier
                 .align(Alignment.BottomCenter)
                 .navigationBarsPadding()
-                .padding(bottom = if (sheetMode == DetailSheetMode.NONE) 78.dp else 12.dp)
+                .padding(bottom = if (sheetMode == DetailSheetMode.NONE) 96.dp else 16.dp)
         )
     }
 
@@ -1068,13 +1059,13 @@ private fun DetailBottomActionBar(
                 Modifier
             }
         )
-        .padding(horizontal = 6.dp, vertical = 8.dp)
+        .padding(horizontal = 6.dp, vertical = 12.dp)
         .testTag("detail_bottom_action_bar")
 
     Row(
         modifier = rowModifier,
         horizontalArrangement = if (needsHorizontalScroll) {
-            Arrangement.spacedBy(4.dp)
+            Arrangement.spacedBy(6.dp)
         } else {
             Arrangement.SpaceEvenly
         },
@@ -1146,10 +1137,10 @@ private fun BottomActionItem(
 ) {
     Column(
         modifier = modifier
-            .defaultMinSize(minWidth = 52.dp, minHeight = 56.dp)
-            .clip(RoundedCornerShape(12.dp))
+            .defaultMinSize(minWidth = 54.dp, minHeight = 60.dp)
+            .clip(RoundedCornerShape(14.dp))
             .clickable(onClick = onClick)
-            .padding(horizontal = 2.dp, vertical = 6.dp)
+            .padding(horizontal = 3.dp, vertical = 8.dp)
             .testTag(testTag),
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.Center
@@ -1157,17 +1148,17 @@ private fun BottomActionItem(
         Icon(
             imageVector = icon,
             contentDescription = label,
-            tint = Color(0xFFF8FAFC),
-            modifier = Modifier.size(22.dp)
+            tint = Color(0xFFFFFFFF),
+            modifier = Modifier.size(25.dp)
         )
-        Spacer(modifier = Modifier.height(4.dp))
+        Spacer(modifier = Modifier.height(5.dp))
         Text(
             text = label,
             style = MaterialTheme.typography.labelSmall.copy(
-                fontSize = 10.sp,
-                fontWeight = FontWeight.Medium
+                fontSize = 11.5.sp,
+                fontWeight = FontWeight.SemiBold
             ),
-            color = Color(0xFFE2E8F0),
+            color = Color(0xFFF1F5F9),
             maxLines = 1,
             softWrap = false,
             overflow = TextOverflow.Ellipsis

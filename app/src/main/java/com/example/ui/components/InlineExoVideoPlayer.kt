@@ -388,7 +388,7 @@ fun InlineExoVideoPlayer(
                     .align(Alignment.BottomCenter)
                     .fillMaxWidth()
                     .navigationBarsPadding()
-                    .padding(start = 12.dp, end = 12.dp, bottom = 78.dp)
+                    .padding(start = 12.dp, end = 12.dp, bottom = 96.dp)
             ) {
                 Surface(
                     shape = RoundedCornerShape(18.dp),

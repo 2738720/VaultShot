@@ -1,6 +1,7 @@
 ## What's New
 
-- **Built-in Video Player:** Videos now play right inside VaultShot with Media3 ExoPlayer—complete with play/pause, scrubbing, duration timestamps, and mute controls, plus automatic pause when swiping away or backgrounding the app.
-- **Default Gallery & Viewer Support:** You can now set VaultShot as your default gallery app or open images and videos directly from any app, file manager, or chat.
-- **Searchable System Picture Picker:** When another app asks you to attach a photo or video, pick VaultShot to search your library by OCR text, tags, or category (single and multi-select supported).
-- **Share to VaultShot:** Share one or multiple photos or videos from any app to open a quick "Save to VaultShot" sheet where you can pick a category, add a note, set a self-destruct timer, and index them offline right away.
+- **Unlimited Photo & Video Scanning:** Removed the old 60-item scan limit so VaultShot indexes your entire photo and video library, and fixed the "All Photos / Camera Roll" toggle to immediately kick off a fresh full-device scan (excluding trashed and pending files).
+- **Bigger, High-Contrast Detail Controls:** Gave the Detail bottom action bar a solid dark translucent backdrop with a crisp top divider, larger 25dp icons, and sharper labels so tall screenshots never clash with the buttons.
+- **Swipe Down Anywhere to Dismiss Info Sheet:** Switched the Details and Ask AI panels to native Material 3 modal bottom sheets so pulling down from anywhere on the sheet smoothly closes it.
+- **Selectable OCR Text:** You can now long-press and highlight specific words or lines inside Extracted OCR Text (in addition to the 1-tap Copy All button).
+- **Fixed Offline Translation Downloads:** Added dedicated R8 keep rules for ML Kit Translate, cleaned up download conditions, and surfaced real error messages so offline language packs download reliably in release builds.

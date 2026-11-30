@@ -145,19 +145,25 @@ class TranslationLanguagesViewModel(
                     languageCode = code,
                     requireWifi = requireWifi
                 )
-                downloadedCodes.value = OnDeviceTranslateEngine.getDownloadedLanguageCodes()
                 result.fold(
                     onSuccess = {
+                        // Refresh immediately from RemoteModelManager and ensure UI reflects the new pack
+                        val refreshed = OnDeviceTranslateEngine.getDownloadedLanguageCodes()
+                        downloadedCodes.value = refreshed + code
                         snackbarMessage.value =
                             "Downloaded ${language.displayName} (~${TranslationLanguagesUiState.ESTIMATED_PACK_MB} MB)"
                     },
                     onFailure = { error ->
-                        val hint = if (requireWifi) {
-                            "Connect to Wi-Fi or turn off \"Download over Wi-Fi only\""
+                        downloadedCodes.value = OnDeviceTranslateEngine.getDownloadedLanguageCodes()
+                        val rawError = error.localizedMessage?.takeIf { it.isNotBlank() }
+                            ?: error.message?.takeIf { it.isNotBlank() }
+                            ?: "Download failed"
+                        val wifiSuffix = if (requireWifi) {
+                            " (Wi-Fi only is ON)"
                         } else {
-                            error.message ?: "Check your internet connection"
+                            ""
                         }
-                        snackbarMessage.value = "Could not download ${language.displayName}: $hint"
+                        snackbarMessage.value = "Failed to download ${language.displayName}: $rawError$wifiSuffix"
                     }
                 )
             } finally {

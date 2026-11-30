@@ -28,17 +28,68 @@ jobs:
           java-version: '17'
           distribution: 'temurin'
 
-      - name: Prepare signing keystore
+      - name: Prepare deterministic signing keystore
+        env:
+          SECRET_KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
+          SECRET_STORE_PASSWORD: ${{ secrets.STORE_PASSWORD }}
+          SECRET_KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+          SECRET_KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
         run: |
-          if [ ! -f debug.keystore ]; then
-            if [ -f debug.keystore.base64 ]; then
-              base64 -d debug.keystore.base64 > debug.keystore
-            else
-              keytool -genkeypair -v -keystore debug.keystore -storepass android -alias androiddebugkey -keypass android -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=Android Debug,O=Android,C=US"
+          set -euo pipefail
+          KEYSTORE_FILE="${{ github.workspace }}/my-upload-key.jks"
+
+          if [ -n "$SECRET_KEYSTORE_BASE64" ]; then
+            echo "Using release keystore from GitHub Secret (KEYSTORE_BASE64)."
+            if [ -z "$SECRET_STORE_PASSWORD" ]; then
+              echo "::error::KEYSTORE_BASE64 is configured, but STORE_PASSWORD secret is missing."
+              exit 1
             fi
+            RESOLVED_STORE_PASS="$SECRET_STORE_PASSWORD"
+            RESOLVED_KEY_PASS="${SECRET_KEY_PASSWORD:-$SECRET_STORE_PASSWORD}"
+            RESOLVED_ALIAS="${SECRET_KEY_ALIAS:-upload}"
+
+            printf '%s' "$SECRET_KEYSTORE_BASE64" | tr -d '\r\n ' | base64 -d > "$KEYSTORE_FILE"
+
+            if [ "$RESOLVED_ALIAS" != "upload" ]; then
+              keytool -changealias \
+                -keystore "$KEYSTORE_FILE" \
+                -storepass "$RESOLVED_STORE_PASS" \
+                -alias "$RESOLVED_ALIAS" \
+                -destalias upload \
+                -keypass "$RESOLVED_KEY_PASS"
+            fi
+
+            echo "::add-mask::$RESOLVED_STORE_PASS"
+            echo "::add-mask::$RESOLVED_KEY_PASS"
+          else
+            echo "No KEYSTORE_BASE64 secret configured; decoding committed debug.keystore.base64."
+            if [ ! -f debug.keystore.base64 ]; then
+              echo "::error::debug.keystore.base64 is missing from the repository root. Refusing to generate a random keystore."
+              exit 1
+            fi
+
+            tr -d '\r\n ' < debug.keystore.base64 | base64 -d > debug.keystore
+            cp debug.keystore "$KEYSTORE_FILE"
+            keytool -changealias \
+              -keystore "$KEYSTORE_FILE" \
+              -storepass android \
+              -alias androiddebugkey \
+              -destalias upload \
+              -keypass android
+
+            RESOLVED_STORE_PASS="android"
+            RESOLVED_KEY_PASS="android"
           fi
-          cp debug.keystore my-upload-key.jks
-          keytool -changealias -keystore my-upload-key.jks -storepass android -alias androiddebugkey -destalias upload -keypass android
+
+          # Verify the deterministic signing key alias exists before building
+          keytool -list \
+            -keystore "$KEYSTORE_FILE" \
+            -storepass "$RESOLVED_STORE_PASS" \
+            -alias upload > /dev/null
+
+          echo "KEYSTORE_PATH=$KEYSTORE_FILE" >> "$GITHUB_ENV"
+          echo "STORE_PASSWORD=$RESOLVED_STORE_PASS" >> "$GITHUB_ENV"
+          echo "KEY_PASSWORD=$RESOLVED_KEY_PASS" >> "$GITHUB_ENV"
 
       - name: Compute next semantic version
         run: |
@@ -79,9 +130,9 @@ jobs:
 
       - name: Build Release Split APKs
         env:
-          KEYSTORE_PATH: ${{ github.workspace }}/my-upload-key.jks
-          STORE_PASSWORD: android
-          KEY_PASSWORD: android
+          KEYSTORE_PATH: ${{ env.KEYSTORE_PATH }}
+          STORE_PASSWORD: ${{ env.STORE_PASSWORD }}
+          KEY_PASSWORD: ${{ env.KEY_PASSWORD }}
         run: |
           chmod +x gradlew
           ./gradlew assembleRelease \

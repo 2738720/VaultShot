@@ -214,9 +214,11 @@ class MediaIndexWorker(
 
         /**
          * Enqueues a single unique immediate background indexing job with ExistingWorkPolicy.KEEP
-         * so it continues running across app switches and never duplicates.
+         * by default so it continues running across app switches and never duplicates.
+         * Pass [replaceExisting] = true when toggling media sources (e.g. All Pictures) so a fresh
+         * scan starts immediately with the updated settings.
          */
-        fun enqueueImmediate(context: Context) {
+        fun enqueueImmediate(context: Context, replaceExisting: Boolean = false) {
             ensureChannel(context)
             cancelRequested = false
             val request = OneTimeWorkRequestBuilder<MediaIndexWorker>()
@@ -229,7 +231,7 @@ class MediaIndexWorker(
 
             WorkManager.getInstance(context).enqueueUniqueWork(
                 UNIQUE_WORK_NAME,
-                ExistingWorkPolicy.KEEP,
+                if (replaceExisting) ExistingWorkPolicy.REPLACE else ExistingWorkPolicy.KEEP,
                 request
             )
         }

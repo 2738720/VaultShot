@@ -516,11 +516,12 @@ class ScreenshotRepository(
     }
 
     /**
-     * Enqueues a single unique WorkManager foreground scan (ExistingWorkPolicy.KEEP)
+     * Enqueues a single unique WorkManager foreground scan (ExistingWorkPolicy.KEEP by default)
      * so indexing runs smoothly in the background across app switches without duplicating.
+     * Pass [replaceExisting] = true when media source toggles change to start a fresh scan right away.
      */
-    fun enqueueBackgroundScan() {
-        MediaIndexWorker.enqueueImmediate(context)
+    fun enqueueBackgroundScan(replaceExisting: Boolean = false) {
+        MediaIndexWorker.enqueueImmediate(context, replaceExisting = replaceExisting)
     }
 
     /**

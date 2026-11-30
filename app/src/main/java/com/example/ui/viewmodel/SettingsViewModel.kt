@@ -140,6 +140,17 @@ class SettingsViewModel(
     fun setIndexAllPhotos(enabled: Boolean) {
         viewModelScope.launch {
             repository.updateIndexAllPhotos(enabled)
+            permissionRefreshTrigger.value++
+            if (enabled) {
+                val updatedSettings = uiState.value.settings.copy(indexAllPhotos = true)
+                if (!updatedSettings.hasCompletedInitialSetup) {
+                    repository.completeInitialSetup()
+                }
+                if (repository.hasPermissionForEnabledSources(updatedSettings)) {
+                    repository.enqueueBackgroundScan(replaceExisting = true)
+                    snackbarMessage.value = "Scanning all device photos & videos…"
+                }
+            }
         }
     }
 
@@ -147,6 +158,13 @@ class SettingsViewModel(
         viewModelScope.launch {
             repository.updateIndexVideos(enabled)
             permissionRefreshTrigger.value++
+            if (enabled && repository.hasVideoPermission()) {
+                val updatedSettings = uiState.value.settings.copy(indexVideos = true)
+                if (!updatedSettings.hasCompletedInitialSetup) {
+                    repository.completeInitialSetup()
+                }
+                repository.enqueueBackgroundScan(replaceExisting = true)
+            }
         }
     }
 

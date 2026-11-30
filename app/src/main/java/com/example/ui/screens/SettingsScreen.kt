@@ -877,6 +877,15 @@ fun SettingsScreen(
                     onClick = {
                         showAllPhotosWarning = false
                         viewModel.setIndexAllPhotos(true)
+                        val neededPerms = MediaStoreScreenshotScanner.requiredPermissionsFor(
+                            uiState.settings.copy(indexAllPhotos = true)
+                        )
+                        val missing = neededPerms.filter {
+                            ContextCompat.checkSelfPermission(context, it) != PackageManager.PERMISSION_GRANTED
+                        }
+                        if (missing.isNotEmpty()) {
+                            mediaPermissionLauncher.launch(missing.toTypedArray())
+                        }
                     },
                     modifier = Modifier.testTag("confirm_enable_all_photos_button")
                 ) {

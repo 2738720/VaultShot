@@ -38,16 +38,20 @@ class MediaStoreScreenshotScanner(private val context: Context) {
 
     fun hasPermissionForEnabledSources(settings: VaultSettingsState): Boolean {
         val needsImages = settings.indexScreenshots || settings.indexAllPhotos
-        val needsVideos = settings.indexVideos
+        val needsVideos = settings.indexVideos || settings.indexAllPhotos
         return (needsImages && hasImagePermission()) || (needsVideos && hasVideoPermission())
     }
 
+    /**
+     * Queries ALL matching unindexed images and videos on the device without any artificial cap.
+     * When [includeAllPhotos] is true, drops all Screenshots folder / relative_path filters and
+     * scans every non-trashed, non-pending image and video (where permission is granted).
+     */
     suspend fun scanNewMedia(
         alreadyIndexedUris: Set<String>,
         includeScreenshots: Boolean,
         includeAllPhotos: Boolean,
-        includeVideos: Boolean,
-        limit: Int = 60
+        includeVideos: Boolean
     ): List<MediaScreenshotItem> = withContext(Dispatchers.IO) {
         val combined = mutableListOf<MediaScreenshotItem>()
 
@@ -55,30 +59,33 @@ class MediaStoreScreenshotScanner(private val context: Context) {
             combined.addAll(
                 queryImages(
                     alreadyIndexedUris = alreadyIndexedUris,
-                    includeAllPhotos = includeAllPhotos,
-                    limit = limit
+                    includeAllPhotos = includeAllPhotos
                 )
             )
         }
 
-        if (includeVideos && hasVideoPermission()) {
+        if ((includeVideos || includeAllPhotos) && hasVideoPermission()) {
             combined.addAll(
-                queryVideos(
-                    alreadyIndexedUris = alreadyIndexedUris,
-                    limit = limit
-                )
+                queryVideos(alreadyIndexedUris = alreadyIndexedUris)
             )
         }
 
-        combined
-            .sortedByDescending { it.capturedAtMillis }
-            .take(limit)
+        combined.sortedByDescending { it.capturedAtMillis }
+    }
+
+    private fun buildActiveMediaFilter(): String? {
+        return when {
+            Build.VERSION.SDK_INT >= Build.VERSION_CODES.R ->
+                "${MediaStore.MediaColumns.IS_TRASHED} = 0 AND ${MediaStore.MediaColumns.IS_PENDING} = 0"
+            Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q ->
+                "${MediaStore.MediaColumns.IS_PENDING} = 0"
+            else -> null
+        }
     }
 
     private fun queryImages(
         alreadyIndexedUris: Set<String>,
-        includeAllPhotos: Boolean,
-        limit: Int
+        includeAllPhotos: Boolean
     ): List<MediaScreenshotItem> {
         val results = mutableListOf<MediaScreenshotItem>()
         val collection = MediaStore.Images.Media.EXTERNAL_CONTENT_URI
@@ -101,17 +108,25 @@ class MediaStoreScreenshotScanner(private val context: Context) {
             }
         }.toTypedArray()
 
+        val activeFilter = buildActiveMediaFilter()
         val selection: String?
         val selectionArgs: Array<String>?
+
         if (includeAllPhotos) {
-            selection = null
+            selection = activeFilter
             selectionArgs = null
-        } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            selection = "${MediaStore.Images.Media.RELATIVE_PATH} LIKE ? OR ${MediaStore.Images.Media.DISPLAY_NAME} LIKE ?"
-            selectionArgs = arrayOf("%Screenshots%", "%Screenshot%")
         } else {
-            @Suppress("DEPRECATION")
-            selection = "${MediaStore.Images.Media.DATA} LIKE ? OR ${MediaStore.Images.Media.DISPLAY_NAME} LIKE ?"
+            val screenshotClause = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                "(${MediaStore.Images.Media.RELATIVE_PATH} LIKE ? OR ${MediaStore.Images.Media.DISPLAY_NAME} LIKE ?)"
+            } else {
+                @Suppress("DEPRECATION")
+                "(${MediaStore.Images.Media.DATA} LIKE ? OR ${MediaStore.Images.Media.DISPLAY_NAME} LIKE ?)"
+            }
+            selection = if (activeFilter != null) {
+                "$activeFilter AND $screenshotClause"
+            } else {
+                screenshotClause
+            }
             selectionArgs = arrayOf("%Screenshots%", "%Screenshot%")
         }
 
@@ -132,7 +147,7 @@ class MediaStoreScreenshotScanner(private val context: Context) {
                 val heightCol = cursor.getColumnIndexOrThrow(MediaStore.Images.Media.HEIGHT)
                 val sizeCol = cursor.getColumnIndex(MediaStore.Images.Media.SIZE)
 
-                while (cursor.moveToNext() && results.size < limit) {
+                while (cursor.moveToNext()) {
                     val id = cursor.getLong(idCol)
                     val uri = ContentUris.withAppendedId(collection, id).toString()
                     if (uri in alreadyIndexedUris) continue
@@ -164,8 +179,7 @@ class MediaStoreScreenshotScanner(private val context: Context) {
     }
 
     private fun queryVideos(
-        alreadyIndexedUris: Set<String>,
-        limit: Int
+        alreadyIndexedUris: Set<String>
     ): List<MediaScreenshotItem> {
         val results = mutableListOf<MediaScreenshotItem>()
         val collection = MediaStore.Video.Media.EXTERNAL_CONTENT_URI
@@ -180,13 +194,14 @@ class MediaStoreScreenshotScanner(private val context: Context) {
             MediaStore.Video.Media.SIZE
         )
 
+        val selection = buildActiveMediaFilter()
         val sortOrder = "${MediaStore.Video.Media.DATE_ADDED} DESC"
 
         runCatching {
             context.contentResolver.query(
                 collection,
                 projection,
-                null,
+                selection,
                 null,
                 sortOrder
             )?.use { cursor ->
@@ -198,7 +213,7 @@ class MediaStoreScreenshotScanner(private val context: Context) {
                 val heightCol = cursor.getColumnIndexOrThrow(MediaStore.Video.Media.HEIGHT)
                 val sizeCol = cursor.getColumnIndex(MediaStore.Video.Media.SIZE)
 
-                while (cursor.moveToNext() && results.size < limit) {
+                while (cursor.moveToNext()) {
                     val id = cursor.getLong(idCol)
                     val uri = ContentUris.withAppendedId(collection, id).toString()
                     if (uri in alreadyIndexedUris) continue
@@ -252,7 +267,7 @@ class MediaStoreScreenshotScanner(private val context: Context) {
             if (settings.indexScreenshots || settings.indexAllPhotos) {
                 perms.add(requiredMediaPermission())
             }
-            if (settings.indexVideos) {
+            if (settings.indexVideos || settings.indexAllPhotos) {
                 perms.add(requiredVideoPermission())
             }
             if (perms.isEmpty()) {
