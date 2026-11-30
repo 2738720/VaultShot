@@ -1,8 +1,11 @@
 package com.example.data.repository
 
 import android.content.Context
+import android.graphics.BitmapFactory
+import android.media.MediaMetadataRetriever
 import android.net.Uri
 import android.provider.OpenableColumns
+import android.webkit.MimeTypeMap
 import com.example.data.local.ScreenshotDao
 import com.example.data.local.ScreenshotEntity
 import com.example.data.model.ScreenshotCategory
@@ -99,8 +102,15 @@ class ScreenshotRepository(
     private val _detailBrowseIds = MutableStateFlow<List<Long>>(emptyList())
     val detailBrowseIds: StateFlow<List<Long>> = _detailBrowseIds.asStateFlow()
 
+    private val _transientExternalItem = MutableStateFlow<ScreenshotEntity?>(null)
+    val transientExternalItem: StateFlow<ScreenshotEntity?> = _transientExternalItem.asStateFlow()
+
     fun setDetailBrowseIds(ids: List<Long>) {
         _detailBrowseIds.value = ids
+    }
+
+    fun clearTransientExternalItem() {
+        _transientExternalItem.value = null
     }
 
     fun modelsDirectory(): File = File(context.filesDir, "models").apply { mkdirs() }
@@ -165,7 +175,313 @@ class ScreenshotRepository(
         freedBytes
     }
 
-    fun observeById(id: Long): Flow<ScreenshotEntity?> = dao.observeById(id)
+    fun observeById(id: Long): Flow<ScreenshotEntity?> {
+        return if (id == EXTERNAL_VIEW_ITEM_ID) {
+            transientExternalItem
+        } else {
+            dao.observeById(id)
+        }
+    }
+
+    suspend fun resolveOrCreateExternalViewItem(
+        uri: Uri,
+        mimeType: String?
+    ): ScreenshotEntity = withContext(Dispatchers.IO) {
+        val uriString = uri.toString()
+        val existing = dao.getByContentUri(uriString)
+        if (existing != null) {
+            _transientExternalItem.value = null
+            return@withContext existing
+        }
+
+        val resolvedMime = mimeType?.takeIf { it.isNotBlank() && !it.endsWith("/*") }
+            ?: runCatching { context.contentResolver.getType(uri) }.getOrNull()
+        val displayName = resolveDisplayName(uri) ?: "External Media"
+        val isVideo = isVideoMedia(uri, resolvedMime, displayName)
+        val fileSize = resolveFileSize(uri)
+        val now = System.currentTimeMillis()
+
+        var width = 1080
+        var height = 1920
+        var durationMillis: Long? = null
+
+        if (isVideo) {
+            val retriever = MediaMetadataRetriever()
+            runCatching {
+                retriever.setDataSource(context, uri)
+                durationMillis = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)
+                    ?.toLongOrNull()
+                width = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_WIDTH)
+                    ?.toIntOrNull() ?: width
+                height = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_HEIGHT)
+                    ?.toIntOrNull() ?: height
+            }
+            runCatching { retriever.release() }
+        } else {
+            runCatching {
+                context.contentResolver.openInputStream(uri)?.use { stream ->
+                    val opts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                    BitmapFactory.decodeStream(stream, null, opts)
+                    if (opts.outWidth > 0 && opts.outHeight > 0) {
+                        width = opts.outWidth
+                        height = opts.outHeight
+                    }
+                }
+            }
+        }
+
+        val transient = ScreenshotEntity(
+            id = EXTERNAL_VIEW_ITEM_ID,
+            contentUri = uriString,
+            displayName = displayName,
+            capturedAtMillis = now,
+            indexedAtMillis = now,
+            ocrText = "",
+            aiSummary = if (isVideo) "Opened video: $displayName" else "Opened image: $displayName",
+            category = ScreenshotCategory.OTHER.name,
+            tags = if (isVideo) "video, external" else "external",
+            mediaType = if (isVideo) ScreenshotEntity.MEDIA_TYPE_VIDEO else ScreenshotEntity.MEDIA_TYPE_IMAGE,
+            durationMillis = durationMillis,
+            width = width,
+            height = height,
+            fileSizeBytes = fileSize
+        )
+        _transientExternalItem.value = transient
+        transient
+    }
+
+    /**
+     * Copies incoming shared URI(s) into app-private persistent storage (shared_media/),
+     * runs fast on-device ML Kit OCR + Image Labeling + Barcode/QR + dHash + heuristics
+     * (never LiteRT-LM), applies the user's chosen category, optional note, and self-destruct
+     * timer, and saves them directly into Room.
+     */
+    suspend fun saveSharedMediaToVault(
+        uris: List<Uri>,
+        category: ScreenshotCategory,
+        customNote: String,
+        selfDestructPreset: SelfDestructPreset
+    ): List<Long> = withContext(Dispatchers.IO) {
+        if (uris.isEmpty()) return@withContext emptyList()
+        val sharedDir = sharedMediaDirectory()
+        val currentSettings = preferences.settingsFlow.first()
+        val defaultLead = currentSettings.defaultReminderLeadHours
+        val keyframeExtractor = VideoKeyframeExtractor(context)
+        val savedIds = mutableListOf<Long>()
+
+        uris.forEachIndexed { index, incomingUri ->
+            val resolvedMime = runCatching { context.contentResolver.getType(incomingUri) }.getOrNull()
+            val rawName = resolveDisplayName(incomingUri)
+            val isVideo = isVideoMedia(incomingUri, resolvedMime, rawName)
+            val ext = resolveExtension(rawName, resolvedMime, isVideo)
+            val cleanBase = (rawName?.substringBeforeLast('.') ?: "shared_${System.currentTimeMillis()}")
+                .replace(Regex("[^A-Za-z0-9._-]"), "_")
+                .take(48)
+                .ifBlank { "shared_media" }
+            val uniqueFileName = "${cleanBase}_${System.currentTimeMillis()}_$index.$ext"
+            val destFile = File(sharedDir, uniqueFileName)
+
+            val copied = runCatching {
+                context.contentResolver.openInputStream(incomingUri)?.use { input ->
+                    FileOutputStream(destFile).use { output ->
+                        input.copyTo(output, bufferSize = 64 * 1024)
+                    }
+                } != null && destFile.exists() && destFile.length() > 0L
+            }.getOrDefault(false)
+
+            if (!copied) {
+                if (destFile.exists()) destFile.delete()
+                return@forEachIndexed
+            }
+
+            val persistedUri = Uri.fromFile(destFile).toString()
+            val displayName = rawName?.takeIf { it.isNotBlank() } ?: uniqueFileName
+            val now = System.currentTimeMillis()
+            val fileSize = destFile.length()
+            val selfDestructAtMillis = selfDestructPreset.durationMillis?.let { now + it }
+            val trimmedNote = customNote.trim()
+
+            if (isVideo) {
+                val keyframe = keyframeExtractor.extractKeyframe(persistedUri, null)
+                var ocrText = ""
+                var visualLabelList = emptyList<String>()
+                var barcodeSummary = DetectedBarcodeSummary()
+                var perceptualHash: Long? = null
+                if (keyframe != null) {
+                    try {
+                        ocrText = ocrEngine.extractText(keyframe.bitmap)
+                        visualLabelList = imageLabeler.extractLabels(keyframe.bitmap)
+                        barcodeSummary = BarcodePassScanner.detectSummary(keyframe.bitmap)
+                        perceptualHash = PerceptualHasher.computeDHash(keyframe.bitmap)
+                    } finally {
+                        keyframe.bitmap.recycle()
+                    }
+                }
+                val resolvedDuration = keyframe?.durationMillis ?: 0L
+                val combinedOcr = buildString {
+                    if (ocrText.isNotBlank()) append(ocrText)
+                    if (barcodeSummary.detectedText.isNotBlank() &&
+                        !ocrText.contains(barcodeSummary.detectedText, ignoreCase = true)
+                    ) {
+                        if (isNotEmpty()) append('\n')
+                        append(barcodeSummary.detectedText)
+                    }
+                }
+                val analysis = heuristicAnalyzer.analyze(
+                    ocrText = combinedOcr.ifBlank { trimmedNote.ifBlank { displayName } },
+                    displayName = displayName,
+                    capturedAtMillis = now
+                )
+                val summary = when {
+                    trimmedNote.isNotBlank() -> trimmedNote
+                    combinedOcr.isNotBlank() -> analysis.summary
+                    visualLabelList.isNotEmpty() ->
+                        "Shared video — ${visualLabelList.take(3).joinToString(", ")}"
+                    else -> "Shared video: $displayName"
+                }
+                val mergedTags = buildList {
+                    add("video")
+                    add("shared")
+                    addAll(barcodeSummary.tags)
+                    addAll(analysis.tags)
+                    addAll(visualLabelList.take(4))
+                }.distinct().take(10)
+                val sensitive = SensitiveContentClassifier.evaluate(
+                    ocrText = combinedOcr,
+                    displayName = displayName,
+                    summary = summary
+                ).isSensitive
+
+                val entity = ScreenshotEntity(
+                    contentUri = persistedUri,
+                    displayName = displayName,
+                    capturedAtMillis = now,
+                    indexedAtMillis = now,
+                    ocrText = combinedOcr,
+                    aiSummary = summary,
+                    category = category.name,
+                    tags = mergedTags.joinToString(", "),
+                    expirationDateMillis = analysis.expirationDateMillis,
+                    expirationLabel = analysis.expirationLabel,
+                    reminderEnabled = false,
+                    reminderLeadHours = defaultLead,
+                    isArchived = false,
+                    analyzedByLlm = false,
+                    width = keyframe?.width ?: 1080,
+                    height = keyframe?.height ?: 1920,
+                    mediaType = ScreenshotEntity.MEDIA_TYPE_VIDEO,
+                    durationMillis = resolvedDuration,
+                    thumbnailUri = keyframe?.thumbnailUri,
+                    isSensitive = sensitive,
+                    lifespanType = selfDestructPreset.lifespan.name,
+                    selfDestructAtMillis = selfDestructAtMillis,
+                    fileSizeBytes = fileSize,
+                    visualLabels = visualLabelList.joinToString(", "),
+                    perceptualHash = perceptualHash
+                )
+                val insertedId = dao.upsert(entity)
+                if (insertedId > 0L) savedIds.add(insertedId)
+            } else {
+                var width = 1080
+                var height = 1920
+                runCatching {
+                    val opts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                    BitmapFactory.decodeFile(destFile.absolutePath, opts)
+                    if (opts.outWidth > 0 && opts.outHeight > 0) {
+                        width = opts.outWidth
+                        height = opts.outHeight
+                    }
+                }
+
+                val fastBitmap = RedactionRenderer.loadNormalizedBitmap(
+                    context = context,
+                    contentUri = persistedUri,
+                    maxDimension = FAST_INDEX_MAX_DIMENSION
+                )
+                var ocrText = ""
+                var visualLabelList = emptyList<String>()
+                var barcodeSummary = DetectedBarcodeSummary()
+                var perceptualHash: Long? = null
+                if (fastBitmap != null) {
+                    try {
+                        ocrText = ocrEngine.extractText(fastBitmap)
+                        visualLabelList = imageLabeler.extractLabels(fastBitmap)
+                        barcodeSummary = BarcodePassScanner.detectSummary(fastBitmap)
+                        perceptualHash = PerceptualHasher.computeDHash(fastBitmap)
+                    } finally {
+                        if (!fastBitmap.isRecycled) fastBitmap.recycle()
+                    }
+                }
+
+                val combinedOcr = buildString {
+                    if (ocrText.isNotBlank()) append(ocrText)
+                    if (barcodeSummary.detectedText.isNotBlank() &&
+                        !ocrText.contains(barcodeSummary.detectedText, ignoreCase = true)
+                    ) {
+                        if (isNotEmpty()) append('\n')
+                        append(barcodeSummary.detectedText)
+                    }
+                }
+                val analysis = heuristicAnalyzer.analyze(
+                    ocrText = combinedOcr.ifBlank { trimmedNote },
+                    displayName = displayName,
+                    capturedAtMillis = now
+                )
+                val summary = when {
+                    trimmedNote.isNotBlank() -> trimmedNote
+                    combinedOcr.isBlank() && visualLabelList.isNotEmpty() ->
+                        "Shared photo showing ${visualLabelList.take(4).joinToString(", ")}"
+                    else -> analysis.summary
+                }
+                val mergedTags = buildList {
+                    add("shared")
+                    addAll(barcodeSummary.tags)
+                    addAll(analysis.tags)
+                    addAll(visualLabelList.take(4))
+                }.distinct().take(10)
+                val sensitive = SensitiveContentClassifier.evaluate(
+                    ocrText = combinedOcr,
+                    displayName = displayName,
+                    summary = summary
+                ).isSensitive
+
+                val entity = ScreenshotEntity(
+                    contentUri = persistedUri,
+                    displayName = displayName,
+                    capturedAtMillis = now,
+                    indexedAtMillis = now,
+                    ocrText = combinedOcr,
+                    aiSummary = summary,
+                    category = category.name,
+                    tags = mergedTags.joinToString(", "),
+                    expirationDateMillis = analysis.expirationDateMillis,
+                    expirationLabel = analysis.expirationLabel,
+                    reminderEnabled = false,
+                    reminderLeadHours = defaultLead,
+                    isArchived = false,
+                    analyzedByLlm = false,
+                    width = width,
+                    height = height,
+                    mediaType = ScreenshotEntity.MEDIA_TYPE_IMAGE,
+                    durationMillis = null,
+                    thumbnailUri = null,
+                    isSensitive = sensitive,
+                    lifespanType = selfDestructPreset.lifespan.name,
+                    selfDestructAtMillis = selfDestructAtMillis,
+                    fileSizeBytes = fileSize,
+                    visualLabels = visualLabelList.joinToString(", "),
+                    perceptualHash = perceptualHash
+                )
+                val insertedId = dao.upsert(entity)
+                if (insertedId > 0L) savedIds.add(insertedId)
+            }
+        }
+
+        if (savedIds.isNotEmpty()) {
+            VaultShotWidgetUpdater.requestRefreshAll(context)
+        }
+        savedIds
+    }
 
     suspend fun getScreenshotsByIds(ids: List<Long>): List<ScreenshotEntity> = withContext(Dispatchers.IO) {
         if (ids.isEmpty()) return@withContext emptyList()
@@ -816,6 +1132,7 @@ class ScreenshotRepository(
             ReminderScheduler.cancelReminder(context, id)
             keyframeExtractor.deleteCachedThumbnail(entity?.thumbnailUri)
             lockboxStorage.deleteLockboxFile(entity?.lockboxPath)
+            deleteSharedMediaFileIfOwned(entity?.contentUri)
         }
         dao.deleteByIds(ids)
         VaultShotWidgetUpdater.requestRefreshAll(context)
@@ -862,6 +1179,7 @@ class ScreenshotRepository(
         ReminderScheduler.cancelReminder(context, id)
         VideoKeyframeExtractor(context).deleteCachedThumbnail(current?.thumbnailUri)
         lockboxStorage.deleteLockboxFile(current?.lockboxPath)
+        deleteSharedMediaFileIfOwned(current?.contentUri)
         dao.deleteById(id)
         VaultShotWidgetUpdater.requestRefreshAll(context)
     }
@@ -1105,6 +1423,54 @@ class ScreenshotRepository(
         aiAnalyzer.setLowRamMode(enabled)
     }
 
+    private fun sharedMediaDirectory(): File = File(context.filesDir, "shared_media").apply { mkdirs() }
+
+    private fun deleteSharedMediaFileIfOwned(contentUri: String?) {
+        if (contentUri.isNullOrBlank()) return
+        val parsed = runCatching { Uri.parse(contentUri) }.getOrNull() ?: return
+        if (parsed.scheme == "file") {
+            val filePath = parsed.path ?: return
+            val sharedDirPath = File(context.filesDir, "shared_media").absolutePath
+            if (filePath.startsWith(sharedDirPath)) {
+                runCatching { File(filePath).delete() }
+            }
+        }
+    }
+
+    private fun isVideoMedia(uri: Uri, mimeType: String?, displayName: String?): Boolean {
+        if (mimeType?.startsWith("video/", ignoreCase = true) == true) return true
+        if (mimeType?.startsWith("image/", ignoreCase = true) == true) return false
+        val nameLower = (displayName ?: uri.lastPathSegment ?: "").lowercase()
+        return nameLower.endsWith(".mp4") ||
+            nameLower.endsWith(".mkv") ||
+            nameLower.endsWith(".mov") ||
+            nameLower.endsWith(".webm") ||
+            nameLower.endsWith(".3gp") ||
+            nameLower.endsWith(".m4v")
+    }
+
+    private fun resolveExtension(displayName: String?, mimeType: String?, isVideo: Boolean): String {
+        val fromName = displayName?.substringAfterLast('.', "")
+            ?.lowercase()
+            ?.filter(Char::isLetterOrDigit)
+            ?.takeIf { it.length in 2..5 }
+        if (fromName != null) return fromName
+        val fromMime = mimeType?.let { MimeTypeMap.getSingleton().getExtensionFromMimeType(it) }
+            ?.lowercase()
+            ?.takeIf { it.isNotBlank() }
+        if (fromMime != null) return fromMime
+        return if (isVideo) "mp4" else "jpg"
+    }
+
+    private fun resolveFileSize(uri: Uri): Long {
+        return runCatching {
+            context.contentResolver.query(uri, arrayOf(OpenableColumns.SIZE), null, null, null)
+                ?.use { cursor ->
+                    if (cursor.moveToFirst() && !cursor.isNull(0)) cursor.getLong(0) else 0L
+                } ?: 0L
+        }.getOrDefault(0L)
+    }
+
     private fun resolveDisplayName(uri: Uri): String? {
         return runCatching {
             context.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)
@@ -1116,5 +1482,6 @@ class ScreenshotRepository(
 
     companion object {
         private const val FAST_INDEX_MAX_DIMENSION = 1400
+        const val EXTERNAL_VIEW_ITEM_ID = -1001L
     }
 }

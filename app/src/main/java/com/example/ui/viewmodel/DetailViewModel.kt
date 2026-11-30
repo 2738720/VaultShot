@@ -218,8 +218,35 @@ class DetailViewModel(
     )
 
     fun setActiveItem(id: Long) {
-        if (id > 0L && activeItemId.value != id) {
+        if ((id > 0L || id == ScreenshotRepository.EXTERNAL_VIEW_ITEM_ID) && activeItemId.value != id) {
             activeItemId.value = id
+        }
+    }
+
+    fun saveExternalToVault() {
+        val current = uiState.value.screenshot ?: return
+        if (current.id != ScreenshotRepository.EXTERNAL_VIEW_ITEM_ID) return
+        viewModelScope.launch {
+            isReanalyzing.value = true
+            try {
+                val savedIds = repository.saveSharedMediaToVault(
+                    uris = listOf(android.net.Uri.parse(current.contentUri)),
+                    category = ScreenshotCategory.OTHER,
+                    customNote = "",
+                    selfDestructPreset = SelfDestructPreset.NEVER
+                )
+                val newId = savedIds.firstOrNull()
+                if (newId != null && newId > 0L) {
+                    repository.setDetailBrowseIds(listOf(newId))
+                    activeItemId.value = newId
+                    repository.clearTransientExternalItem()
+                    snackbarMessage.value = "Saved & indexed in VaultShot"
+                } else {
+                    snackbarMessage.value = "Could not save this file to VaultShot"
+                }
+            } finally {
+                isReanalyzing.value = false
+            }
         }
     }
 

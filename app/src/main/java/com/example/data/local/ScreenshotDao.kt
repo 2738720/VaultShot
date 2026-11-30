@@ -46,6 +46,9 @@ interface ScreenshotDao {
     @Query("SELECT * FROM screenshots WHERE id = :id LIMIT 1")
     suspend fun getById(id: Long): ScreenshotEntity?
 
+    @Query("SELECT * FROM screenshots WHERE content_uri = :contentUri LIMIT 1")
+    suspend fun getByContentUri(contentUri: String): ScreenshotEntity?
+
     @Query("SELECT * FROM screenshots WHERE id IN (:ids)")
     suspend fun getByIds(ids: List<Long>): List<ScreenshotEntity>
 

@@ -1,6 +1,9 @@
 package com.example
 
+import android.app.Activity
+import android.content.ClipData
 import android.content.Intent
+import android.net.Uri
 import android.os.Bundle
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
@@ -8,6 +11,8 @@ import androidx.compose.runtime.getValue
 import androidx.fragment.app.FragmentActivity
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.data.preferences.VaultSettingsState
+import com.example.domain.intents.IncomingIntentParser
+import com.example.domain.intents.IncomingSystemIntent
 import com.example.ui.navigation.VaultShotApp
 import com.example.ui.theme.VaultShotTheme
 import com.example.widget.WidgetDeepLinkRequest
@@ -17,12 +22,14 @@ import kotlinx.coroutines.flow.MutableStateFlow
 class MainActivity : FragmentActivity() {
 
     private val pendingDeepLink = MutableStateFlow<WidgetDeepLinkRequest?>(null)
+    private val pendingSystemIntent = MutableStateFlow<IncomingSystemIntent?>(null)
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
 
         pendingDeepLink.value = WidgetDeepLinks.parseIntent(intent)
+        pendingSystemIntent.value = IncomingIntentParser.parse(intent)
 
         val container = (application as VaultShotApplication).container
 
@@ -30,6 +37,7 @@ class MainActivity : FragmentActivity() {
             val settings by container.preferences.settingsFlow
                 .collectAsStateWithLifecycle(initialValue = VaultSettingsState())
             val deepLink by pendingDeepLink.collectAsStateWithLifecycle()
+            val systemIntent by pendingSystemIntent.collectAsStateWithLifecycle()
 
             VaultShotTheme(
                 darkTheme = settings.darkModeEnabled,
@@ -38,7 +46,11 @@ class MainActivity : FragmentActivity() {
                 VaultShotApp(
                     container = container,
                     deepLinkRequest = deepLink,
-                    onConsumeDeepLink = { pendingDeepLink.value = null }
+                    onConsumeDeepLink = { pendingDeepLink.value = null },
+                    incomingSystemIntent = systemIntent,
+                    onConsumeSystemIntent = { pendingSystemIntent.value = null },
+                    onReturnPickedMedia = { uris -> returnPickedMediaResult(uris) },
+                    onCancelPicker = { cancelPickerResult() }
                 )
             }
         }
@@ -50,5 +62,35 @@ class MainActivity : FragmentActivity() {
         WidgetDeepLinks.parseIntent(intent)?.let { request ->
             pendingDeepLink.value = request
         }
+        IncomingIntentParser.parse(intent)?.let { sysIntent ->
+            pendingSystemIntent.value = sysIntent
+        }
+    }
+
+    private fun returnPickedMediaResult(uris: List<Uri>) {
+        if (uris.isEmpty()) {
+            cancelPickerResult()
+            return
+        }
+        val resultIntent = Intent().apply {
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            if (uris.size == 1) {
+                data = uris.first()
+                clipData = ClipData.newRawUri("VaultShot", uris.first())
+            } else {
+                val clip = ClipData.newRawUri("VaultShot", uris.first())
+                uris.drop(1).forEach { uri ->
+                    clip.addItem(ClipData.Item(uri))
+                }
+                clipData = clip
+            }
+        }
+        setResult(Activity.RESULT_OK, resultIntent)
+        finish()
+    }
+
+    private fun cancelPickerResult() {
+        setResult(Activity.RESULT_CANCELED)
+        finish()
     }
 }

@@ -27,12 +27,15 @@ import androidx.compose.material3.NavigationRail
 import androidx.compose.material3.NavigationRailItem
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
+import android.net.Uri
 import android.widget.Toast
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -71,13 +74,18 @@ import com.example.ui.viewmodel.LockboxViewModel
 import com.example.ui.viewmodel.ModelManagerViewModel
 import com.example.ui.viewmodel.RedactionViewModel
 import com.example.ui.viewmodel.SettingsViewModel
+import com.example.data.repository.ScreenshotRepository
+import com.example.domain.intents.IncomingSystemIntent
 import com.example.domain.media.MediaClipboardHelper
+import com.example.ui.components.SaveSharedMediaSheet
+import com.example.ui.screens.MediaPickerScreen
 import com.example.ui.viewmodel.SmartCropViewModel
 import com.example.ui.viewmodel.SmartTranslateViewModel
 import com.example.ui.viewmodel.TranslationLanguagesViewModel
 import com.example.ui.viewmodel.VaultViewModel
 import com.example.widget.WidgetDeepLinkRequest
 import com.example.widget.WidgetDeepLinkTarget
+import kotlinx.coroutines.launch
 import kotlinx.serialization.Serializable
 
 @Serializable
@@ -162,13 +170,22 @@ private val TOP_LEVEL_DESTINATIONS = listOf(
 fun VaultShotApp(
     container: AppContainer,
     deepLinkRequest: WidgetDeepLinkRequest? = null,
-    onConsumeDeepLink: () -> Unit = {}
+    onConsumeDeepLink: () -> Unit = {},
+    incomingSystemIntent: IncomingSystemIntent? = null,
+    onConsumeSystemIntent: () -> Unit = {},
+    onReturnPickedMedia: (List<Uri>) -> Unit = {},
+    onCancelPicker: () -> Unit = {}
 ) {
     val navController = rememberNavController()
     val context = LocalContext.current
+    val coroutineScope = rememberCoroutineScope()
     val backStackEntry by navController.currentBackStackEntryAsState()
     val currentDestination = backStackEntry?.destination
     var searchFocusNonce by remember { mutableIntStateOf(0) }
+
+    var activePickerRequest by remember { mutableStateOf<IncomingSystemIntent.PickMedia?>(null) }
+    var activeShareRequest by remember { mutableStateOf<IncomingSystemIntent.ShareToVault?>(null) }
+    var isSavingSharedMedia by remember { mutableStateOf(false) }
 
     val expiringItems by container.repository.expiringScreenshots
         .collectAsStateWithLifecycle(initialValue = emptyList())
@@ -255,6 +272,58 @@ fun VaultShotApp(
             }
         }
         onConsumeDeepLink()
+    }
+
+    LaunchedEffect(incomingSystemIntent?.nonce) {
+        val sysIntent = incomingSystemIntent ?: return@LaunchedEffect
+        when (sysIntent) {
+            is IncomingSystemIntent.ViewMedia -> {
+                activePickerRequest = null
+                val resolved = container.repository.resolveOrCreateExternalViewItem(
+                    uri = sysIntent.uri,
+                    mimeType = sysIntent.mimeType
+                )
+                if (resolved.id == ScreenshotRepository.EXTERNAL_VIEW_ITEM_ID) {
+                    container.repository.setDetailBrowseIds(listOf(resolved.id))
+                } else {
+                    container.repository.setDetailBrowseIds(emptyList())
+                }
+                navController.navigate(DetailRoute(resolved.id)) {
+                    launchSingleTop = true
+                }
+                onConsumeSystemIntent()
+            }
+
+            is IncomingSystemIntent.PickMedia -> {
+                activePickerRequest = sysIntent
+                onConsumeSystemIntent()
+            }
+
+            is IncomingSystemIntent.ShareToVault -> {
+                activePickerRequest = null
+                activeShareRequest = sysIntent
+                onConsumeSystemIntent()
+            }
+        }
+    }
+
+    // Dedicated clean Picker Mode for ACTION_PICK / ACTION_GET_CONTENT
+    val pickerMode = activePickerRequest
+    if (pickerMode != null) {
+        MediaPickerScreen(
+            repository = container.repository,
+            allowMultiple = pickerMode.allowMultiple,
+            mimeType = pickerMode.mimeType,
+            onMediaPicked = { uris ->
+                activePickerRequest = null
+                onReturnPickedMedia(uris)
+            },
+            onCancel = {
+                activePickerRequest = null
+                onCancelPicker()
+            }
+        )
+        return
     }
 
     BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
@@ -568,6 +637,59 @@ fun VaultShotApp(
                     }
                 }
             }
+        }
+
+        // Quick "Save to VaultShot" bottom sheet for ACTION_SEND / ACTION_SEND_MULTIPLE
+        val shareRequest = activeShareRequest
+        if (shareRequest != null) {
+            SaveSharedMediaSheet(
+                uris = shareRequest.uris,
+                initialNote = shareRequest.sharedText.orEmpty(),
+                isSaving = isSavingSharedMedia,
+                onSave = { category, note, selfDestruct ->
+                    if (!isSavingSharedMedia) {
+                        isSavingSharedMedia = true
+                        coroutineScope.launch {
+                            try {
+                                val savedIds = container.repository.saveSharedMediaToVault(
+                                    uris = shareRequest.uris,
+                                    category = category,
+                                    customNote = note,
+                                    selfDestructPreset = selfDestruct
+                                )
+                                activeShareRequest = null
+                                if (savedIds.isNotEmpty()) {
+                                    val msg = if (savedIds.size == 1) {
+                                        "Saved & indexed in VaultShot"
+                                    } else {
+                                        "Saved & indexed ${savedIds.size} items in VaultShot"
+                                    }
+                                    Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
+                                    if (savedIds.size == 1) {
+                                        container.repository.setDetailBrowseIds(savedIds)
+                                        navController.navigate(DetailRoute(savedIds.first()))
+                                    } else {
+                                        navigateTopLevel(VaultRoute)
+                                    }
+                                } else {
+                                    Toast.makeText(
+                                        context,
+                                        "Unable to save shared media",
+                                        Toast.LENGTH_SHORT
+                                    ).show()
+                                }
+                            } finally {
+                                isSavingSharedMedia = false
+                            }
+                        }
+                    }
+                },
+                onDismiss = {
+                    if (!isSavingSharedMedia) {
+                        activeShareRequest = null
+                    }
+                }
+            )
         }
     }
 }

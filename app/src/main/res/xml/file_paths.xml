@@ -12,4 +12,7 @@
     <files-path
         name="lockbox"
         path="lockbox/" />
+    <files-path
+        name="shared_media"
+        path="shared_media/" />
 </paths>

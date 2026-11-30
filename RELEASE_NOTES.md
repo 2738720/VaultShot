@@ -1,5 +1,6 @@
 ## What's New
 
-- Swipe left and right directly inside the photo viewer to move through your screenshots, photos, and videos in your current Vault filter or search order.
-- Redesigned the Detail screen into a cleaner, Google Photos-style dark canvas — tap the photo for full screen, with a minimal top bar (Back, tappable Category chip, and a single Lockbox/Archive/Delete menu) and a single pinned bottom bar for Share Safe, Smart Crop, Translate, Copy, Ask AI, and Info.
-- Replaced the crowded full-screen drawer with sleek half-height Info and Ask AI sheets so you can still see the photo at the top while reading OCR text, setting self-destruct timers, generating an AI summary on demand, or asking questions.
+- **Built-in Video Player:** Videos now play right inside VaultShot with Media3 ExoPlayer—complete with play/pause, scrubbing, duration timestamps, and mute controls, plus automatic pause when swiping away or backgrounding the app.
+- **Default Gallery & Viewer Support:** You can now set VaultShot as your default gallery app or open images and videos directly from any app, file manager, or chat.
+- **Searchable System Picture Picker:** When another app asks you to attach a photo or video, pick VaultShot to search your library by OCR text, tags, or category (single and multi-select supported).
+- **Share to VaultShot:** Share one or multiple photos or videos from any app to open a quick "Save to VaultShot" sheet where you can pick a category, add a note, set a self-destruct timer, and index them offline right away.

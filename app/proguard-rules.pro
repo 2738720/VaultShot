@@ -74,6 +74,12 @@
 -dontwarn org.tensorflow.**
 
 # =====================================================================
+# Media3 ExoPlayer & UI
+# =====================================================================
+-keep class androidx.media3.** { *; }
+-dontwarn androidx.media3.**
+
+# =====================================================================
 # Optional JVM / Networking References (OkHttp / Kotlin Coroutines)
 # =====================================================================
 -dontwarn org.conscrypt.**

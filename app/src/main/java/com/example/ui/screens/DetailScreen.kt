@@ -9,8 +9,6 @@ import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
-import android.widget.MediaController
-import android.widget.VideoView
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.IntentSenderRequest
@@ -65,9 +63,10 @@ import androidx.compose.material.icons.rounded.Info
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.MoreVert
-import androidx.compose.material.icons.rounded.OpenInNew
+import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.QrCode2
+import androidx.compose.material.icons.rounded.SaveAlt
 import androidx.compose.material.icons.rounded.Shield
 import androidx.compose.material.icons.rounded.Translate
 import androidx.compose.material.icons.rounded.Unarchive
@@ -93,6 +92,7 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -114,7 +114,6 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import coil.compose.AsyncImage
@@ -123,12 +122,13 @@ import com.example.data.local.ScreenshotEntity
 import com.example.data.model.QuickAction
 import com.example.data.model.QuickActionType
 import com.example.data.model.ScreenshotCategory
+import com.example.data.repository.ScreenshotRepository
 import com.example.domain.media.MediaClipboardHelper
 import com.example.ui.components.DetailAskAiSheet
 import com.example.ui.components.DetailInfoSheet
 import com.example.ui.components.DetailSheetMode
+import com.example.ui.components.InlineExoVideoPlayer
 import com.example.ui.components.ShowPassFullScreenModal
-import com.example.ui.util.DateFormatters
 import com.example.ui.viewmodel.DetailViewModel
 import kotlinx.coroutines.flow.distinctUntilChanged
 
@@ -161,7 +161,8 @@ fun DetailScreen(
 
     var activeScale by remember { mutableFloatStateOf(1f) }
     var activeOffset by remember { mutableStateOf(Offset.Zero) }
-    var playingInlineVideoId by remember { mutableStateOf<Long?>(null) }
+    var videoPlayToggleNonce by remember { mutableIntStateOf(0) }
+    var isActiveVideoPlaying by remember { mutableStateOf(false) }
 
     DisposableEffect(Unit) {
         onDispose {
@@ -272,9 +273,7 @@ fun DetailScreen(
                 if (item != null) {
                     activeScale = 1f
                     activeOffset = Offset.Zero
-                    if (playingInlineVideoId != item.id) {
-                        playingInlineVideoId = null
-                    }
+                    isActiveVideoPlaying = false
                     viewModel.setActiveItem(item.id)
                 }
             }
@@ -292,24 +291,6 @@ fun DetailScreen(
         val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
         clipboard.setPrimaryClip(ClipData.newPlainText(label, text))
         viewModel.showMessage("$label copied to clipboard")
-    }
-
-    fun openVideoExternally(item: ScreenshotEntity) {
-        val parsed = Uri.parse(item.effectiveMediaUri)
-        if (parsed.scheme == "file") {
-            playingInlineVideoId = item.id
-            viewModel.showMessage("Locked videos play privately inside Lockbox")
-            return
-        }
-        val intent = Intent(Intent.ACTION_VIEW).apply {
-            setDataAndType(parsed, "video/*")
-            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-        }
-        runCatching { context.startActivity(intent) }
-            .onFailure {
-                playingInlineVideoId = item.id
-                viewModel.showMessage("Opened inline player (no external video app found)")
-            }
     }
 
     fun handleQuickAction(action: QuickAction) {
@@ -378,128 +359,115 @@ fun DetailScreen(
             val isCurrentPage = page == pagerState.currentPage
             val pageScale = if (isCurrentPage) activeScale else 1f
             val pageOffset = if (isCurrentPage) activeOffset else Offset.Zero
-            val isPlayingVideo = pageItem.isVideo && playingInlineVideoId == pageItem.id
 
-            Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .then(
-                        if (!pageItem.isVideo && isCurrentPage) {
-                            Modifier
-                                .pointerInput(pageItem.id, sheetMode) {
-                                    awaitEachGesture {
-                                        awaitFirstDown(requireUnconsumed = false)
-                                        var totalDx = 0f
-                                        var totalDy = 0f
-                                        var multiTouchUsed = false
-
-                                        do {
-                                            val event = awaitPointerEvent()
-                                            val pressedCount = event.changes.count { it.pressed }
-                                            if (pressedCount >= 2) {
-                                                multiTouchUsed = true
-                                                val zoomChange = event.calculateZoom()
-                                                val panChange = event.calculatePan()
-                                                val nextScale = (activeScale * zoomChange).coerceIn(1f, 4f)
-                                                activeScale = nextScale
-                                                activeOffset = if (nextScale > 1.02f) {
-                                                    Offset(
-                                                        x = (activeOffset.x + panChange.x).coerceIn(-650f, 650f),
-                                                        y = (activeOffset.y + panChange.y).coerceIn(-850f, 850f)
-                                                    )
-                                                } else {
-                                                    Offset.Zero
-                                                }
-                                                event.changes.forEach { if (it.pressed) it.consume() }
-                                            } else if (pressedCount == 1) {
-                                                val panChange = event.calculatePan()
-                                                if (activeScale > 1.05f) {
-                                                    activeOffset = Offset(
-                                                        x = (activeOffset.x + panChange.x).coerceIn(-650f, 650f),
-                                                        y = (activeOffset.y + panChange.y).coerceIn(-850f, 850f)
-                                                    )
-                                                    event.changes.forEach { if (it.pressed) it.consume() }
-                                                } else {
-                                                    // Leave horizontal drag unconsumed so HorizontalPager swipes smoothly!
-                                                    totalDx += panChange.x
-                                                    totalDy += panChange.y
-                                                }
-                                            }
-                                        } while (event.changes.any { it.pressed })
-
-                                        if (!multiTouchUsed &&
-                                            activeScale <= 1.05f &&
-                                            sheetMode == DetailSheetMode.NONE &&
-                                            totalDy < -72f &&
-                                            kotlin.math.abs(totalDy) > kotlin.math.abs(totalDx) * 1.35f
-                                        ) {
-                                            chromeVisible = true
-                                            sheetMode = DetailSheetMode.INFO
-                                        }
-                                    }
-                                }
-                                .pointerInput(pageItem.id, sheetMode) {
-                                    detectTapGestures(
-                                        onTap = {
-                                            if (sheetMode != DetailSheetMode.NONE) {
-                                                sheetMode = DetailSheetMode.NONE
-                                            } else {
-                                                chromeVisible = !chromeVisible
-                                            }
-                                        },
-                                        onDoubleTap = {
-                                            if (activeScale > 1.1f) {
-                                                activeScale = 1f
-                                                activeOffset = Offset.Zero
-                                            } else {
-                                                activeScale = 2.25f
-                                            }
-                                        }
-                                    )
-                                }
-                        } else if (pageItem.isVideo && !isPlayingVideo && isCurrentPage) {
-                            Modifier.pointerInput(pageItem.id, sheetMode) {
-                                detectTapGestures(
-                                    onTap = {
-                                        if (sheetMode != DetailSheetMode.NONE) {
-                                            sheetMode = DetailSheetMode.NONE
-                                        } else {
-                                            chromeVisible = !chromeVisible
-                                        }
-                                    }
-                                )
-                            }
-                        } else {
-                            Modifier
+            if (pageItem.isVideo) {
+                InlineExoVideoPlayer(
+                    videoUri = pageItem.effectiveMediaUri,
+                    previewUri = pageItem.previewUri,
+                    contentDescription = pageItem.displayName,
+                    fallbackDurationMillis = pageItem.durationMillis ?: 0L,
+                    isActivePage = isCurrentPage,
+                    controlsVisible = chromeVisible,
+                    isSheetOpen = sheetMode != DetailSheetMode.NONE,
+                    playToggleNonce = if (isCurrentPage) videoPlayToggleNonce else 0,
+                    onPlayingStateChanged = { playing ->
+                        if (isCurrentPage) {
+                            isActiveVideoPlaying = playing
                         }
-                    ),
-                contentAlignment = Alignment.Center
-            ) {
-                if (isPlayingVideo) {
-                    AndroidView(
-                        factory = { viewContext ->
-                            VideoView(viewContext).apply {
-                                val controller = MediaController(viewContext)
-                                controller.setAnchorView(this)
-                                setMediaController(controller)
-                                setVideoURI(Uri.parse(pageItem.effectiveMediaUri))
-                                setOnPreparedListener { mp ->
-                                    mp.isLooping = false
-                                    start()
-                                }
-                                setOnErrorListener { _, _, _ ->
-                                    playingInlineVideoId = null
-                                    openVideoExternally(pageItem)
-                                    true
-                                }
+                    },
+                    onToggleChrome = {
+                        if (sheetMode != DetailSheetMode.NONE) {
+                            sheetMode = DetailSheetMode.NONE
+                        } else {
+                            chromeVisible = !chromeVisible
+                        }
+                    },
+                    modifier = Modifier.fillMaxSize()
+                )
+            } else {
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .then(
+                            if (isCurrentPage) {
+                                Modifier
+                                    .pointerInput(pageItem.id, sheetMode) {
+                                        awaitEachGesture {
+                                            awaitFirstDown(requireUnconsumed = false)
+                                            var totalDx = 0f
+                                            var totalDy = 0f
+                                            var multiTouchUsed = false
+
+                                            do {
+                                                val event = awaitPointerEvent()
+                                                val pressedCount = event.changes.count { it.pressed }
+                                                if (pressedCount >= 2) {
+                                                    multiTouchUsed = true
+                                                    val zoomChange = event.calculateZoom()
+                                                    val panChange = event.calculatePan()
+                                                    val nextScale = (activeScale * zoomChange).coerceIn(1f, 4f)
+                                                    activeScale = nextScale
+                                                    activeOffset = if (nextScale > 1.02f) {
+                                                        Offset(
+                                                            x = (activeOffset.x + panChange.x).coerceIn(-650f, 650f),
+                                                            y = (activeOffset.y + panChange.y).coerceIn(-850f, 850f)
+                                                        )
+                                                    } else {
+                                                        Offset.Zero
+                                                    }
+                                                    event.changes.forEach { if (it.pressed) it.consume() }
+                                                } else if (pressedCount == 1) {
+                                                    val panChange = event.calculatePan()
+                                                    if (activeScale > 1.05f) {
+                                                        activeOffset = Offset(
+                                                            x = (activeOffset.x + panChange.x).coerceIn(-650f, 650f),
+                                                            y = (activeOffset.y + panChange.y).coerceIn(-850f, 850f)
+                                                        )
+                                                        event.changes.forEach { if (it.pressed) it.consume() }
+                                                    } else {
+                                                        // Leave horizontal drag unconsumed so HorizontalPager swipes smoothly!
+                                                        totalDx += panChange.x
+                                                        totalDy += panChange.y
+                                                    }
+                                                }
+                                            } while (event.changes.any { it.pressed })
+
+                                            if (!multiTouchUsed &&
+                                                activeScale <= 1.05f &&
+                                                sheetMode == DetailSheetMode.NONE &&
+                                                totalDy < -72f &&
+                                                kotlin.math.abs(totalDy) > kotlin.math.abs(totalDx) * 1.35f
+                                            ) {
+                                                chromeVisible = true
+                                                sheetMode = DetailSheetMode.INFO
+                                            }
+                                        }
+                                    }
+                                    .pointerInput(pageItem.id, sheetMode) {
+                                        detectTapGestures(
+                                            onTap = {
+                                                if (sheetMode != DetailSheetMode.NONE) {
+                                                    sheetMode = DetailSheetMode.NONE
+                                                } else {
+                                                    chromeVisible = !chromeVisible
+                                                }
+                                            },
+                                            onDoubleTap = {
+                                                if (activeScale > 1.1f) {
+                                                    activeScale = 1f
+                                                    activeOffset = Offset.Zero
+                                                } else {
+                                                    activeScale = 2.25f
+                                                }
+                                            }
+                                        )
+                                    }
+                            } else {
+                                Modifier
                             }
-                        },
-                        onRelease = { videoView ->
-                            videoView.stopPlayback()
-                        },
-                        modifier = Modifier.fillMaxSize()
-                    )
-                } else {
+                        ),
+                    contentAlignment = Alignment.Center
+                ) {
                     AsyncImage(
                         model = ImageRequest.Builder(context)
                             .data(pageItem.previewUri)
@@ -516,60 +484,6 @@ fun DetailScreen(
                                 translationY = pageOffset.y
                             )
                     )
-
-                    if (pageItem.isVideo) {
-                        Column(
-                            horizontalAlignment = Alignment.CenterHorizontally,
-                            verticalArrangement = Arrangement.spacedBy(10.dp)
-                        ) {
-                            Surface(
-                                onClick = { openVideoExternally(pageItem) },
-                                shape = CircleShape,
-                                color = Color(0xCC0A0F18),
-                                border = BorderStroke(1.5.dp, MaterialTheme.colorScheme.primary),
-                                modifier = Modifier
-                                    .size(72.dp)
-                                    .testTag("detail_play_video_button")
-                            ) {
-                                Box(contentAlignment = Alignment.Center) {
-                                    Icon(
-                                        imageVector = Icons.Rounded.PlayArrow,
-                                        contentDescription = "Play video",
-                                        tint = Color.White,
-                                        modifier = Modifier.size(40.dp)
-                                    )
-                                }
-                            }
-
-                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                Surface(
-                                    shape = RoundedCornerShape(999.dp),
-                                    color = Color(0xCC0A0F18),
-                                    border = BorderStroke(1.dp, Color.White.copy(alpha = 0.2f))
-                                ) {
-                                    Text(
-                                        text = DateFormatters.formatDuration(pageItem.durationMillis ?: 0L),
-                                        style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
-                                        color = Color.White,
-                                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
-                                    )
-                                }
-                                Surface(
-                                    onClick = { playingInlineVideoId = pageItem.id },
-                                    shape = RoundedCornerShape(999.dp),
-                                    color = MaterialTheme.colorScheme.primary.copy(alpha = 0.92f),
-                                    modifier = Modifier.testTag("detail_play_inline_button")
-                                ) {
-                                    Text(
-                                        text = "Play Inline",
-                                        style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
-                                        color = MaterialTheme.colorScheme.onPrimary,
-                                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
-                                    )
-                                }
-                            }
-                        }
-                    }
                 }
             }
         }
@@ -614,7 +528,9 @@ fun DetailScreen(
                     )
                 }
 
-                // Center/Right: Optional zoom reset OR Category chip + single Overflow menu
+                val isExternalTransient = screenshot.id == ScreenshotRepository.EXTERNAL_VIEW_ITEM_ID
+
+                // Center/Right: Optional zoom reset OR Save-to-Vault / Category chip + Overflow menu
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(4.dp)
@@ -647,165 +563,178 @@ fun DetailScreen(
                                 )
                             }
                         }
-                    } else if (screenshot.isVideo && playingInlineVideoId == screenshot.id) {
+                    }
+
+                    if (isExternalTransient) {
                         Surface(
-                            onClick = { openVideoExternally(screenshot) },
+                            onClick = { viewModel.saveExternalToVault() },
+                            enabled = !uiState.isReanalyzing,
                             shape = RoundedCornerShape(999.dp),
-                            color = Color(0xCC0A0F18),
-                            border = BorderStroke(1.dp, Color.White.copy(alpha = 0.25f))
+                            color = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier
+                                .defaultMinSize(minHeight = 36.dp)
+                                .testTag("detail_save_external_button")
                         ) {
                             Row(
-                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                if (uiState.isReanalyzing) {
+                                    CircularProgressIndicator(
+                                        strokeWidth = 2.dp,
+                                        color = MaterialTheme.colorScheme.onPrimary,
+                                        modifier = Modifier.size(14.dp)
+                                    )
+                                } else {
+                                    Icon(
+                                        imageVector = Icons.Rounded.SaveAlt,
+                                        contentDescription = null,
+                                        tint = MaterialTheme.colorScheme.onPrimary,
+                                        modifier = Modifier.size(15.dp)
+                                    )
+                                }
+                                Text(
+                                    text = if (uiState.isReanalyzing) "Saving…" else "Save to Vault",
+                                    style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                                    color = MaterialTheme.colorScheme.onPrimary
+                                )
+                            }
+                        }
+                    } else {
+                        // Tappable Category chip
+                        Surface(
+                            onClick = { showCategoryDialog = true },
+                            shape = RoundedCornerShape(999.dp),
+                            color = Color(0xCC0D131F),
+                            border = BorderStroke(
+                                1.dp,
+                                screenshot.categoryEnum.accentColor.copy(alpha = 0.65f)
+                            ),
+                            modifier = Modifier
+                                .defaultMinSize(minHeight = 36.dp)
+                                .testTag("edit_category_chip")
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 11.dp, vertical = 6.dp),
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(5.dp)
                             ) {
                                 Icon(
-                                    imageVector = Icons.Rounded.OpenInNew,
-                                    contentDescription = "Open in system player",
-                                    tint = Color.White,
-                                    modifier = Modifier.size(14.dp)
+                                    imageVector = screenshot.categoryEnum.icon,
+                                    contentDescription = null,
+                                    tint = screenshot.categoryEnum.accentColor,
+                                    modifier = Modifier.size(15.dp)
                                 )
                                 Text(
-                                    text = "Player",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = Color.White
+                                    text = screenshot.categoryEnum.shortLabel,
+                                    style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                                    color = Color(0xFFF8FAFC),
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                Icon(
+                                    imageVector = Icons.Rounded.KeyboardArrowDown,
+                                    contentDescription = "Change category",
+                                    tint = Color.White.copy(alpha = 0.72f),
+                                    modifier = Modifier.size(15.dp)
                                 )
                             }
                         }
-                    }
 
-                    // Tappable Category chip
-                    Surface(
-                        onClick = { showCategoryDialog = true },
-                        shape = RoundedCornerShape(999.dp),
-                        color = Color(0xCC0D131F),
-                        border = BorderStroke(
-                            1.dp,
-                            screenshot.categoryEnum.accentColor.copy(alpha = 0.65f)
-                        ),
-                        modifier = Modifier
-                            .defaultMinSize(minHeight = 36.dp)
-                            .testTag("edit_category_chip")
-                    ) {
-                        Row(
-                            modifier = Modifier.padding(horizontal = 11.dp, vertical = 6.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(5.dp)
-                        ) {
-                            Icon(
-                                imageVector = screenshot.categoryEnum.icon,
-                                contentDescription = null,
-                                tint = screenshot.categoryEnum.accentColor,
-                                modifier = Modifier.size(15.dp)
-                            )
-                            Text(
-                                text = screenshot.categoryEnum.shortLabel,
-                                style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
-                                color = Color(0xFFF8FAFC),
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                            Icon(
-                                imageVector = Icons.Rounded.KeyboardArrowDown,
-                                contentDescription = "Change category",
-                                tint = Color.White.copy(alpha = 0.72f),
-                                modifier = Modifier.size(15.dp)
-                            )
-                        }
-                    }
-
-                    // Single Lockbox / Archive / Delete overflow menu
-                    Box {
-                        IconButton(
-                            onClick = { showOverflowMenu = true },
-                            modifier = Modifier
-                                .size(48.dp)
-                                .testTag("detail_overflow_menu_button")
-                        ) {
-                            Icon(
-                                imageVector = Icons.Rounded.MoreVert,
-                                contentDescription = "More options",
-                                tint = Color.White
-                            )
-                        }
-
-                        DropdownMenu(
-                            expanded = showOverflowMenu,
-                            onDismissRequest = { showOverflowMenu = false }
-                        ) {
-                            if (screenshot.isLocked) {
-                                DropdownMenuItem(
-                                    text = { Text("Export Back to Gallery") },
-                                    leadingIcon = {
-                                        Icon(
-                                            imageVector = Icons.Rounded.FileUpload,
-                                            contentDescription = null
-                                        )
-                                    },
-                                    enabled = !uiState.isLockboxBusy,
-                                    onClick = {
-                                        showOverflowMenu = false
-                                        viewModel.exportFromLockboxToGallery()
-                                    },
-                                    modifier = Modifier.testTag("detail_export_gallery_button")
-                                )
-                            } else {
-                                DropdownMenuItem(
-                                    text = { Text("Move to Lockbox") },
-                                    leadingIcon = {
-                                        Icon(
-                                            imageVector = Icons.Rounded.Lock,
-                                            contentDescription = null
-                                        )
-                                    },
-                                    enabled = !uiState.isLockboxBusy,
-                                    onClick = {
-                                        showOverflowMenu = false
-                                        triggerMoveToLockbox()
-                                    },
-                                    modifier = Modifier.testTag("detail_move_to_lockbox_button")
-                                )
-
-                                DropdownMenuItem(
-                                    text = { Text(if (screenshot.isArchived) "Unarchive" else "Archive") },
-                                    leadingIcon = {
-                                        Icon(
-                                            imageVector = if (screenshot.isArchived) {
-                                                Icons.Rounded.Unarchive
-                                            } else {
-                                                Icons.Rounded.Archive
-                                            },
-                                            contentDescription = null
-                                        )
-                                    },
-                                    onClick = {
-                                        showOverflowMenu = false
-                                        viewModel.toggleArchive()
-                                    },
-                                    modifier = Modifier.testTag("detail_archive_button")
+                        // Single Lockbox / Archive / Delete overflow menu
+                        Box {
+                            IconButton(
+                                onClick = { showOverflowMenu = true },
+                                modifier = Modifier
+                                    .size(48.dp)
+                                    .testTag("detail_overflow_menu_button")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.MoreVert,
+                                    contentDescription = "More options",
+                                    tint = Color.White
                                 )
                             }
 
-                            DropdownMenuItem(
-                                text = {
-                                    Text(
-                                        text = if (screenshot.isLocked) "Delete Permanently" else "Delete",
-                                        color = MaterialTheme.colorScheme.error
+                            DropdownMenu(
+                                expanded = showOverflowMenu,
+                                onDismissRequest = { showOverflowMenu = false }
+                            ) {
+                                if (screenshot.isLocked) {
+                                    DropdownMenuItem(
+                                        text = { Text("Export Back to Gallery") },
+                                        leadingIcon = {
+                                            Icon(
+                                                imageVector = Icons.Rounded.FileUpload,
+                                                contentDescription = null
+                                            )
+                                        },
+                                        enabled = !uiState.isLockboxBusy,
+                                        onClick = {
+                                            showOverflowMenu = false
+                                            viewModel.exportFromLockboxToGallery()
+                                        },
+                                        modifier = Modifier.testTag("detail_export_gallery_button")
                                     )
-                                },
-                                leadingIcon = {
-                                    Icon(
-                                        imageVector = Icons.Rounded.DeleteOutline,
-                                        contentDescription = null,
-                                        tint = MaterialTheme.colorScheme.error
+                                } else {
+                                    DropdownMenuItem(
+                                        text = { Text("Move to Lockbox") },
+                                        leadingIcon = {
+                                            Icon(
+                                                imageVector = Icons.Rounded.Lock,
+                                                contentDescription = null
+                                            )
+                                        },
+                                        enabled = !uiState.isLockboxBusy,
+                                        onClick = {
+                                            showOverflowMenu = false
+                                            triggerMoveToLockbox()
+                                        },
+                                        modifier = Modifier.testTag("detail_move_to_lockbox_button")
                                     )
-                                },
-                                onClick = {
-                                    showOverflowMenu = false
-                                    showDeleteConfirm = true
-                                },
-                                modifier = Modifier.testTag("detail_delete_button")
-                            )
+
+                                    DropdownMenuItem(
+                                        text = { Text(if (screenshot.isArchived) "Unarchive" else "Archive") },
+                                        leadingIcon = {
+                                            Icon(
+                                                imageVector = if (screenshot.isArchived) {
+                                                    Icons.Rounded.Unarchive
+                                                } else {
+                                                    Icons.Rounded.Archive
+                                                },
+                                                contentDescription = null
+                                            )
+                                        },
+                                        onClick = {
+                                            showOverflowMenu = false
+                                            viewModel.toggleArchive()
+                                        },
+                                        modifier = Modifier.testTag("detail_archive_button")
+                                    )
+                                }
+
+                                DropdownMenuItem(
+                                    text = {
+                                        Text(
+                                            text = if (screenshot.isLocked) "Delete Permanently" else "Delete",
+                                            color = MaterialTheme.colorScheme.error
+                                        )
+                                    },
+                                    leadingIcon = {
+                                        Icon(
+                                            imageVector = Icons.Rounded.DeleteOutline,
+                                            contentDescription = null,
+                                            tint = MaterialTheme.colorScheme.error
+                                        )
+                                    },
+                                    onClick = {
+                                        showOverflowMenu = false
+                                        showDeleteConfirm = true
+                                    },
+                                    modifier = Modifier.testTag("detail_delete_button")
+                                )
+                            }
                         }
                     }
                 }
@@ -869,6 +798,7 @@ fun DetailScreen(
 
                 DetailBottomActionBar(
                     isVideo = screenshot.isVideo,
+                    isVideoPlaying = isActiveVideoPlaying,
                     onShareSafe = { onShareSafe(screenshot.id) },
                     onSmartCrop = { onSmartCrop(screenshot.id) },
                     onTranslate = { onSmartTranslate(screenshot.id) },
@@ -881,7 +811,7 @@ fun DetailScreen(
                             if (copied > 0) "Copied to clipboard" else "Unable to copy media"
                         )
                     },
-                    onPlayVideo = { openVideoExternally(screenshot) },
+                    onToggleVideoPlay = { videoPlayToggleNonce += 1 },
                     onAskAi = { sheetMode = DetailSheetMode.ASK_AI },
                     onInfo = { sheetMode = DetailSheetMode.INFO }
                 )
@@ -1117,11 +1047,12 @@ fun DetailScreen(
 @Composable
 private fun DetailBottomActionBar(
     isVideo: Boolean,
+    isVideoPlaying: Boolean,
     onShareSafe: () -> Unit,
     onSmartCrop: () -> Unit,
     onTranslate: () -> Unit,
     onCopy: () -> Unit,
-    onPlayVideo: () -> Unit,
+    onToggleVideoPlay: () -> Unit,
     onAskAi: () -> Unit,
     onInfo: () -> Unit
 ) {
@@ -1173,10 +1104,10 @@ private fun DetailBottomActionBar(
             )
         } else {
             BottomActionItem(
-                icon = Icons.Rounded.PlayArrow,
-                label = "Play",
-                onClick = onPlayVideo,
-                testTag = "detail_open_video_player_button",
+                icon = if (isVideoPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
+                label = if (isVideoPlaying) "Pause" else "Play",
+                onClick = onToggleVideoPlay,
+                testTag = "detail_toggle_video_playback_button",
                 modifier = if (needsHorizontalScroll) Modifier else Modifier.weight(1f)
             )
         }
