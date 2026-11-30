@@ -81,12 +81,14 @@ import com.example.ui.components.SaveSharedMediaSheet
 import com.example.ui.screens.MediaPickerScreen
 import com.example.ui.screens.MonitoredFoldersScreen
 import com.example.ui.screens.PhotoStudioScreen
+import com.example.ui.screens.VideoStudioScreen
 import com.example.ui.viewmodel.MonitoredFoldersViewModel
 import com.example.ui.viewmodel.PhotoStudioViewModel
 import com.example.ui.viewmodel.SmartCropViewModel
 import com.example.ui.viewmodel.SmartTranslateViewModel
 import com.example.ui.viewmodel.TranslationLanguagesViewModel
 import com.example.ui.viewmodel.VaultViewModel
+import com.example.ui.viewmodel.VideoStudioViewModel
 import com.example.widget.WidgetDeepLinkRequest
 import com.example.widget.WidgetDeepLinkTarget
 import kotlinx.coroutines.launch
@@ -127,6 +129,9 @@ data class SmartTranslateRoute(val screenshotId: Long)
 
 @Serializable
 data class PhotoStudioRoute(val screenshotId: Long)
+
+@Serializable
+data class VideoStudioRoute(val screenshotId: Long)
 
 @Serializable
 data object CleanupQueueRoute
@@ -567,6 +572,9 @@ fun VaultShotApp(
                             onEditPhoto = { activeId ->
                                 navController.navigate(PhotoStudioRoute(activeId))
                             },
+                            onEditVideo = { activeId ->
+                                navController.navigate(VideoStudioRoute(activeId))
+                            },
                             onShareSafe = { activeId ->
                                 navController.navigate(RedactionRoute(activeId))
                             },
@@ -683,6 +691,29 @@ fun VaultShotApp(
                                 container.repository.setDetailBrowseIds(listOf(savedId))
                                 navController.navigate(DetailRoute(savedId)) {
                                     popUpTo<PhotoStudioRoute> { inclusive = true }
+                                }
+                            }
+                        )
+                    }
+
+                    composable<VideoStudioRoute> { entry ->
+                        val route = entry.toRoute<VideoStudioRoute>()
+                        val appContext = LocalContext.current.applicationContext
+                        val vm: VideoStudioViewModel = viewModel(
+                            key = "video_studio_${route.screenshotId}",
+                            factory = VideoStudioViewModel.Factory(
+                                appContext = appContext,
+                                screenshotId = route.screenshotId,
+                                repository = container.repository
+                            )
+                        )
+                        VideoStudioScreen(
+                            viewModel = vm,
+                            onNavigateBack = { navController.popBackStack() },
+                            onExportedNewVideo = { savedId ->
+                                container.repository.setDetailBrowseIds(listOf(savedId))
+                                navController.navigate(DetailRoute(savedId)) {
+                                    popUpTo<VideoStudioRoute> { inclusive = true }
                                 }
                             }
                         )

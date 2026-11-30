@@ -146,6 +146,7 @@ fun DetailScreen(
     viewModel: DetailViewModel,
     onNavigateBack: () -> Unit,
     onEditPhoto: (Long) -> Unit,
+    onEditVideo: (Long) -> Unit,
     onShareSafe: (Long) -> Unit,
     onSmartCrop: (Long) -> Unit,
     onSmartTranslate: (Long) -> Unit,
@@ -846,6 +847,7 @@ fun DetailScreen(
                             isVideo = screenshot.isVideo,
                             isVideoPlaying = isActiveVideoPlaying,
                             onEditPhoto = { onEditPhoto(screenshot.id) },
+                            onEditVideo = { onEditVideo(screenshot.id) },
                             onShareSafe = { onShareSafe(screenshot.id) },
                             onSmartCrop = { onSmartCrop(screenshot.id) },
                             onTranslate = { onSmartTranslate(screenshot.id) },
@@ -1144,6 +1146,7 @@ private fun DetailBottomActionBar(
     isVideo: Boolean,
     isVideoPlaying: Boolean,
     onEditPhoto: () -> Unit,
+    onEditVideo: () -> Unit,
     onShareSafe: () -> Unit,
     onSmartCrop: () -> Unit,
     onTranslate: () -> Unit,
@@ -1206,6 +1209,13 @@ private fun DetailBottomActionBar(
                 modifier = if (needsHorizontalScroll) Modifier else Modifier.weight(1f)
             )
         } else {
+            BottomActionItem(
+                icon = Icons.Rounded.Tune,
+                label = "Edit",
+                onClick = onEditVideo,
+                testTag = "detail_edit_video_button",
+                modifier = if (needsHorizontalScroll) Modifier else Modifier.weight(1f)
+            )
             BottomActionItem(
                 icon = if (isVideoPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
                 label = if (isVideoPlaying) "Pause" else "Play",

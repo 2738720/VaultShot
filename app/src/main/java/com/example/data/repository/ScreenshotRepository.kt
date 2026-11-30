@@ -302,6 +302,105 @@ class ScreenshotRepository(
         insertedId
     }
 
+    suspend fun indexEditedVideoCopy(
+        savedUri: Uri,
+        displayName: String,
+        durationMillis: Long,
+        fileSizeBytes: Long,
+        sourceItem: ScreenshotEntity?
+    ): Long = withContext(Dispatchers.IO) {
+        val now = System.currentTimeMillis()
+        val uriString = savedUri.toString()
+        val existing = dao.getByContentUri(uriString)
+        if (existing != null) return@withContext existing.id
+
+        val keyframeExtractor = VideoKeyframeExtractor(context)
+        val keyframe = keyframeExtractor.extractKeyframe(uriString, null)
+        var ocrText = ""
+        var visualLabelList = emptyList<String>()
+        var barcodeSummary = DetectedBarcodeSummary()
+        var perceptualHash: Long? = null
+        if (keyframe != null) {
+            try {
+                ocrText = ocrEngine.extractText(keyframe.bitmap)
+                visualLabelList = imageLabeler.extractLabels(keyframe.bitmap)
+                barcodeSummary = BarcodePassScanner.detectSummary(keyframe.bitmap)
+                perceptualHash = PerceptualHasher.computeDHash(keyframe.bitmap)
+            } finally {
+                if (!keyframe.bitmap.isRecycled) keyframe.bitmap.recycle()
+            }
+        }
+
+        val resolvedDuration = durationMillis.takeIf { it > 0L } ?: (keyframe?.durationMillis ?: 0L)
+        val combinedOcr = buildString {
+            if (ocrText.isNotBlank()) append(ocrText)
+            if (barcodeSummary.detectedText.isNotBlank() &&
+                !ocrText.contains(barcodeSummary.detectedText, ignoreCase = true)
+            ) {
+                if (isNotEmpty()) append('\n')
+                append(barcodeSummary.detectedText)
+            }
+        }
+        val analysis = heuristicAnalyzer.analyze(
+            ocrText = combinedOcr.ifBlank { displayName },
+            displayName = displayName,
+            capturedAtMillis = now
+        )
+        val summary = when {
+            combinedOcr.isNotBlank() -> analysis.summary
+            visualLabelList.isNotEmpty() ->
+                "Edited video showing ${visualLabelList.take(3).joinToString(", ")}"
+            sourceItem != null && sourceItem.aiSummary.isNotBlank() -> "Edited: ${sourceItem.aiSummary}"
+            else -> "Edited in Pro Video Studio"
+        }
+        val mergedTags = buildList {
+            add("video")
+            add("edited")
+            addAll(barcodeSummary.tags)
+            addAll(analysis.tags)
+            addAll(visualLabelList.take(4))
+        }.distinct().take(10)
+        val defaultLead = preferences.settingsFlow.first().defaultReminderLeadHours
+        val sensitive = SensitiveContentClassifier.evaluate(
+            ocrText = combinedOcr,
+            displayName = displayName,
+            summary = summary
+        ).isSensitive
+
+        val entity = ScreenshotEntity(
+            contentUri = uriString,
+            displayName = displayName,
+            capturedAtMillis = now,
+            indexedAtMillis = now,
+            ocrText = combinedOcr,
+            aiSummary = summary,
+            category = sourceItem?.category ?: analysis.category.name,
+            tags = mergedTags.joinToString(", "),
+            expirationDateMillis = analysis.expirationDateMillis,
+            expirationLabel = analysis.expirationLabel,
+            reminderEnabled = false,
+            reminderLeadHours = defaultLead,
+            isArchived = false,
+            analyzedByLlm = false,
+            width = keyframe?.width ?: 1080,
+            height = keyframe?.height ?: 1920,
+            mediaType = ScreenshotEntity.MEDIA_TYPE_VIDEO,
+            durationMillis = resolvedDuration,
+            thumbnailUri = keyframe?.thumbnailUri,
+            isSensitive = sensitive,
+            fileSizeBytes = fileSizeBytes,
+            visualLabels = visualLabelList.joinToString(", "),
+            perceptualHash = perceptualHash,
+            userNote = sourceItem?.userNote
+        )
+        val insertedId = dao.upsert(entity)
+        if (insertedId > 0L) {
+            val activeCollections = collectionDao.getAllCollectionsOnce()
+            autoSortItemIntoCollections(insertedId, entity, activeCollections)
+        }
+        insertedId
+    }
+
     suspend fun refreshOverwrittenMedia(
         item: ScreenshotEntity,
         width: Int,
