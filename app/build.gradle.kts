@@ -130,8 +130,6 @@ dependencies {
   implementation(libs.mlkit.language.id)
   implementation(libs.play.services.base)
   implementation(libs.play.services.mlkit.subject.segmentation)
-  implementation(libs.litert)
-  implementation(libs.litert.gpu)
   implementation(libs.kotlinx.serialization.json)
   // implementation(libs.converter.moshi)
   // implementation(libs.firebase.ai)

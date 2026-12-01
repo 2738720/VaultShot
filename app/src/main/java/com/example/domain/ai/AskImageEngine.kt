@@ -14,7 +14,7 @@ data class AskImageMessage(
 object AskImagePromptBuilder {
 
     const val SYSTEM_INSTRUCTION =
-        "You are an offline assistant inside VaultShot. Answer the user's question concisely and directly using ONLY the provided OCR text, visual image labels, category, and dates. If the requested detail is not present in the context, state that briefly. Never output thinking tags or filler."
+        "You are a helpful visual assistant inside VaultShot. Answer the user's question concisely and directly using the attached image (if provided) along with the OCR text, labels, category, and dates. If a requested detail is not visible or present, state that briefly. Never output thinking tags or filler."
 
     val SUGGESTION_CHIPS: List<String> = listOf(
         "Summarize",

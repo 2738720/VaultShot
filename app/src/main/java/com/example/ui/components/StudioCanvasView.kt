@@ -62,7 +62,6 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import com.example.domain.studio.BrushMaskStroke
 import com.example.domain.studio.CropAspectPreset
 import com.example.domain.studio.GeometryState
 import com.example.domain.studio.MarkupStroke
@@ -103,8 +102,6 @@ fun StudioCanvasView(
     renderedPixelMarkupStrokeIds: Set<Long>,
     textLayers: List<TextOverlayLayer>,
     selectedTextLayerId: Long?,
-    aiBrushSizeNorm: Float,
-    pendingMaskStrokes: List<BrushMaskStroke>,
     isProcessing: Boolean,
     processingLabel: String,
     onUpdateCrop: (Float, Float, Float, Float, Boolean) -> Unit,
@@ -113,7 +110,6 @@ fun StudioCanvasView(
     onEditTextLayer: (TextOverlayLayer) -> Unit,
     onDeleteTextLayer: (Long) -> Unit,
     onTransformTextLayer: (Long, Float, Float, Float, Float, Boolean) -> Unit,
-    onAddAiMaskStroke: (List<NormPoint>) -> Unit,
     modifier: Modifier = Modifier
 ) {
     val activeBitmap = if (isComparingOriginal) originalBitmap ?: bitmap else bitmap
@@ -127,7 +123,6 @@ fun StudioCanvasView(
     val currentMarkupTool by rememberUpdatedState(selectedMarkupTool)
     val currentComparing by rememberUpdatedState(isComparingOriginal)
     val currentOnAddMarkup by rememberUpdatedState(onAddMarkupStroke)
-    val currentOnAddAiMask by rememberUpdatedState(onAddAiMaskStroke)
 
     BoxWithConstraints(
         modifier = modifier
@@ -196,9 +191,8 @@ fun StudioCanvasView(
 
         // Unified viewport gesture layer:
         // - Two-finger pinch-to-zoom (1x..6x) & two-finger pan work across ALL tabs.
-        // - Single-finger drag draws/retouches/erases in Markup/Retouch/Eraser modes using
-        //   the exact inverse zoom/pan matrix, and automatically cancels any draft if a
-        //   second finger lands for zoom/pan.
+        // - Single-finger drag draws in Markup mode using the exact inverse zoom/pan matrix,
+        //   and automatically cancels any draft if a second finger lands for zoom/pan.
         // - Single-finger drag pans smoothly when zoomed in during non-drawing tabs.
         Box(
             modifier = Modifier
@@ -211,9 +205,7 @@ fun StudioCanvasView(
                         val isMarkupDraw = !comparing &&
                             tab == StudioToolTab.MARKUP &&
                             currentMarkupTool != MarkupToolMode.TEXT
-                        val isAiBrush = !comparing &&
-                            (tab == StudioToolTab.RETOUCH || tab == StudioToolTab.ERASER)
-                        val isSingleFingerDrawMode = isMarkupDraw || isAiBrush
+                        val isSingleFingerDrawMode = isMarkupDraw
 
                         var isMultiTouch = false
                         var startedStroke = false
@@ -299,13 +291,11 @@ fun StudioCanvasView(
                             }
                         } while (event.changes.any { it.pressed })
 
-                        // Finger lifted: commit stroke immediately if it was a single-finger draw/retouch gesture
+                        // Finger lifted: commit stroke immediately if it was a single-finger draw gesture
                         if (!isMultiTouch && startedStroke && liveDrawPoints.isNotEmpty()) {
                             val committed = liveDrawPoints.toList()
                             if (isMarkupDraw) {
                                 currentOnAddMarkup(committed)
-                            } else if (isAiBrush) {
-                                currentOnAddAiMask(committed)
                             }
                             liveDrawPoints.clear()
                         } else {
@@ -517,65 +507,6 @@ fun StudioCanvasView(
                                     }
                                 }
                             }
-                        }
-                    }
-                }
-
-                // 6. AI Retouch & Magic Eraser Brush Mask Visual Layer
-                if (!isComparingOriginal && (activeTab == StudioToolTab.RETOUCH || activeTab == StudioToolTab.ERASER)) {
-                    val maskTint = if (activeTab == StudioToolTab.RETOUCH) {
-                        Color(0x9938BDF8)
-                    } else {
-                        Color(0x99F43F5E)
-                    }
-                    val maskEdge = if (activeTab == StudioToolTab.RETOUCH) {
-                        Color(0xFF38BDF8)
-                    } else {
-                        Color(0xFFFB7185)
-                    }
-
-                    Canvas(modifier = Modifier.fillMaxSize()) {
-                        val mDim = min(size.width, size.height)
-
-                        fun drawMaskStroke(points: List<NormPoint>, radiusNorm: Float) {
-                            val diameter = (radiusNorm * 2f * mDim).coerceAtLeast(10f)
-                            if (points.size == 1) {
-                                val p = points.first()
-                                drawCircle(
-                                    color = maskTint,
-                                    radius = diameter * 0.5f,
-                                    center = Offset(p.x * size.width, p.y * size.height)
-                                )
-                                drawCircle(
-                                    color = maskEdge,
-                                    radius = diameter * 0.5f,
-                                    center = Offset(p.x * size.width, p.y * size.height),
-                                    style = Stroke(width = (1.5.dp.toPx() / zoomScale).coerceAtLeast(0.6f))
-                                )
-                            } else if (points.size > 1) {
-                                val path = Path().apply {
-                                    moveTo(points.first().x * size.width, points.first().y * size.height)
-                                    for (i in 1 until points.size) {
-                                        lineTo(points[i].x * size.width, points[i].y * size.height)
-                                    }
-                                }
-                                drawPath(
-                                    path = path,
-                                    color = maskTint,
-                                    style = Stroke(
-                                        width = diameter,
-                                        cap = StrokeCap.Round,
-                                        join = StrokeJoin.Round
-                                    )
-                                )
-                            }
-                        }
-
-                        pendingMaskStrokes.forEach { stroke ->
-                            drawMaskStroke(stroke.points, stroke.radiusNorm)
-                        }
-                        if (liveDrawPoints.isNotEmpty()) {
-                            drawMaskStroke(liveDrawPoints, aiBrushSizeNorm)
                         }
                     }
                 }

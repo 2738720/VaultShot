@@ -106,9 +106,6 @@ class ScreenshotRepository(
     val backgroundScanSnapshots: Flow<BackgroundScanSnapshot> =
         MediaIndexWorker.observeImmediateScanSnapshot(context)
 
-    private val _downloadedModels = MutableStateFlow<Map<String, Long>>(emptyMap())
-    val downloadedModels: StateFlow<Map<String, Long>> = _downloadedModels.asStateFlow()
-
     private val _detailBrowseIds = MutableStateFlow<List<Long>>(emptyList())
     val detailBrowseIds: StateFlow<List<Long>> = _detailBrowseIds.asStateFlow()
 
@@ -121,43 +118,6 @@ class ScreenshotRepository(
 
     fun clearTransientExternalItem() {
         _transientExternalItem.value = null
-    }
-
-    fun modelsDirectory(): File = File(context.filesDir, "models").apply { mkdirs() }
-
-    suspend fun refreshDownloadedModels() = withContext(Dispatchers.IO) {
-        val dir = modelsDirectory()
-        val files = dir.listFiles()
-            ?.filter {
-                it.isFile &&
-                    it.name.endsWith(".tflite", ignoreCase = true) &&
-                    it.length() > 0L
-            }
-            ?.associate { it.name to it.length() }
-            ?: emptyMap()
-        _downloadedModels.value = files
-    }
-
-    fun getInpaintingModelFile(): File? {
-        val file = File(modelsDirectory(), com.example.domain.models.ModelCatalog.LAMA_DILATED_INPAINTING.fileName)
-        return file.takeIf { it.exists() && it.length() > 1_000_000L }
-    }
-
-    suspend fun onCatalogModelDownloaded(file: File) = withContext(Dispatchers.IO) {
-        refreshDownloadedModels()
-    }
-
-    suspend fun deleteModel(fileName: String): Long = withContext(Dispatchers.IO) {
-        val dir = modelsDirectory()
-        val file = File(dir, fileName)
-        val partFile = File(dir, "$fileName.part")
-        val freedBytes = (if (file.exists()) file.length() else 0L) +
-            (if (partFile.exists()) partFile.length() else 0L)
-
-        if (file.exists()) file.delete()
-        if (partFile.exists()) partFile.delete()
-        refreshDownloadedModels()
-        freedBytes
     }
 
     fun observeById(id: Long): Flow<ScreenshotEntity?> {

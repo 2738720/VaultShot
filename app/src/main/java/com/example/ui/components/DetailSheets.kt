@@ -93,7 +93,6 @@ import com.example.domain.ai.AskImagePromptBuilder
 import com.example.domain.cleanup.ItemLifespan
 import com.example.domain.cleanup.SelfDestructPreset
 import com.example.domain.live.ChecklistItem
-import com.example.domain.models.ModelCatalog
 import com.example.ui.theme.JetBrainsMonoFontFamily
 import com.example.ui.util.DateFormatters
 import kotlinx.coroutines.delay
@@ -197,7 +196,7 @@ fun DetailInfoSheet(
                 add("${screenshot.width}×${screenshot.height}")
             }
             if (screenshot.fileSizeBytes > 0L) {
-                add(ModelCatalog.formatBytes(screenshot.fileSizeBytes))
+                add(DateFormatters.formatStorageMb(screenshot.fileSizeBytes))
             }
         }.joinToString(" • ")
     }

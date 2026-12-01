@@ -9,20 +9,14 @@ import android.util.Log
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
-import androidx.work.WorkInfo
 import coil.imageLoader
 import com.example.data.local.ScreenshotEntity
 import com.example.data.repository.ScreenshotRepository
-import com.example.domain.models.ModelCatalog
-import com.example.domain.models.ModelDownloadManager
-import com.example.domain.models.ModelDownloadProgress
 import com.example.domain.redaction.RedactionRenderer
 import com.example.domain.studio.BgRemovalState
 import com.example.domain.studio.BgReplacementMode
-import com.example.domain.studio.BrushMaskStroke
 import com.example.domain.studio.CropAspectPreset
 import com.example.domain.studio.GeometryState
-import com.example.domain.studio.LamaInpaintingEngine
 import com.example.domain.studio.MarkupStroke
 import com.example.domain.studio.MarkupToolMode
 import com.example.domain.studio.NormPoint
@@ -64,8 +58,6 @@ data class PhotoStudioUiState(
     val selectedMarkupColorArgb: Int = 0xFF38BDF8.toInt(),
     val markupBrushWidthNorm: Float = 0.014f,
     val selectedTextLayerId: Long? = null,
-    val aiBrushSizeNorm: Float = 0.042f,
-    val pendingMaskStrokes: List<BrushMaskStroke> = emptyList(),
     val snapshot: StudioEditSnapshot = StudioEditSnapshot(),
     val canUndo: Boolean = false,
     val canRedo: Boolean = false,
@@ -78,10 +70,6 @@ data class PhotoStudioUiState(
     val isProcessingAi: Boolean = false,
     val processingLabel: String = "",
     val isSaving: Boolean = false,
-    val isInpaintingModelInstalled: Boolean = false,
-    val inpaintingDownloadProgress: ModelDownloadProgress? = null,
-    val showInpaintingChoiceDialogForTab: StudioToolTab? = null,
-    val sessionUseQuickNonAiHealer: Boolean = false,
     val snackbarMessage: String? = null,
     val savedCopyId: Long? = null
 )
@@ -116,43 +104,6 @@ class PhotoStudioViewModel(
 
     init {
         loadSourceImage()
-        observeInpaintingModelStatus()
-    }
-
-    private fun observeInpaintingModelStatus() {
-        viewModelScope.launch {
-            repository.refreshDownloadedModels()
-            repository.downloadedModels.collect { map ->
-                val installed = (map[ModelCatalog.LAMA_DILATED_INPAINTING.fileName] ?: 0L) > 1_000_000L
-                _uiState.update { it.copy(isInpaintingModelInstalled = installed) }
-            }
-        }
-        viewModelScope.launch {
-            var sawActiveDownload = false
-            ModelDownloadManager.observeDownloads(appContext).collect { map ->
-                val prog = map[ModelCatalog.LAMA_DILATED_INPAINTING.id]
-                if (prog?.isActive == true) {
-                    sawActiveDownload = true
-                } else if (sawActiveDownload && prog?.state == WorkInfo.State.SUCCEEDED) {
-                    sawActiveDownload = false
-                    repository.refreshDownloadedModels()
-                    _uiState.update {
-                        it.copy(
-                            isInpaintingModelInstalled = true,
-                            snackbarMessage = "LaMa-Dilated AI ready for Retouch & Magic Eraser"
-                        )
-                    }
-                } else if (sawActiveDownload && prog?.state == WorkInfo.State.FAILED) {
-                    sawActiveDownload = false
-                    _uiState.update {
-                        it.copy(snackbarMessage = "Download failed: ${prog.errorMessage ?: "Check network"}")
-                    }
-                }
-                _uiState.update {
-                    it.copy(inpaintingDownloadProgress = if (prog?.isActive == true) prog else null)
-                }
-            }
-        }
     }
 
     private fun loadSourceImage() {
@@ -229,59 +180,15 @@ class PhotoStudioViewModel(
     }
 
     fun selectTab(tab: StudioToolTab) {
-        val state = _uiState.value
-        val isAiInpaintTab = tab == StudioToolTab.RETOUCH || tab == StudioToolTab.ERASER
-        if (isAiInpaintTab &&
-            !state.isInpaintingModelInstalled &&
-            !state.sessionUseQuickNonAiHealer &&
-            state.inpaintingDownloadProgress == null
-        ) {
-            _uiState.update { it.copy(showInpaintingChoiceDialogForTab = tab) }
-            return
-        }
-        applyTabSwitch(tab)
-    }
-
-    private fun applyTabSwitch(tab: StudioToolTab) {
         val previous = _uiState.value.activeTab
         val hasTextLayers = _uiState.value.snapshot.textLayers.isNotEmpty()
-        _uiState.update {
-            it.copy(
-                activeTab = tab,
-                showInpaintingChoiceDialogForTab = null,
-                pendingMaskStrokes = if (tab != StudioToolTab.RETOUCH && tab != StudioToolTab.ERASER) {
-                    emptyList()
-                } else {
-                    it.pendingMaskStrokes
-                }
-            )
-        }
+        _uiState.update { it.copy(activeTab = tab) }
         val toggledGeometry = (previous == StudioToolTab.GEOMETRY) != (tab == StudioToolTab.GEOMETRY)
         val toggledMarkupText = hasTextLayers &&
             ((previous == StudioToolTab.MARKUP) != (tab == StudioToolTab.MARKUP))
         if (toggledGeometry || toggledMarkupText) {
             schedulePreviewRender(debounceMs = 0L)
         }
-    }
-
-    fun chooseDownloadInpaintingModel() {
-        val targetTab = _uiState.value.showInpaintingChoiceDialogForTab ?: StudioToolTab.RETOUCH
-        applyTabSwitch(targetTab)
-        downloadInpaintingModel()
-    }
-
-    fun chooseQuickNonAiMode() {
-        val targetTab = _uiState.value.showInpaintingChoiceDialogForTab ?: StudioToolTab.RETOUCH
-        _uiState.update { it.copy(sessionUseQuickNonAiHealer = true) }
-        applyTabSwitch(targetTab)
-    }
-
-    fun dismissInpaintingChoiceDialog() {
-        _uiState.update { it.copy(showInpaintingChoiceDialogForTab = null) }
-    }
-
-    fun releaseInpaintingEngine() {
-        LamaInpaintingEngine.closeCachedInterpreter()
     }
 
     fun selectTuneParam(param: TuneParam) {
@@ -709,135 +616,6 @@ class PhotoStudioViewModel(
     }
 
     // =========================================================================
-    // AI RETOUCH (BLEMISHES) & MAGIC ERASER (OBJECT REMOVAL)
-    // =========================================================================
-
-    fun setAiBrushSize(sizeNorm: Float) {
-        _uiState.update { it.copy(aiBrushSizeNorm = sizeNorm.coerceIn(0.014f, 0.12f)) }
-    }
-
-    fun addAiMaskStroke(points: List<NormPoint>) {
-        if (points.isEmpty()) return
-        val stroke = BrushMaskStroke(
-            points = points,
-            radiusNorm = _uiState.value.aiBrushSizeNorm
-        )
-        _uiState.update { it.copy(pendingMaskStrokes = it.pendingMaskStrokes + stroke) }
-    }
-
-    fun clearAiMask() {
-        _uiState.update { it.copy(pendingMaskStrokes = emptyList()) }
-    }
-
-    fun downloadInpaintingModel() {
-        ModelDownloadManager.enqueueDownload(appContext, ModelCatalog.LAMA_DILATED_INPAINTING)
-        _uiState.update {
-            it.copy(snackbarMessage = "Downloading LaMa-Dilated (~174 MB) in background…")
-        }
-    }
-
-    fun cancelInpaintingDownload() {
-        ModelDownloadManager.cancelDownload(appContext, ModelCatalog.LAMA_DILATED_INPAINTING)
-        _uiState.update { it.copy(snackbarMessage = "Download cancelled") }
-    }
-
-    fun applyInpainting(isRetouchMode: Boolean) {
-        val base = workingBaseBitmap ?: return
-        val strokes = _uiState.value.pendingMaskStrokes
-        if (strokes.isEmpty()) {
-            _uiState.update {
-                it.copy(
-                    snackbarMessage = if (isRetouchMode) {
-                        "Tap or brush over blemishes first"
-                    } else {
-                        "Paint over the object you want to erase first"
-                    }
-                )
-            }
-            return
-        }
-        if (_uiState.value.isProcessingAi) return
-
-        val modelFile = repository.getInpaintingModelFile()
-        val allowNonAi = _uiState.value.sessionUseQuickNonAiHealer
-        if (modelFile == null && !allowNonAi) {
-            _uiState.update {
-                it.copy(
-                    showInpaintingChoiceDialogForTab = if (isRetouchMode) {
-                        StudioToolTab.RETOUCH
-                    } else {
-                        StudioToolTab.ERASER
-                    }
-                )
-            }
-            return
-        }
-
-        // Map screen-space brush strokes back into base-bitmap coordinates if geometry was rotated/cropped
-        val mappedStrokes = mapStrokesToBaseSpace(strokes, _uiState.value.snapshot.geometry)
-
-        viewModelScope.launch {
-            _uiState.update {
-                it.copy(
-                    isProcessingAi = true,
-                    processingLabel = when {
-                        modelFile != null && isRetouchMode -> "AI Retouch (LaMa-Dilated)…"
-                        modelFile != null -> "Magic Eraser (LaMa-Dilated)…"
-                        else -> "Quick healing…"
-                    }
-                )
-            }
-
-            val result = LamaInpaintingEngine.runRetouchOrErase(
-                source = base,
-                strokes = mappedStrokes,
-                modelFile = modelFile,
-                isRetouchMode = isRetouchMode,
-                allowNonAiFallback = allowNonAi
-            )
-
-            result.fold(
-                onSuccess = { outcome ->
-                    val newRevId = nextRevisionCounter++
-                    withContext(Dispatchers.IO) {
-                        saveRevisionBitmapToDisk(newRevId, outcome.bitmap)
-                    }
-                    val oldBase = workingBaseBitmap
-                    workingBaseBitmap = outcome.bitmap
-                    currentBaseRevisionId = newRevId
-                    // Clear subject mask since pixels changed
-                    subjectMask = null
-                    if (oldBase != null && oldBase !== outcome.bitmap && !oldBase.isRecycled) {
-                        oldBase.recycle()
-                    }
-
-                    val nextSnapshot = _uiState.value.snapshot.copy(baseRevisionId = newRevId)
-                    _uiState.update {
-                        it.copy(
-                            pendingMaskStrokes = emptyList(),
-                            hasSubjectMask = false,
-                            snackbarMessage = when {
-                                outcome.usedNeuralModel && isRetouchMode -> "AI Retouch applied"
-                                outcome.usedNeuralModel -> "Object erased with LaMa AI"
-                                else -> "Applied Quick Non-AI heal"
-                            }
-                        )
-                    }
-                    commitSnapshot(nextSnapshot)
-                },
-                onFailure = { err ->
-                    val prefix = if (modelFile != null) "LaMa AI error: " else ""
-                    _uiState.update {
-                        it.copy(snackbarMessage = "$prefix${err.message ?: "Inpainting failed"}")
-                    }
-                }
-            )
-
-            _uiState.update { it.copy(isProcessingAi = false, processingLabel = "") }
-        }
-    }
-
-    // =========================================================================
     // NON-DESTRUCTIVE UNDO / REDO STACK
     // =========================================================================
 
@@ -903,7 +681,6 @@ class PhotoStudioViewModel(
             _uiState.update {
                 it.copy(
                     snapshot = target,
-                    pendingMaskStrokes = emptyList(),
                     canUndo = undoStack.isNotEmpty(),
                     canRedo = redoStack.isNotEmpty()
                 )
@@ -1144,42 +921,9 @@ class PhotoStudioViewModel(
         }
     }
 
-    private fun mapStrokesToBaseSpace(
-        strokes: List<BrushMaskStroke>,
-        geo: GeometryState
-    ): List<BrushMaskStroke> {
-        val g = geo.normalizedCrop()
-        if (g.isIdentity) return strokes
-        return strokes.map { stroke ->
-            val mappedPoints = stroke.points.map { pt ->
-                // Undo crop first
-                var x = g.cropLeft + pt.x * (g.cropRight - g.cropLeft)
-                var y = g.cropTop + pt.y * (g.cropBottom - g.cropTop)
-                // Undo 90-degree rotations
-                val invSteps = (4 - (g.rotation90Steps % 4)) % 4
-                repeat(invSteps) {
-                    val nx = 1f - y
-                    val ny = x
-                    x = nx
-                    y = ny
-                }
-                // Undo flips
-                if (g.flipHorizontal) x = 1f - x
-                if (g.flipVertical) y = 1f - y
-                NormPoint(x.coerceIn(0f, 1f), y.coerceIn(0f, 1f))
-            }
-            val cropScale = ((g.cropRight - g.cropLeft) + (g.cropBottom - g.cropTop)) * 0.5f
-            stroke.copy(
-                points = mappedPoints,
-                radiusNorm = (stroke.radiusNorm * cropScale).coerceIn(0.008f, 0.14f)
-            )
-        }
-    }
-
     override fun onCleared() {
         super.onCleared()
         renderJob?.cancel()
-        LamaInpaintingEngine.closeCachedInterpreter()
         workingBaseBitmap?.let { if (!it.isRecycled) it.recycle() }
         workingBaseBitmap = null
         pendingOverwriteBitmap?.let { if (!it.isRecycled) it.recycle() }

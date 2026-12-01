@@ -29,7 +29,6 @@ data class SettingsUiState(
     val totalIndexedCount: Int = 0,
     val aiIndexedCount: Int = 0,
     val archivedCount: Int = 0,
-    val hasInpaintingModel: Boolean = false,
     val hasMediaPermission: Boolean = false,
     val hasVideoPermission: Boolean = false,
     val installedTranslateLanguagesCount: Int = 0,
@@ -51,9 +50,6 @@ class SettingsViewModel(
 
     init {
         refreshInstalledTranslateLanguages()
-        viewModelScope.launch {
-            repository.refreshDownloadedModels()
-        }
         viewModelScope.launch {
             updateManager.statusMessages.collect { message ->
                 snackbarMessage.value = message
@@ -91,24 +87,19 @@ class SettingsViewModel(
     private val countsBundleFlow = combine(
         repository.activeMediaCount,
         repository.aiIndexedCount,
-        repository.archivedScreenshots,
-        repository.downloadedModels
-    ) { activeCount, aiIndexed, archived, downloadedModels ->
+        repository.archivedScreenshots
+    ) { activeCount, aiIndexed, archived ->
         CountsBundle(
             activeCount = activeCount,
             aiIndexedCount = aiIndexed,
-            archivedCount = archived.size,
-            hasInpaintingModel = downloadedModels.containsKey(
-                com.example.domain.models.ModelCatalog.LAMA_DILATED_INPAINTING.fileName
-            )
+            archivedCount = archived.size
         )
     }
 
     private data class CountsBundle(
         val activeCount: Int,
         val aiIndexedCount: Int,
-        val archivedCount: Int,
-        val hasInpaintingModel: Boolean
+        val archivedCount: Int
     )
 
     val uiState: StateFlow<SettingsUiState> = combine(
@@ -136,7 +127,6 @@ class SettingsViewModel(
             totalIndexedCount = counts.activeCount,
             aiIndexedCount = counts.aiIndexedCount,
             archivedCount = counts.archivedCount,
-            hasInpaintingModel = counts.hasInpaintingModel,
             hasMediaPermission = repository.hasPermissionForEnabledSources(settings),
             hasVideoPermission = repository.hasVideoPermission(),
             installedTranslateLanguagesCount = translatePackCount,

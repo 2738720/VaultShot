@@ -4,7 +4,7 @@
 -keepattributes SourceFile,LineNumberTable
 -keepattributes Signature,InnerClasses,EnclosingMethod,RuntimeVisibleAnnotations,RuntimeVisibleParameterAnnotations,AnnotationDefault
 
-# Keep JNI native methods across all libraries (LiteRT-LM, ML Kit, SQLite, etc.)
+# Keep JNI native methods across all libraries (ML Kit, SQLite, etc.)
 -keepclasseswithmembernames,includedescriptorclasses class * {
     native <methods>;
 }
@@ -70,16 +70,10 @@
 -dontwarn com.google.android.gms.**
 
 # =====================================================================
-# LiteRT Runtime / On-Device Models (LaMa-Dilated Photo Studio)
+# ML Kit Subject Segmentation (Photo Studio Background Cutout)
 # =====================================================================
--keep class com.google.ai.edge.litert.** { *; }
--keep class com.google.ai.edge.** { *; }
--keep class org.tensorflow.lite.** { *; }
--keep class org.tensorflow.** { *; }
 -keep class com.google.mlkit.vision.segmentation.** { *; }
 -keep class com.google.android.gms.internal.mlkit_vision_subject_segmentation.** { *; }
--dontwarn com.google.ai.edge.**
--dontwarn org.tensorflow.**
 
 # =====================================================================
 # Media3 ExoPlayer & UI

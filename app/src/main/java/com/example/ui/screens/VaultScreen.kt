@@ -160,7 +160,6 @@ private val QUICK_SEARCH_PROMPTS = listOf(
 fun VaultScreen(
     viewModel: VaultViewModel,
     onScreenshotClick: (Long) -> Unit,
-    onOpenModelManager: () -> Unit,
     onCompareItems: (List<Long>) -> Unit,
     searchFocusNonce: Int = 0,
     modifier: Modifier = Modifier
@@ -1908,7 +1907,7 @@ private fun ScreenshotMasonryCard(
                     if (item.analyzedByLlm) {
                         Icon(
                             imageVector = Icons.Rounded.AutoAwesome,
-                            contentDescription = "Analyzed by LiteRT-LM",
+                            contentDescription = "Analyzed by AI",
                             tint = MaterialTheme.colorScheme.primary,
                             modifier = Modifier.size(13.dp)
                         )

@@ -62,7 +62,6 @@ import com.example.ui.screens.DetailScreen
 import com.example.ui.screens.DuplicatesScreen
 import com.example.ui.screens.ExpiringScreen
 import com.example.ui.screens.LockboxScreen
-import com.example.ui.screens.ModelManagerScreen
 import com.example.ui.screens.RedactionEditorScreen
 import com.example.ui.screens.SettingsScreen
 import com.example.ui.screens.SmartCropScreen
@@ -75,7 +74,6 @@ import com.example.ui.viewmodel.DetailViewModel
 import com.example.ui.viewmodel.DuplicatesViewModel
 import com.example.ui.viewmodel.ExpiringViewModel
 import com.example.ui.viewmodel.LockboxViewModel
-import com.example.ui.viewmodel.ModelManagerViewModel
 import com.example.ui.viewmodel.RedactionViewModel
 import com.example.ui.viewmodel.SettingsViewModel
 import com.example.data.repository.ScreenshotRepository
@@ -110,9 +108,6 @@ data object LockboxRoute
 
 @Serializable
 data object SettingsRoute
-
-@Serializable
-data object ModelsRoute
 
 @Serializable
 data object TranslationLanguagesRoute
@@ -450,9 +445,6 @@ fun VaultShotApp(
                                 )
                                 navController.navigate(DetailRoute(id))
                             },
-                            onOpenModelManager = {
-                                navController.navigate(ModelsRoute)
-                            },
                             onCompareItems = { ids ->
                                 if (ids.size >= 2) {
                                     navController.navigate(CompareRoute(ids.joinToString(",")))
@@ -530,9 +522,6 @@ fun VaultShotApp(
                         )
                         SettingsScreen(
                             viewModel = vm,
-                            onOpenModelManager = {
-                                navController.navigate(ModelsRoute)
-                            },
                             onOpenTranslationLanguages = {
                                 navController.navigate(TranslationLanguagesRoute)
                             },
@@ -557,20 +546,6 @@ fun VaultShotApp(
                             factory = TranslationLanguagesViewModel.Factory(container.repository)
                         )
                         TranslationLanguagesScreen(
-                            viewModel = vm,
-                            onNavigateBack = { navController.popBackStack() }
-                        )
-                    }
-
-                    composable<ModelsRoute> {
-                        val appContext = LocalContext.current.applicationContext
-                        val vm: ModelManagerViewModel = viewModel(
-                            factory = ModelManagerViewModel.Factory(
-                                appContext = appContext,
-                                repository = container.repository
-                            )
-                        )
-                        ModelManagerScreen(
                             viewModel = vm,
                             onNavigateBack = { navController.popBackStack() }
                         )
@@ -699,9 +674,6 @@ fun VaultShotApp(
                         PhotoStudioScreen(
                             viewModel = vm,
                             onNavigateBack = { navController.popBackStack() },
-                            onOpenModelManager = {
-                                navController.navigate(ModelsRoute)
-                            },
                             onSavedNewCopy = { savedId ->
                                 container.repository.setDetailBrowseIds(listOf(savedId))
                                 navController.navigate(DetailRoute(savedId)) {

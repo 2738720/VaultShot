@@ -7,7 +7,6 @@ import com.example.data.repository.ScreenshotRepository
 import com.example.domain.ai.CloudAiClient
 import com.example.domain.ai.HeuristicScreenshotAnalyzer
 import com.example.domain.media.MediaStoreScreenshotScanner
-import com.example.domain.models.ModelDownloadManager
 import com.example.domain.ocr.MlKitImageLabeler
 import com.example.domain.ocr.MlKitOcrEngine
 import com.example.domain.update.GitHubUpdateManager
@@ -62,7 +61,6 @@ class VaultShotApplication : Application() {
         super.onCreate()
         container = AppContainer(this, appScope)
         ReminderScheduler.ensureChannel(this)
-        ModelDownloadManager.ensureChannel(this)
         MediaIndexWorker.ensureChannel(this)
         CloudAiIndexManager.ensureChannel(this)
 
@@ -83,7 +81,6 @@ class VaultShotApplication : Application() {
                 requiresBatteryNotLow = settings.pauseOnLowBattery
             )
             container.repository.applyExpiredHandlingPolicy()
-            container.repository.refreshDownloadedModels()
         }
     }
 }

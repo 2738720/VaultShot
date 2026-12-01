@@ -54,10 +54,7 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
-import androidx.compose.material.icons.rounded.AutoAwesome
-import androidx.compose.material.icons.rounded.Download
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -79,7 +76,6 @@ import com.example.domain.studio.TextOverlayLayer
 import com.example.ui.components.BgRemoveToolPanel
 import com.example.ui.components.FiltersToolPanel
 import com.example.ui.components.GeometryToolPanel
-import com.example.ui.components.InpaintingToolPanel
 import com.example.ui.components.MarkupToolPanel
 import com.example.ui.components.STUDIO_MARKUP_COLORS
 import com.example.ui.components.StudioBottomToolRail
@@ -96,7 +92,6 @@ private val StudioAccentCyan = Color(0xFF38BDF8)
 fun PhotoStudioScreen(
     viewModel: PhotoStudioViewModel,
     onNavigateBack: () -> Unit,
-    onOpenModelManager: () -> Unit,
     onSavedNewCopy: (Long) -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -115,12 +110,6 @@ fun PhotoStudioScreen(
             granted = result.resultCode == Activity.RESULT_OK,
             onOverwritten = { onNavigateBack() }
         )
-    }
-
-    DisposableEffect(Unit) {
-        onDispose {
-            viewModel.releaseInpaintingEngine()
-        }
     }
 
     LaunchedEffect(uiState.snackbarMessage) {
@@ -327,8 +316,6 @@ fun PhotoStudioScreen(
                             renderedPixelMarkupStrokeIds = uiState.renderedPixelMarkupStrokeIds,
                             textLayers = uiState.snapshot.textLayers,
                             selectedTextLayerId = uiState.selectedTextLayerId,
-                            aiBrushSizeNorm = uiState.aiBrushSizeNorm,
-                            pendingMaskStrokes = uiState.pendingMaskStrokes,
                             isProcessing = uiState.isProcessingAi || uiState.isSaving,
                             processingLabel = uiState.processingLabel,
                             onUpdateCrop = { l, t, r, b, commit ->
@@ -343,14 +330,13 @@ fun PhotoStudioScreen(
                             onDeleteTextLayer = { id -> viewModel.deleteTextOverlay(id) },
                             onTransformTextLayer = { id, dx, dy, zoom, rot, commit ->
                                 viewModel.transformTextOverlay(id, dx, dy, zoom, rot, commit)
-                            },
-                            onAddAiMaskStroke = { pts -> viewModel.addAiMaskStroke(pts) }
+                            }
                         )
                     }
                 }
             }
 
-            // 3. BOTTOM CONTEXTUAL TOOL PANEL + 7-TAB TOOL RAIL
+            // 3. BOTTOM CONTEXTUAL TOOL PANEL + 5-TAB TOOL RAIL
             Surface(
                 color = StudioPanelBg,
                 modifier = Modifier.fillMaxWidth()
@@ -416,36 +402,6 @@ fun PhotoStudioScreen(
                             onSelectSolidColor = { viewModel.setBackgroundSolidColor(it) },
                             onBlurStrengthChange = { viewModel.onBackgroundBlurChange(it) },
                             onBlurStrengthFinished = { viewModel.onBackgroundBlurFinished() }
-                        )
-
-                        StudioToolTab.RETOUCH -> InpaintingToolPanel(
-                            isRetouchMode = true,
-                            brushSizeNorm = uiState.aiBrushSizeNorm,
-                            hasPendingMask = uiState.pendingMaskStrokes.isNotEmpty(),
-                            isProcessingAi = uiState.isProcessingAi,
-                            isModelInstalled = uiState.isInpaintingModelInstalled,
-                            downloadProgress = uiState.inpaintingDownloadProgress,
-                            onBrushSizeChange = { viewModel.setAiBrushSize(it) },
-                            onApply = { viewModel.applyInpainting(isRetouchMode = true) },
-                            onClearMask = { viewModel.clearAiMask() },
-                            onDownloadModel = { viewModel.downloadInpaintingModel() },
-                            onCancelDownload = { viewModel.cancelInpaintingDownload() },
-                            onOpenModelManager = onOpenModelManager
-                        )
-
-                        StudioToolTab.ERASER -> InpaintingToolPanel(
-                            isRetouchMode = false,
-                            brushSizeNorm = uiState.aiBrushSizeNorm,
-                            hasPendingMask = uiState.pendingMaskStrokes.isNotEmpty(),
-                            isProcessingAi = uiState.isProcessingAi,
-                            isModelInstalled = uiState.isInpaintingModelInstalled,
-                            downloadProgress = uiState.inpaintingDownloadProgress,
-                            onBrushSizeChange = { viewModel.setAiBrushSize(it) },
-                            onApply = { viewModel.applyInpainting(isRetouchMode = false) },
-                            onClearMask = { viewModel.clearAiMask() },
-                            onDownloadModel = { viewModel.downloadInpaintingModel() },
-                            onCancelDownload = { viewModel.cancelInpaintingDownload() },
-                            onOpenModelManager = onOpenModelManager
                         )
                     }
 
@@ -577,53 +533,6 @@ fun PhotoStudioScreen(
             onDismiss = {
                 showTextDialog = false
                 editingTextLayer = null
-            }
-        )
-    }
-
-    // First-tap choice dialog when AI Retouch or Magic Eraser is tapped without LaMa downloaded
-    uiState.showInpaintingChoiceDialogForTab?.let { targetTab ->
-        val toolTitle = if (targetTab == StudioToolTab.RETOUCH) "AI Retouch" else "Magic Eraser"
-        AlertDialog(
-            onDismissRequest = { viewModel.dismissInpaintingChoiceDialog() },
-            icon = {
-                Icon(
-                    imageVector = Icons.Rounded.AutoAwesome,
-                    contentDescription = null,
-                    tint = StudioAccentCyan
-                )
-            },
-            title = { Text("Choose $toolTitle Engine") },
-            text = {
-                Text(
-                    text = "Download the offline LaMa-Dilated AI model (~174 MB) once for sharp, natural object & blemish removal — or use Quick Non-AI Mode for this editing session."
-                )
-            },
-            confirmButton = {
-                Button(
-                    onClick = { viewModel.chooseDownloadInpaintingModel() },
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = StudioAccentCyan,
-                        contentColor = Color(0xFF04101B)
-                    ),
-                    modifier = Modifier.testTag("studio_dialog_download_lama_button")
-                ) {
-                    Icon(
-                        imageVector = Icons.Rounded.Download,
-                        contentDescription = null,
-                        modifier = Modifier.size(17.dp)
-                    )
-                    Spacer(modifier = Modifier.width(6.dp))
-                    Text("Download AI Model (~174 MB)", fontWeight = FontWeight.Bold)
-                }
-            },
-            dismissButton = {
-                TextButton(
-                    onClick = { viewModel.chooseQuickNonAiMode() },
-                    modifier = Modifier.testTag("studio_dialog_quick_non_ai_button")
-                ) {
-                    Text("Use Quick Non-AI Mode")
-                }
             }
         )
     }

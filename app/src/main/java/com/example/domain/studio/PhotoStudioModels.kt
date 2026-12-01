@@ -7,9 +7,7 @@ enum class StudioToolTab(val label: String) {
     GEOMETRY("Geometry"),
     FILTERS("Filters"),
     MARKUP("Markup"),
-    BG_REMOVE("Cutout"),
-    RETOUCH("Retouch"),
-    ERASER("Eraser")
+    BG_REMOVE("Cutout")
 }
 
 enum class TuneParam(val label: String, val min: Float = -1f, val max: Float = 1f) {
@@ -190,16 +188,8 @@ data class BgRemovalState(
         get() = mode == BgReplacementMode.TRANSPARENT
 }
 
-data class BrushMaskStroke(
-    val points: List<NormPoint>,
-    val radiusNorm: Float
-)
-
 /**
  * Immutable non-destructive edit state snapshot for instant Undo / Redo.
- * [baseRevisionId] points to either the original bitmap (0) or a cached post-inpaint
- * base revision (1..N) saved cleanly to cache storage so Undo/Redo works seamlessly
- * across both non-destructive adjustments and AI Retouch / Magic Eraser passes.
  */
 data class StudioEditSnapshot(
     val baseRevisionId: Int = 0,
