@@ -467,7 +467,11 @@ fun GuidedAiSetupWizard(
                         label = { Text("API Key") },
                         placeholder = {
                             Text(
-                                if (selectedMode == AiProviderMode.GEMINI) "AIza..." else selectedOtherPreset.keyHint
+                                if (selectedMode == AiProviderMode.GEMINI) {
+                                    "Paste your API key..."
+                                } else {
+                                    selectedOtherPreset.keyHint
+                                }
                             )
                         },
                         singleLine = true,
@@ -507,7 +511,10 @@ fun GuidedAiSetupWizard(
                     FilledTonalButton(
                         onClick = {
                             val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
-                            val pasted = clipboard?.primaryClip?.getItemAt(0)?.coerceToText(context)?.toString()?.trim()
+                            val pasted = clipboard?.primaryClip?.getItemAt(0)
+                                ?.coerceToText(context)
+                                ?.toString()
+                                ?.let { AiDefaults.sanitizeApiKey(it) }
                             if (!pasted.isNullOrBlank()) {
                                 apiKey = pasted
                                 errorMessage = null
@@ -559,8 +566,9 @@ fun GuidedAiSetupWizard(
 
                 Button(
                     onClick = {
-                        val trimmedKey = apiKey.trim()
-                        if (trimmedKey.isBlank()) {
+                        val cleanKey = AiDefaults.sanitizeApiKey(apiKey)
+                        apiKey = cleanKey
+                        if (cleanKey.isBlank()) {
                             errorMessage = "Paste your API key above before connecting."
                             return@Button
                         }
@@ -569,7 +577,7 @@ fun GuidedAiSetupWizard(
                         val config = CloudAiConfig(
                             mode = selectedMode,
                             otherPreset = selectedOtherPreset,
-                            apiKey = trimmedKey,
+                            apiKey = cleanKey,
                             indexingModel = indexingModel.trim(),
                             askModel = askModel.trim(),
                             customBaseUrl = customBaseUrl.trim()

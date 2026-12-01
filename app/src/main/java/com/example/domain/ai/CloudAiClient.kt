@@ -7,6 +7,7 @@ import android.net.Uri
 import android.util.Base64
 import android.util.Log
 import com.example.data.model.ScreenshotCategory
+import com.example.data.preferences.AiDefaults
 import com.example.data.preferences.AiProviderMode
 import com.example.data.preferences.OtherAiProviderPreset
 import com.example.data.preferences.VaultSettingsState
@@ -43,13 +44,16 @@ data class CloudAiConfig(
     val askModel: String,
     val customBaseUrl: String
 ) {
+    val cleanApiKey: String
+        get() = AiDefaults.sanitizeApiKey(apiKey)
+
     val isConfigured: Boolean
-        get() = mode != AiProviderMode.OFFLINE_ONLY && apiKey.isNotBlank()
+        get() = mode != AiProviderMode.OFFLINE_ONLY && cleanApiKey.isNotBlank()
 
     val effectiveIndexingModel: String
         get() = indexingModel.trim().ifBlank {
             when (mode) {
-                AiProviderMode.GEMINI -> com.example.data.preferences.AiDefaults.GEMINI_INDEXING_MODEL
+                AiProviderMode.GEMINI -> AiDefaults.GEMINI_INDEXING_MODEL
                 AiProviderMode.OTHER_PROVIDER -> otherPreset.defaultIndexingModel
                 AiProviderMode.OFFLINE_ONLY -> ""
             }
@@ -58,7 +62,7 @@ data class CloudAiConfig(
     val effectiveAskModel: String
         get() = askModel.trim().ifBlank {
             when (mode) {
-                AiProviderMode.GEMINI -> com.example.data.preferences.AiDefaults.GEMINI_ASK_MODEL
+                AiProviderMode.GEMINI -> AiDefaults.GEMINI_ASK_MODEL
                 AiProviderMode.OTHER_PROVIDER -> otherPreset.defaultAskModel
                 AiProviderMode.OFFLINE_ONLY -> ""
             }
@@ -78,7 +82,7 @@ data class CloudAiConfig(
 fun VaultSettingsState.toCloudAiConfig(): CloudAiConfig = CloudAiConfig(
     mode = aiProviderMode,
     otherPreset = otherAiProviderPreset,
-    apiKey = aiApiKey.trim(),
+    apiKey = AiDefaults.sanitizeApiKey(aiApiKey),
     indexingModel = effectiveIndexingModel,
     askModel = effectiveAskModel,
     customBaseUrl = aiCustomBaseUrl.trim()
@@ -122,15 +126,27 @@ class CloudAiClient {
     }
 
     suspend fun testConnection(config: CloudAiConfig): Result<String> = withContext(Dispatchers.IO) {
-        if (!config.isConfigured) {
+        val cleanKey = config.cleanApiKey
+        if (config.mode == AiProviderMode.OFFLINE_ONLY || cleanKey.isBlank()) {
             return@withContext Result.failure(
                 IllegalStateException("Enter an API key first before testing.")
             )
         }
         val testModel = config.effectiveAskModel
+        if (config.mode == AiProviderMode.GEMINI) {
+            return@withContext runCatching {
+                val request = Request.Builder()
+                    .url(GEMINI_MODELS_URL)
+                    .header("x-goog-api-key", cleanKey)
+                    .get()
+                    .build()
+                executeRequest(request, "Google Gemini", testModel)
+                "Connected to Google Gemini ($testModel)"
+            }
+        }
         runCatching {
             val response = sendRequest(
-                config = config,
+                config = config.copy(apiKey = cleanKey),
                 model = testModel,
                 systemInstruction = "Reply with OK.",
                 parts = listOf(MultimodalPart.Text("Reply with OK.")),
@@ -259,7 +275,7 @@ class CloudAiClient {
     ): String {
         return when {
             config.mode == AiProviderMode.GEMINI ->
-                callGemini(config.apiKey, model, systemInstruction, parts, maxOutputTokens, jsonMode)
+                callGemini(config.cleanApiKey, model, systemInstruction, parts, maxOutputTokens, jsonMode)
 
             config.mode == AiProviderMode.OTHER_PROVIDER &&
                 config.otherPreset == OtherAiProviderPreset.CLAUDE ->
@@ -278,6 +294,7 @@ class CloudAiClient {
         maxOutputTokens: Int,
         jsonMode: Boolean
     ): String {
+        val cleanKey = AiDefaults.sanitizeApiKey(apiKey)
         val cleanModel = model.removePrefix("models/").trim()
         val url = "https://generativelanguage.googleapis.com/v1beta/models/$cleanModel:generateContent"
 
@@ -348,7 +365,7 @@ class CloudAiClient {
 
         val request = Request.Builder()
             .url(url)
-            .header("x-goog-api-key", apiKey)
+            .header("x-goog-api-key", cleanKey)
             .header("Content-Type", "application/json")
             .post(payload.toString().toRequestBody(JSON_MEDIA_TYPE))
             .build()
@@ -432,7 +449,7 @@ class CloudAiClient {
 
         val request = Request.Builder()
             .url(url)
-            .header("x-api-key", config.apiKey)
+            .header("x-api-key", config.cleanApiKey)
             .header("anthropic-version", "2023-06-01")
             .header("Content-Type", "application/json")
             .post(payload.toString().toRequestBody(JSON_MEDIA_TYPE))
@@ -530,7 +547,7 @@ class CloudAiClient {
 
         val reqBuilder = Request.Builder()
             .url(url)
-            .header("Authorization", "Bearer ${config.apiKey}")
+            .header("Authorization", "Bearer ${config.cleanApiKey}")
             .header("Content-Type", "application/json")
             .post(payload.toString().toRequestBody(JSON_MEDIA_TYPE))
 
@@ -564,24 +581,17 @@ class CloudAiClient {
                 if (response.isSuccessful) return body
 
                 val apiErrorMsg = extractApiErrorMessage(body)
-                Log.w(TAG, "$providerName HTTP ${response.code}: $apiErrorMsg")
-                when (response.code) {
-                    429 -> throw CloudAiRateLimitException(
-                        "Daily or per-minute rate limit reached (HTTP 429)."
-                    )
-                    401, 403 -> throw IOException(
-                        "Your API key looks invalid or unauthorized. Double-check your key and try again."
-                    )
-                    404 -> throw IOException(
-                        "Model \"$model\" wasn't found on $providerName. Check the Model ID in Advanced Settings."
-                    )
-                    in 500..599 -> throw IOException(
-                        "$providerName is temporarily busy (HTTP ${response.code}). Try again in a moment."
-                    )
-                    else -> throw IOException(
-                        apiErrorMsg.ifBlank { "$providerName returned HTTP ${response.code}." }
-                    )
+                val exactDetail = apiErrorMsg.ifBlank {
+                    response.message.ifBlank {
+                        body.trim().take(240).ifBlank { "Request failed" }
+                    }
                 }
+                val formattedError = "HTTP ${response.code}: $exactDetail"
+                Log.w(TAG, "$providerName ($model) $formattedError")
+                if (response.code == 429) {
+                    throw CloudAiRateLimitException(formattedError)
+                }
+                throw IOException(formattedError)
             }
         } catch (rate: CloudAiRateLimitException) {
             throw rate
@@ -599,11 +609,28 @@ class CloudAiClient {
     private fun extractApiErrorMessage(rawBody: String): String {
         if (rawBody.isBlank()) return ""
         return runCatching {
-            val obj = json.parseToJsonElement(rawBody).jsonObject
+            val element = json.parseToJsonElement(rawBody)
+            val obj = when (element) {
+                is JsonObject -> element
+                is JsonArray -> element.firstOrNull() as? JsonObject
+                else -> null
+            } ?: return@runCatching ""
             val errObj = obj["error"]?.jsonObject
-            errObj?.get("message")?.jsonPrimitive?.contentOrNull
-                ?: obj["message"]?.jsonPrimitive?.contentOrNull
-                ?: ""
+            val message = errObj?.get("message")?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
+            val status = errObj?.get("status")?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
+            val reason = errObj?.get("details")?.jsonArray
+                ?.firstNotNullOfOrNull { detail ->
+                    (detail as? JsonObject)?.get("reason")?.jsonPrimitive?.contentOrNull?.trim()
+                }
+                .orEmpty()
+            when {
+                message.isNotBlank() && reason.isNotBlank() && !message.contains(reason, ignoreCase = true) ->
+                    "$reason — $message"
+                message.isNotBlank() -> message
+                reason.isNotBlank() -> reason
+                status.isNotBlank() -> status
+                else -> obj["message"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
+            }
         }.getOrDefault("")
     }
 
@@ -658,6 +685,7 @@ class CloudAiClient {
 
     companion object {
         private const val TAG = "CloudAiClient"
+        private const val GEMINI_MODELS_URL = "https://generativelanguage.googleapis.com/v1beta/models"
         private val JSON_MEDIA_TYPE = "application/json; charset=utf-8".toMediaType()
 
         fun encodeCompressedJpeg(

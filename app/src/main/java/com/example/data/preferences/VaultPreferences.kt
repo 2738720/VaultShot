@@ -97,6 +97,12 @@ object AiDefaults {
     const val GEMINI_INDEXING_MODEL = "gemini-3.5-flash-lite"
     const val GEMINI_ASK_MODEL = "gemini-3.8-flash"
     const val GOOGLE_AI_STUDIO_KEYS_URL = "https://aistudio.google.com/api-keys"
+
+    private val API_KEY_STRIP_REGEX = Regex("[\\s\\r\\n\\t\\u200B\\uFEFF\"'`“”‘’]+")
+
+    fun sanitizeApiKey(raw: String): String {
+        return raw.trim().replace(API_KEY_STRIP_REGEX, "")
+    }
 }
 
 data class VaultSettingsState(
@@ -237,7 +243,7 @@ class VaultPreferences(private val context: Context) {
             skippedUpdateVersion = prefs[Keys.SKIPPED_UPDATE_VERSION] ?: "",
             aiProviderMode = aiMode,
             otherAiProviderPreset = otherPreset,
-            aiApiKey = prefs[Keys.AI_API_KEY] ?: "",
+            aiApiKey = AiDefaults.sanitizeApiKey(prefs[Keys.AI_API_KEY] ?: ""),
             aiConnectionVerified = prefs[Keys.AI_CONNECTION_VERIFIED] ?: false,
             aiIndexingModel = prefs[Keys.AI_INDEXING_MODEL] ?: AiDefaults.GEMINI_INDEXING_MODEL,
             aiAskModel = prefs[Keys.AI_ASK_MODEL] ?: AiDefaults.GEMINI_ASK_MODEL,
@@ -343,7 +349,7 @@ class VaultPreferences(private val context: Context) {
         context.vaultDataStore.edit { prefs ->
             prefs[Keys.AI_PROVIDER_MODE] = mode.name
             prefs[Keys.OTHER_AI_PROVIDER_PRESET] = otherPreset.name
-            prefs[Keys.AI_API_KEY] = apiKey.trim()
+            prefs[Keys.AI_API_KEY] = AiDefaults.sanitizeApiKey(apiKey)
             prefs[Keys.AI_CONNECTION_VERIFIED] = verified
             prefs[Keys.AI_INDEXING_MODEL] = indexingModel.trim()
             prefs[Keys.AI_ASK_MODEL] = askModel.trim()
