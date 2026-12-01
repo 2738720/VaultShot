@@ -22,6 +22,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.stateIn
@@ -103,6 +104,29 @@ class VaultViewModel(
                     } else {
                         "Vault is up to date — no new items found"
                     }
+                }
+            }
+        }
+        viewModelScope.launch {
+            var initialized = false
+            var lastWorkId: String? = null
+            var lastState: WorkInfo.State? = null
+            repository.cloudAiIndexStatus.collect { status ->
+                if (!initialized) {
+                    initialized = true
+                    lastWorkId = status.workId
+                    lastState = status.workState
+                    return@collect
+                }
+                val wasActive = lastState == WorkInfo.State.ENQUEUED || lastState == WorkInfo.State.RUNNING
+                val failedNow = status.workState == WorkInfo.State.FAILED &&
+                    (wasActive || status.workId != lastWorkId)
+                lastWorkId = status.workId
+                lastState = status.workState
+
+                if (failedNow) {
+                    val err = status.errorMessage?.takeIf { it.isNotBlank() } ?: "Smart AI Indexing failed"
+                    snackbarMessage.value = "AI Indexing error: $err"
                 }
             }
         }
@@ -468,10 +492,12 @@ class VaultViewModel(
 
     fun startCloudAiIndexing() {
         viewModelScope.launch {
-            if (!uiState.value.settings.isCloudAiConfigured) return@launch
-            if (!uiState.value.settings.smartAiIndexingEnabled) {
-                repository.updateSmartAiIndexingEnabled(true)
+            val latestSettings = repository.settings.first()
+            if (!latestSettings.isCloudAiConfigured) {
+                snackbarMessage.value = "Connect an AI API key first"
+                return@launch
             }
+            repository.updateSmartAiIndexingEnabled(true)
             repository.startCloudAiIndexing()
             snackbarMessage.value = "Smart AI Indexing started in background…"
         }

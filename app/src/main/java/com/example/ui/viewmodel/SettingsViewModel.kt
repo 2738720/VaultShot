@@ -19,6 +19,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 
@@ -79,6 +80,29 @@ class SettingsViewModel(
                     } else {
                         "No new items found in enabled media sources"
                     }
+                }
+            }
+        }
+        viewModelScope.launch {
+            var initialized = false
+            var lastWorkId: String? = null
+            var lastState: WorkInfo.State? = null
+            repository.cloudAiIndexStatus.collect { status ->
+                if (!initialized) {
+                    initialized = true
+                    lastWorkId = status.workId
+                    lastState = status.workState
+                    return@collect
+                }
+                val wasActive = lastState == WorkInfo.State.ENQUEUED || lastState == WorkInfo.State.RUNNING
+                val failedNow = status.workState == WorkInfo.State.FAILED &&
+                    (wasActive || status.workId != lastWorkId)
+                lastWorkId = status.workId
+                lastState = status.workState
+
+                if (failedNow) {
+                    val err = status.errorMessage?.takeIf { it.isNotBlank() } ?: "Smart AI Indexing failed"
+                    snackbarMessage.value = "AI Indexing error: $err"
                 }
             }
         }
@@ -192,18 +216,17 @@ class SettingsViewModel(
 
     fun startCloudAiIndexing() {
         viewModelScope.launch {
+            val latestSettings = repository.settings.first()
             val state = uiState.value
-            if (!state.settings.isCloudAiConfigured) {
+            if (!latestSettings.isCloudAiConfigured) {
                 snackbarMessage.value = "Connect an AI API key above first"
                 return@launch
             }
-            if (state.unindexedAiCount == 0) {
+            if (state.unindexedAiCount == 0 && state.totalIndexedCount > 0) {
                 snackbarMessage.value = "All ${state.totalIndexedCount} photos are already AI indexed"
                 return@launch
             }
-            if (!state.settings.smartAiIndexingEnabled) {
-                repository.updateSmartAiIndexingEnabled(true)
-            }
+            repository.updateSmartAiIndexingEnabled(true)
             repository.startCloudAiIndexing()
             snackbarMessage.value = "Smart AI Indexing started in background…"
         }

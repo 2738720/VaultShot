@@ -846,11 +846,15 @@ fun VaultScreen(
                 onCancel = { viewModel.cancelIndexing() }
             )
 
+            val cloudAiError = uiState.cloudAiIndexStatus.errorMessage?.takeIf {
+                !uiState.cloudAiIndexStatus.isRunning && it.isNotBlank()
+            }
             val showCloudIndexingBanner = uiState.settings.isCloudAiConfigured &&
                 !uiState.isMultiSelectMode &&
                 uiState.totalVaultCount > 0 &&
                 (uiState.cloudAiIndexStatus.isRunning ||
                     uiState.cloudAiIndexStatus.rateLimitPaused ||
+                    cloudAiError != null ||
                     (!uiState.settings.dismissedVaultAiBanner && uiState.unindexedAiCount > 0))
 
             AnimatedVisibility(visible = showCloudIndexingBanner) {
@@ -865,7 +869,14 @@ fun VaultScreen(
                 Surface(
                     shape = RoundedCornerShape(16.dp),
                     color = MaterialTheme.colorScheme.surfaceContainer,
-                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.4f)),
+                    border = BorderStroke(
+                        1.dp,
+                        if (cloudAiError != null) {
+                            MaterialTheme.colorScheme.error.copy(alpha = 0.6f)
+                        } else {
+                            MaterialTheme.colorScheme.primary.copy(alpha = 0.4f)
+                        }
+                    ),
                     modifier = Modifier
                         .fillMaxWidth()
                         .padding(horizontal = 16.dp, vertical = 6.dp)
@@ -883,16 +894,16 @@ fun VaultScreen(
                             horizontalArrangement = Arrangement.spacedBy(10.dp)
                         ) {
                             Icon(
-                                imageVector = if (uiState.cloudAiIndexStatus.rateLimitPaused) {
+                                imageVector = if (uiState.cloudAiIndexStatus.rateLimitPaused || cloudAiError != null) {
                                     Icons.Rounded.WarningAmber
                                 } else {
                                     Icons.Rounded.AutoAwesome
                                 },
                                 contentDescription = null,
-                                tint = if (uiState.cloudAiIndexStatus.rateLimitPaused) {
-                                    MaterialTheme.colorScheme.tertiary
-                                } else {
-                                    MaterialTheme.colorScheme.primary
+                                tint = when {
+                                    cloudAiError != null -> MaterialTheme.colorScheme.error
+                                    uiState.cloudAiIndexStatus.rateLimitPaused -> MaterialTheme.colorScheme.tertiary
+                                    else -> MaterialTheme.colorScheme.primary
                                 },
                                 modifier = Modifier.size(20.dp)
                             )
@@ -944,7 +955,13 @@ fun VaultScreen(
                                     shape = RoundedCornerShape(10.dp),
                                     modifier = Modifier.testTag("home_start_ai_indexing_button")
                                 ) {
-                                    Text(if (uiState.cloudAiIndexStatus.rateLimitPaused) "Resume" else "Index AI")
+                                    Text(
+                                        when {
+                                            uiState.cloudAiIndexStatus.rateLimitPaused -> "Resume"
+                                            cloudAiError != null -> "Retry"
+                                            else -> "Index AI"
+                                        }
+                                    )
                                 }
                                 IconButton(
                                     onClick = { viewModel.dismissVaultAiBanner() },
@@ -958,6 +975,19 @@ fun VaultScreen(
                                     )
                                 }
                             }
+                        }
+
+                        if (cloudAiError != null) {
+                            Text(
+                                text = cloudAiError,
+                                style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Medium),
+                                color = MaterialTheme.colorScheme.error,
+                                maxLines = 4,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("home_smart_ai_indexing_error")
+                            )
                         }
 
                         if (uiState.cloudAiIndexStatus.isRunning || indexed > 0) {

@@ -19,6 +19,7 @@ import androidx.work.OneTimeWorkRequestBuilder
 import androidx.work.WorkInfo
 import androidx.work.WorkManager
 import androidx.work.WorkerParameters
+import androidx.work.workDataOf
 import com.example.MainActivity
 import com.example.R
 import com.example.VaultShotApplication
@@ -35,6 +36,8 @@ import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.withContext
 
 data class CloudAiIndexStatus(
+    val workId: String? = null,
+    val workState: WorkInfo.State? = null,
     val isRunning: Boolean = false,
     val indexedCount: Int = 0,
     val totalCount: Int = 0,
@@ -53,6 +56,7 @@ object CloudAiIndexManager {
     const val KEY_TOTAL_COUNT = "total_count"
     const val KEY_STATUS_MESSAGE = "status_message"
     const val KEY_RATE_LIMIT_PAUSED = "rate_limit_paused"
+    const val KEY_ERROR = "error"
     const val KEY_ERROR_MESSAGE = "error_message"
 
     const val RATE_LIMIT_MESSAGE = "Daily free limit reached — tap Resume tomorrow"
@@ -110,6 +114,8 @@ object CloudAiIndexManager {
                             "Indexing photos with AI…"
                         }
                     CloudAiIndexStatus(
+                        workId = active.id.toString(),
+                        workState = active.state,
                         isRunning = true,
                         indexedCount = indexed,
                         totalCount = total,
@@ -123,12 +129,15 @@ object CloudAiIndexManager {
                         val rateLimited = latest.outputData.getBoolean(KEY_RATE_LIMIT_PAUSED, false)
                         val msg = latest.outputData.getString(KEY_STATUS_MESSAGE).orEmpty()
                         val err = if (latest.state == WorkInfo.State.FAILED) {
-                            latest.outputData.getString(KEY_ERROR_MESSAGE)
-                                ?: "Smart AI Indexing paused due to a network error."
+                            latest.outputData.getString(KEY_ERROR)
+                                ?: latest.outputData.getString(KEY_ERROR_MESSAGE)
+                                ?: "Smart AI Indexing failed."
                         } else {
                             null
                         }
                         CloudAiIndexStatus(
+                            workId = latest.id.toString(),
+                            workState = latest.state,
                             isRunning = false,
                             indexedCount = latest.outputData.getInt(KEY_INDEXED_COUNT, 0),
                             totalCount = latest.outputData.getInt(KEY_TOTAL_COUNT, 0),
@@ -147,34 +156,49 @@ class CloudAiIndexWorker(
     params: WorkerParameters
 ) : CoroutineWorker(appContext, params) {
 
-    override suspend fun doWork(): Result = withContext(Dispatchers.IO) {
-        val app = applicationContext as? VaultShotApplication ?: return@withContext Result.failure()
-        val repo = app.container.repository
-        val dao = app.container.database.screenshotDao()
-        val cloudAiClient = app.container.cloudAiClient
-
+    override suspend fun getForegroundInfo(): ForegroundInfo {
         CloudAiIndexManager.ensureChannel(applicationContext)
+        return createForegroundInfo(0, 0, "Starting Smart AI Indexing…")
+    }
 
-        val settings = app.container.preferences.settingsFlow.first()
-        val config = settings.toCloudAiConfig()
-        if (!config.isConfigured || !settings.smartAiIndexingEnabled) {
-            return@withContext Result.success(
-                Data.Builder()
-                    .putString(CloudAiIndexManager.KEY_STATUS_MESSAGE, "Smart AI Indexing is turned off.")
-                    .build()
-            )
-        }
-
-        val totalActive = dao.observeActiveCount().first()
-        var currentIndexed = dao.observeAiIndexedCount().first()
-
-        publishProgress(
-            indexed = currentIndexed,
-            total = totalActive,
-            message = "Starting Smart AI Indexing…"
-        )
-
+    override suspend fun doWork(): Result = withContext(Dispatchers.IO) {
+        var currentIndexed = 0
+        var totalActive = 0
         try {
+            val app = applicationContext as? VaultShotApplication
+                ?: return@withContext Result.failure(
+                    workDataOf(CloudAiIndexManager.KEY_ERROR to "Application context unavailable.")
+                )
+            val repo = app.container.repository
+            val dao = app.container.database.screenshotDao()
+            val cloudAiClient = app.container.cloudAiClient
+
+            CloudAiIndexManager.ensureChannel(applicationContext)
+
+            val settings = app.container.preferences.settingsFlow.first()
+            val config = settings.toCloudAiConfig()
+            if (!config.isConfigured) {
+                return@withContext Result.failure(
+                    workDataOf(CloudAiIndexManager.KEY_ERROR to "Cloud AI API key is not configured.")
+                )
+            }
+            if (!settings.smartAiIndexingEnabled) {
+                return@withContext Result.success(
+                    Data.Builder()
+                        .putString(CloudAiIndexManager.KEY_STATUS_MESSAGE, "Smart AI Indexing is turned off.")
+                        .build()
+                )
+            }
+
+            totalActive = dao.observeActiveCount().first()
+            currentIndexed = dao.observeAiIndexedCount().first()
+
+            publishProgress(
+                indexed = currentIndexed,
+                total = totalActive,
+                message = "Starting Smart AI Indexing…"
+            )
+
             while (!isStopped) {
                 val liveSettings = app.container.preferences.settingsFlow.first()
                 if (!liveSettings.smartAiIndexingEnabled || !liveSettings.isCloudAiConfigured) {
@@ -238,16 +262,14 @@ class CloudAiIndexWorker(
                 }
 
                 val results = batchResult.getOrElse { error ->
-                    Log.w(TAG, "Cloud AI batch failed: ${error.message}", error)
+                    val errText = error.message?.takeIf { it.isNotBlank() } ?: error::class.java.simpleName
+                    Log.w(TAG, "Cloud AI batch failed: $errText", error)
                     return@withContext Result.failure(
-                        Data.Builder()
-                            .putInt(CloudAiIndexManager.KEY_INDEXED_COUNT, currentIndexed)
-                            .putInt(CloudAiIndexManager.KEY_TOTAL_COUNT, totalActive)
-                            .putString(
-                                CloudAiIndexManager.KEY_ERROR_MESSAGE,
-                                error.message ?: "Cloud AI request failed."
-                            )
-                            .build()
+                        workDataOf(
+                            CloudAiIndexManager.KEY_ERROR to errText,
+                            CloudAiIndexManager.KEY_INDEXED_COUNT to currentIndexed,
+                            CloudAiIndexManager.KEY_TOTAL_COUNT to totalActive
+                        )
                     )
                 }
 
@@ -276,13 +298,14 @@ class CloudAiIndexWorker(
         } catch (ce: CancellationException) {
             throw ce
         } catch (e: Exception) {
-            Log.w(TAG, "CloudAiIndexWorker crashed: ${e.message}", e)
+            val errText = e.message?.takeIf { it.isNotBlank() } ?: e::class.java.simpleName
+            Log.w(TAG, "CloudAiIndexWorker failed: $errText", e)
             Result.failure(
-                Data.Builder()
-                    .putInt(CloudAiIndexManager.KEY_INDEXED_COUNT, currentIndexed)
-                    .putInt(CloudAiIndexManager.KEY_TOTAL_COUNT, totalActive)
-                    .putString(CloudAiIndexManager.KEY_ERROR_MESSAGE, e.message ?: "Indexing interrupted")
-                    .build()
+                workDataOf(
+                    CloudAiIndexManager.KEY_ERROR to errText,
+                    CloudAiIndexManager.KEY_INDEXED_COUNT to currentIndexed,
+                    CloudAiIndexManager.KEY_TOTAL_COUNT to totalActive
+                )
             )
         }
     }
@@ -324,15 +347,26 @@ class CloudAiIndexWorker(
     }
 
     private suspend fun publishProgress(indexed: Int, total: Int, message: String) {
-        setProgress(
-            Data.Builder()
-                .putInt(CloudAiIndexManager.KEY_INDEXED_COUNT, indexed)
-                .putInt(CloudAiIndexManager.KEY_TOTAL_COUNT, total)
-                .putString(CloudAiIndexManager.KEY_STATUS_MESSAGE, message)
-                .build()
-        )
-        runCatching {
+        try {
+            setProgress(
+                Data.Builder()
+                    .putInt(CloudAiIndexManager.KEY_INDEXED_COUNT, indexed)
+                    .putInt(CloudAiIndexManager.KEY_TOTAL_COUNT, total)
+                    .putString(CloudAiIndexManager.KEY_STATUS_MESSAGE, message)
+                    .build()
+            )
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (e: Exception) {
+            Log.w(TAG, "setProgress skipped: ${e.message}")
+        }
+        try {
             setForeground(createForegroundInfo(indexed, total, message))
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (t: Throwable) {
+            // If POST_NOTIFICATIONS is denied or OS restricts FGS promotion, keep running in background
+            Log.w(TAG, "setForeground skipped; continuing in background: ${t.message}")
         }
     }
 

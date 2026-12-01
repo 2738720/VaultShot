@@ -107,7 +107,7 @@
             </intent-filter>
         </activity>
 
-        <!-- Required for WorkManager foreground model downloads on Android 14+ -->
+        <!-- Required for WorkManager foreground dataSync jobs (Smart AI Indexing & Media Indexing) on Android 14+ -->
         <service
             android:name="androidx.work.impl.foreground.SystemForegroundService"
             android:foregroundServiceType="dataSync"
