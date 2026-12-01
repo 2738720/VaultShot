@@ -630,7 +630,8 @@ fun SettingsScreen(
                     GuidedAiSetupWizard(
                         settings = uiState.settings,
                         onTestAndSave = { config -> viewModel.testAndSaveCloudAi(config) },
-                        onSaveOfflineOnly = { viewModel.saveOfflineOnlyAi() }
+                        onSaveOfflineOnly = { viewModel.saveOfflineOnlyAi() },
+                        onBatchSizeChanged = { viewModel.setAiIndexingBatchSize(it) }
                     )
 
                     if (uiState.settings.isCloudAiConfigured) {

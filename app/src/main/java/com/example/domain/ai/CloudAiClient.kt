@@ -8,6 +8,7 @@ import android.util.Base64
 import android.util.Log
 import com.example.data.model.ScreenshotCategory
 import com.example.data.preferences.AiDefaults
+import com.example.data.preferences.AiIndexingBatchSizeOption
 import com.example.data.preferences.AiProviderMode
 import com.example.data.preferences.OtherAiProviderPreset
 import com.example.data.preferences.VaultSettingsState
@@ -42,7 +43,8 @@ data class CloudAiConfig(
     val apiKey: String,
     val indexingModel: String,
     val askModel: String,
-    val customBaseUrl: String
+    val customBaseUrl: String,
+    val indexingBatchSizeOverride: Int = AiIndexingBatchSizeOption.AUTO.value
 ) {
     val cleanApiKey: String
         get() = AiDefaults.sanitizeApiKey(apiKey)
@@ -71,6 +73,19 @@ data class CloudAiConfig(
     val effectiveBaseUrl: String
         get() = customBaseUrl.trim().ifBlank { otherPreset.defaultBaseUrl }
 
+    val autoIndexingBatchSize: Int
+        get() = AiDefaults.resolveAutoIndexingBatchSize(
+            baseUrl = if (mode == AiProviderMode.GEMINI) "" else effectiveBaseUrl,
+            indexingModel = effectiveIndexingModel
+        )
+
+    val effectiveIndexingBatchSize: Int
+        get() = if (indexingBatchSizeOverride in AiIndexingBatchSizeOption.MANUAL_VALUES) {
+            indexingBatchSizeOverride
+        } else {
+            autoIndexingBatchSize
+        }
+
     val providerDisplayLabel: String
         get() = when (mode) {
             AiProviderMode.GEMINI -> "Google Gemini"
@@ -85,10 +100,19 @@ fun VaultSettingsState.toCloudAiConfig(): CloudAiConfig = CloudAiConfig(
     apiKey = AiDefaults.sanitizeApiKey(aiApiKey),
     indexingModel = effectiveIndexingModel,
     askModel = effectiveAskModel,
-    customBaseUrl = aiCustomBaseUrl.trim()
+    customBaseUrl = aiCustomBaseUrl.trim(),
+    indexingBatchSizeOverride = aiIndexingBatchSize
 )
 
-class CloudAiRateLimitException(message: String) : Exception(message)
+open class CloudAiHttpException(
+    val statusCode: Int,
+    message: String
+) : IOException(message)
+
+class CloudAiRateLimitException(
+    message: String,
+    val retryAfterSeconds: Long? = null
+) : CloudAiHttpException(429, message)
 
 data class CloudAiBatchItemInput(
     val index: Int,
@@ -595,12 +619,16 @@ class CloudAiClient {
                 val formattedError = "HTTP ${response.code}: $exactDetail"
                 Log.w(TAG, "$providerName ($model) $formattedError")
                 if (response.code == 429) {
-                    throw CloudAiRateLimitException(formattedError)
+                    val retryAfterSec = parseRetryAfterSeconds(
+                        retryAfterHeader = response.header("Retry-After"),
+                        errorText = exactDetail
+                    )
+                    throw CloudAiRateLimitException(formattedError, retryAfterSec)
                 }
-                throw IOException(formattedError)
+                throw CloudAiHttpException(response.code, formattedError)
             }
-        } catch (rate: CloudAiRateLimitException) {
-            throw rate
+        } catch (http: CloudAiHttpException) {
+            throw http
         } catch (e: UnknownHostException) {
             throw IOException("No internet connection — couldn't reach $providerName.")
         } catch (e: SocketTimeoutException) {
@@ -610,6 +638,33 @@ class CloudAiClient {
         } catch (e: Exception) {
             throw IOException(e.message ?: "Unexpected error calling $providerName.")
         }
+    }
+
+    private fun parseRetryAfterSeconds(retryAfterHeader: String?, errorText: String): Long? {
+        val trimmedHeader = retryAfterHeader?.trim().orEmpty()
+        if (trimmedHeader.isNotBlank()) {
+            trimmedHeader.toDoubleOrNull()?.let { numericSeconds ->
+                if (numericSeconds > 0.0) {
+                    return kotlin.math.ceil(numericSeconds).toLong().coerceIn(1L, 120L)
+                }
+            }
+            // RFC 7231 HTTP-date fallback (e.g. "Tue, 01 Dec 2026 23:25:00 GMT")
+            runCatching {
+                val fmt = java.text.SimpleDateFormat("EEE, dd MMM yyyy HH:mm:ss zzz", java.util.Locale.US)
+                val targetMillis = fmt.parse(trimmedHeader)?.time ?: return@runCatching null
+                val deltaSec = kotlin.math.ceil((targetMillis - System.currentTimeMillis()) / 1000.0).toLong()
+                if (deltaSec > 0L) deltaSec.coerceIn(1L, 120L) else null
+            }.getOrNull()?.let { return it }
+        }
+
+        // Fallback: parse provider messages like "Please try again in 8.42s"
+        val match = Regex("""try again in\s+(\d+(?:\.\d+)?)\s*s""", RegexOption.IGNORE_CASE)
+            .find(errorText)
+        val parsedSec = match?.groupValues?.getOrNull(1)?.toDoubleOrNull()
+        if (parsedSec != null && parsedSec > 0.0) {
+            return kotlin.math.ceil(parsedSec).toLong().coerceIn(1L, 120L)
+        }
+        return null
     }
 
     private fun extractApiErrorMessage(rawBody: String): String {

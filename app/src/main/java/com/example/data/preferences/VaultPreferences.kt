@@ -93,15 +93,42 @@ enum class OtherAiProviderPreset(
     )
 }
 
+enum class AiIndexingBatchSizeOption(val value: Int, val label: String) {
+    AUTO(0, "Auto (Recommended)"),
+    ONE(1, "1"),
+    TWO(2, "2"),
+    THREE(3, "3"),
+    FIVE(5, "5");
+
+    companion object {
+        val MANUAL_VALUES = setOf(1, 2, 3, 5)
+
+        fun fromStoredValue(raw: Int?): AiIndexingBatchSizeOption =
+            entries.firstOrNull { it.value == raw } ?: AUTO
+    }
+}
+
 object AiDefaults {
     const val GEMINI_INDEXING_MODEL = "gemini-3.5-flash-lite"
     const val GEMINI_ASK_MODEL = "gemini-3.8-flash"
     const val GOOGLE_AI_STUDIO_KEYS_URL = "https://aistudio.google.com/api-keys"
+    const val DEFAULT_INDEXING_BATCH_SIZE = 5
+    const val RESTRICTED_INDEXING_BATCH_SIZE = 2
 
     private val API_KEY_STRIP_REGEX = Regex("[\\s\\r\\n\\t\\u200B\\uFEFF\"'`“”‘’]+")
 
     fun sanitizeApiKey(raw: String): String {
         return raw.trim().replace(API_KEY_STRIP_REGEX, "")
+    }
+
+    fun resolveAutoIndexingBatchSize(baseUrl: String, indexingModel: String): Int {
+        val normalizedUrl = baseUrl.trim().lowercase()
+        val normalizedModel = indexingModel.trim().lowercase()
+        return if (normalizedUrl.contains("groq.com") || normalizedModel.contains("qwen")) {
+            RESTRICTED_INDEXING_BATCH_SIZE
+        } else {
+            DEFAULT_INDEXING_BATCH_SIZE
+        }
     }
 }
 
@@ -135,6 +162,7 @@ data class VaultSettingsState(
     val aiIndexingModel: String = AiDefaults.GEMINI_INDEXING_MODEL,
     val aiAskModel: String = AiDefaults.GEMINI_ASK_MODEL,
     val aiCustomBaseUrl: String = "",
+    val aiIndexingBatchSize: Int = AiIndexingBatchSizeOption.AUTO.value,
     val smartAiIndexingEnabled: Boolean = false,
     val dismissedVaultAiBanner: Boolean = false
 ) {
@@ -200,6 +228,7 @@ class VaultPreferences(private val context: Context) {
         val AI_INDEXING_MODEL = stringPreferencesKey("ai_indexing_model")
         val AI_ASK_MODEL = stringPreferencesKey("ai_ask_model")
         val AI_CUSTOM_BASE_URL = stringPreferencesKey("ai_custom_base_url")
+        val AI_INDEXING_BATCH_SIZE = intPreferencesKey("ai_indexing_batch_size")
         val SMART_AI_INDEXING_ENABLED = booleanPreferencesKey("smart_ai_indexing_enabled")
         val DISMISSED_VAULT_AI_BANNER = booleanPreferencesKey("dismissed_vault_ai_banner")
     }
@@ -251,6 +280,9 @@ class VaultPreferences(private val context: Context) {
             aiIndexingModel = prefs[Keys.AI_INDEXING_MODEL] ?: AiDefaults.GEMINI_INDEXING_MODEL,
             aiAskModel = prefs[Keys.AI_ASK_MODEL] ?: AiDefaults.GEMINI_ASK_MODEL,
             aiCustomBaseUrl = prefs[Keys.AI_CUSTOM_BASE_URL] ?: "",
+            aiIndexingBatchSize = AiIndexingBatchSizeOption.fromStoredValue(
+                prefs[Keys.AI_INDEXING_BATCH_SIZE]
+            ).value,
             smartAiIndexingEnabled = prefs[Keys.SMART_AI_INDEXING_ENABLED] ?: false,
             dismissedVaultAiBanner = prefs[Keys.DISMISSED_VAULT_AI_BANNER] ?: false
         )
@@ -351,7 +383,8 @@ class VaultPreferences(private val context: Context) {
         verified: Boolean,
         indexingModel: String,
         askModel: String,
-        customBaseUrl: String
+        customBaseUrl: String,
+        indexingBatchSize: Int = AiIndexingBatchSizeOption.AUTO.value
     ) {
         context.vaultDataStore.edit { prefs ->
             prefs[Keys.AI_PROVIDER_MODE] = mode.name
@@ -361,12 +394,19 @@ class VaultPreferences(private val context: Context) {
             prefs[Keys.AI_INDEXING_MODEL] = indexingModel.trim()
             prefs[Keys.AI_ASK_MODEL] = askModel.trim()
             prefs[Keys.AI_CUSTOM_BASE_URL] = customBaseUrl.trim()
+            prefs[Keys.AI_INDEXING_BATCH_SIZE] = AiIndexingBatchSizeOption.fromStoredValue(indexingBatchSize).value
             if (mode == AiProviderMode.OFFLINE_ONLY) {
                 prefs[Keys.SMART_AI_INDEXING_ENABLED] = false
             }
             if (verified && mode != AiProviderMode.OFFLINE_ONLY) {
                 prefs[Keys.DISMISSED_VAULT_AI_BANNER] = false
             }
+        }
+    }
+
+    suspend fun setAiIndexingBatchSize(batchSize: Int) {
+        context.vaultDataStore.edit {
+            it[Keys.AI_INDEXING_BATCH_SIZE] = AiIndexingBatchSizeOption.fromStoredValue(batchSize).value
         }
     }
 

@@ -74,6 +74,7 @@ import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
 import com.example.data.preferences.AiDefaults
+import com.example.data.preferences.AiIndexingBatchSizeOption
 import com.example.data.preferences.AiProviderMode
 import com.example.data.preferences.OtherAiProviderPreset
 import com.example.data.preferences.VaultSettingsState
@@ -151,6 +152,7 @@ fun GuidedAiSetupWizard(
     onTestAndSave: suspend (CloudAiConfig) -> Result<String>,
     onSaveOfflineOnly: suspend () -> Unit,
     onConnectedSuccess: () -> Unit = {},
+    onBatchSizeChanged: ((Int) -> Unit)? = null,
     defaultToGeminiWhenOffline: Boolean = false,
     modifier: Modifier = Modifier
 ) {
@@ -171,6 +173,7 @@ fun GuidedAiSetupWizard(
     var indexingModel by remember { mutableStateOf(settings.effectiveIndexingModel) }
     var askModel by remember { mutableStateOf(settings.effectiveAskModel) }
     var customBaseUrl by remember { mutableStateOf(settings.aiCustomBaseUrl) }
+    var indexingBatchSize by remember { mutableStateOf(settings.aiIndexingBatchSize) }
 
     var showApiKey by rememberSaveable { mutableStateOf(false) }
     var showAdvanced by rememberSaveable { mutableStateOf(false) }
@@ -187,12 +190,20 @@ fun GuidedAiSetupWizard(
     var errorMessage by remember { mutableStateOf<String?>(null) }
 
     // Sync local draft if user already verified in another sheet/screen
-    LaunchedEffect(settings.aiProviderMode, settings.aiConnectionVerified, settings.aiApiKey) {
+    LaunchedEffect(
+        settings.aiProviderMode,
+        settings.aiConnectionVerified,
+        settings.aiApiKey,
+        settings.aiIndexingBatchSize
+    ) {
         if (!isTesting && settings.aiApiKey.isNotBlank() && apiKey.isBlank()) {
             apiKey = settings.aiApiKey
         }
         if (!isTesting && settings.isCloudAiConfigured && settings.aiConnectionVerified && connectedMessage == null) {
             connectedMessage = "Connected to ${settings.aiProviderDisplayLabel}"
+        }
+        if (!isTesting) {
+            indexingBatchSize = settings.aiIndexingBatchSize
         }
     }
 
@@ -580,7 +591,8 @@ fun GuidedAiSetupWizard(
                             apiKey = cleanKey,
                             indexingModel = indexingModel.trim(),
                             askModel = askModel.trim(),
-                            customBaseUrl = customBaseUrl.trim()
+                            customBaseUrl = customBaseUrl.trim(),
+                            indexingBatchSizeOverride = indexingBatchSize
                         )
                         scope.launch {
                             val result = onTestAndSave(config)
@@ -718,12 +730,71 @@ fun GuidedAiSetupWizard(
                                     )
                                 }
 
+                                val effectiveDraftBaseUrl = if (selectedMode == AiProviderMode.GEMINI) {
+                                    ""
+                                } else {
+                                    customBaseUrl.trim().ifBlank { selectedOtherPreset.defaultBaseUrl }
+                                }
+                                val effectiveDraftIndexModel = indexingModel.trim().ifBlank {
+                                    if (selectedMode == AiProviderMode.GEMINI) {
+                                        AiDefaults.GEMINI_INDEXING_MODEL
+                                    } else {
+                                        selectedOtherPreset.defaultIndexingModel
+                                    }
+                                }
+                                val autoResolvedBatchSize = AiDefaults.resolveAutoIndexingBatchSize(
+                                    baseUrl = effectiveDraftBaseUrl,
+                                    indexingModel = effectiveDraftIndexModel
+                                )
+
+                                Column(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    Text(
+                                        text = "Indexing Batch Size",
+                                        style = MaterialTheme.typography.labelLarge.copy(
+                                            fontWeight = FontWeight.SemiBold
+                                        ),
+                                        color = MaterialTheme.colorScheme.onSurface
+                                    )
+                                    Text(
+                                        text = if (indexingBatchSize == AiIndexingBatchSizeOption.AUTO.value) {
+                                            "Auto currently uses $autoResolvedBatchSize photos/batch for this provider and lowers automatically if a model rejects the batch."
+                                        } else {
+                                            "Manually sending $indexingBatchSize photo${if (indexingBatchSize == 1) "" else "s"} per indexing request."
+                                        },
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                    FlowRow(
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                                    ) {
+                                        AiIndexingBatchSizeOption.entries.forEach { option ->
+                                            FilterChip(
+                                                selected = indexingBatchSize == option.value,
+                                                onClick = {
+                                                    indexingBatchSize = option.value
+                                                    onBatchSizeChanged?.invoke(option.value)
+                                                },
+                                                label = { Text(option.label) },
+                                                modifier = Modifier.testTag("ai_batch_size_${option.value}")
+                                            )
+                                        }
+                                    }
+                                }
+
                                 Row(
                                     modifier = Modifier.fillMaxWidth(),
                                     horizontalArrangement = Arrangement.End
                                 ) {
                                     TextButton(
-                                        onClick = { applyModeDefaults(selectedMode, selectedOtherPreset) }
+                                        onClick = {
+                                            applyModeDefaults(selectedMode, selectedOtherPreset)
+                                            indexingBatchSize = AiIndexingBatchSizeOption.AUTO.value
+                                            onBatchSizeChanged?.invoke(AiIndexingBatchSizeOption.AUTO.value)
+                                        }
                                     ) {
                                         Text("Reset to defaults")
                                     }

@@ -513,7 +513,8 @@ class DetailViewModel(
                 verified = true,
                 indexingModel = config.indexingModel,
                 askModel = config.askModel,
-                customBaseUrl = config.customBaseUrl
+                customBaseUrl = config.customBaseUrl,
+                indexingBatchSize = config.indexingBatchSizeOverride
             )
             snackbarMessage.value = "Connected! Ready to use AI."
         }

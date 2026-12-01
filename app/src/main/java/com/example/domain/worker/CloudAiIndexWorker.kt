@@ -25,6 +25,8 @@ import com.example.R
 import com.example.VaultShotApplication
 import com.example.domain.ai.CloudAiBatchItemInput
 import com.example.domain.ai.CloudAiClient
+import com.example.domain.ai.CloudAiConfig
+import com.example.domain.ai.CloudAiHttpException
 import com.example.domain.ai.CloudAiRateLimitException
 import com.example.domain.ai.toCloudAiConfig
 import kotlinx.coroutines.CancellationException
@@ -193,10 +195,13 @@ class CloudAiIndexWorker(
             totalActive = dao.observeActiveCount().first()
             currentIndexed = dao.observeAiIndexedCount().first()
 
+            var activeBatchSize = config.effectiveIndexingBatchSize
+            var lastConfigSignature = configSignature(config)
+
             publishProgress(
                 indexed = currentIndexed,
                 total = totalActive,
-                message = "Starting Smart AI Indexing…"
+                message = "Starting Smart AI Indexing ($activeBatchSize/batch)…"
             )
 
             while (!isStopped) {
@@ -211,18 +216,19 @@ class CloudAiIndexWorker(
                     )
                 }
 
-                val batch = dao.getUnindexedActiveBatch(BATCH_SIZE)
-                if (batch.isEmpty()) {
+                val liveConfig = liveSettings.toCloudAiConfig()
+                val liveSignature = configSignature(liveConfig)
+                if (liveSignature != lastConfigSignature) {
+                    activeBatchSize = liveConfig.effectiveIndexingBatchSize
+                    lastConfigSignature = liveSignature
+                }
+
+                val fetchedBatch = dao.getUnindexedActiveBatch(activeBatchSize)
+                if (fetchedBatch.isEmpty()) {
                     break
                 }
 
-                publishProgress(
-                    indexed = currentIndexed,
-                    total = totalActive,
-                    message = "AI Indexed: $currentIndexed / $totalActive • Analyzing next ${batch.size}…"
-                )
-
-                val inputs = batch.mapIndexed { idx, entity ->
+                val encodedInputs = fetchedBatch.mapIndexed { idx, entity ->
                     val jpeg = CloudAiClient.encodeCompressedJpeg(
                         context = applicationContext,
                         uriString = entity.previewUri,
@@ -238,30 +244,70 @@ class CloudAiIndexWorker(
                     )
                 }
 
-                val batchResult = executeWithRateLimitBackoff(
-                    cloudAiClient = cloudAiClient,
-                    config = liveSettings.toCloudAiConfig(),
-                    inputs = inputs,
-                    currentIndexed = currentIndexed,
-                    totalActive = totalActive
-                )
+                var currentBatch = fetchedBatch
+                var currentInputs = encodedInputs
+                var resolvedResults: List<com.example.domain.ai.CloudAiBatchItemResult>? = null
 
-                if (batchResult == null) {
-                    // Graceful pause on persistent 429 rate limit
-                    return@withContext Result.success(
-                        Data.Builder()
-                            .putInt(CloudAiIndexManager.KEY_INDEXED_COUNT, currentIndexed)
-                            .putInt(CloudAiIndexManager.KEY_TOTAL_COUNT, totalActive)
-                            .putBoolean(CloudAiIndexManager.KEY_RATE_LIMIT_PAUSED, true)
-                            .putString(
-                                CloudAiIndexManager.KEY_STATUS_MESSAGE,
-                                CloudAiIndexManager.RATE_LIMIT_MESSAGE
-                            )
-                            .build()
+                while (!isStopped) {
+                    publishProgress(
+                        indexed = currentIndexed,
+                        total = totalActive,
+                        message = "AI Indexed: $currentIndexed / $totalActive • Analyzing next ${currentBatch.size}…"
                     )
-                }
 
-                val results = batchResult.getOrElse { error ->
+                    val batchResult = executeWithRateLimitBackoff(
+                        cloudAiClient = cloudAiClient,
+                        config = liveConfig,
+                        inputs = currentInputs,
+                        currentIndexed = currentIndexed,
+                        totalActive = totalActive
+                    )
+
+                    if (batchResult == null) {
+                        // Graceful pause on persistent 429 rate limit
+                        return@withContext Result.success(
+                            Data.Builder()
+                                .putInt(CloudAiIndexManager.KEY_INDEXED_COUNT, currentIndexed)
+                                .putInt(CloudAiIndexManager.KEY_TOTAL_COUNT, totalActive)
+                                .putBoolean(CloudAiIndexManager.KEY_RATE_LIMIT_PAUSED, true)
+                                .putString(
+                                    CloudAiIndexManager.KEY_STATUS_MESSAGE,
+                                    CloudAiIndexManager.RATE_LIMIT_MESSAGE
+                                )
+                                .build()
+                        )
+                    }
+
+                    val error = batchResult.exceptionOrNull()
+                    if (error == null) {
+                        resolvedResults = batchResult.getOrThrow()
+                        break
+                    }
+
+                    val loweredBatchSize = if (isTooManyImagesHttp400(error)) {
+                        nextLowerBatchSize(currentBatch.size.coerceAtMost(activeBatchSize))
+                    } else {
+                        null
+                    }
+
+                    if (loweredBatchSize != null) {
+                        Log.i(
+                            TAG,
+                            "Provider image-limit HTTP 400 detected; lowering batch size from $activeBatchSize to $loweredBatchSize and retrying immediately."
+                        )
+                        activeBatchSize = loweredBatchSize
+                        currentBatch = currentBatch.take(loweredBatchSize)
+                        currentInputs = currentInputs
+                            .take(loweredBatchSize)
+                            .mapIndexed { idx, item -> item.copy(index = idx) }
+                        publishProgress(
+                            indexed = currentIndexed,
+                            total = totalActive,
+                            message = "Model image limit hit — switching to $loweredBatchSize/batch and retrying…"
+                        )
+                        continue
+                    }
+
                     val errText = error.message?.takeIf { it.isNotBlank() } ?: error::class.java.simpleName
                     Log.w(TAG, "Cloud AI batch failed: $errText", error)
                     return@withContext Result.failure(
@@ -273,7 +319,8 @@ class CloudAiIndexWorker(
                     )
                 }
 
-                repo.applyCloudAiBatchResults(batch, results)
+                val results = resolvedResults ?: break
+                repo.applyCloudAiBatchResults(currentBatch, results)
                 currentIndexed = dao.observeAiIndexedCount().first()
                 publishProgress(
                     indexed = currentIndexed,
@@ -281,7 +328,7 @@ class CloudAiIndexWorker(
                     message = "AI Indexed: $currentIndexed / $totalActive"
                 )
 
-                // Gentle spacing between batches to stay well within free-tier RPM limits
+                // Gentle spacing between batches to stay well within free-tier RPM/TPM limits
                 delay(1_200L)
             }
 
@@ -310,18 +357,45 @@ class CloudAiIndexWorker(
         }
     }
 
+    private fun configSignature(config: CloudAiConfig): String {
+        return listOf(
+            config.mode.name,
+            config.otherPreset.name,
+            config.effectiveBaseUrl,
+            config.effectiveIndexingModel,
+            config.indexingBatchSizeOverride.toString()
+        ).joinToString("|")
+    }
+
+    private fun isTooManyImagesHttp400(error: Throwable): Boolean {
+        val statusCode = (error as? CloudAiHttpException)?.statusCode
+        val msg = error.message.orEmpty().lowercase()
+        val isHttp400 = statusCode == 400 || msg.startsWith("http 400:")
+        if (!isHttp400) return false
+        return msg.contains("too many images") ||
+            msg.contains("maximum") ||
+            msg.contains("up to")
+    }
+
+    private fun nextLowerBatchSize(current: Int): Int? = when {
+        current > 3 -> 3
+        current == 3 -> 2
+        current == 2 -> 1
+        else -> null
+    }
+
     /**
-     * Returns null when HTTP 429 persists after both backoff retries (15s, then 30s)
-     * so the worker pauses gracefully without crashing.
+     * Waits for the provider's Retry-After duration (or 15 seconds default) on HTTP 429 and
+     * automatically retries so per-minute rate/token limits don't abort indexing.
+     * Returns null only if HTTP 429 persists across all consecutive retries (e.g. daily quota exhausted).
      */
     private suspend fun executeWithRateLimitBackoff(
         cloudAiClient: CloudAiClient,
-        config: com.example.domain.ai.CloudAiConfig,
+        config: CloudAiConfig,
         inputs: List<CloudAiBatchItemInput>,
         currentIndexed: Int,
         totalActive: Int
     ): kotlin.Result<List<com.example.domain.ai.CloudAiBatchItemResult>>? {
-        val retryDelaysMs = longArrayOf(15_000L, 30_000L)
         var attempt = 0
         while (true) {
             if (isStopped) throw CancellationException("Cancelled by user")
@@ -330,19 +404,19 @@ class CloudAiIndexWorker(
             if (exception !is CloudAiRateLimitException) {
                 return result
             }
-            if (attempt >= retryDelaysMs.size) {
-                Log.i(TAG, "Rate limit persisted after ${retryDelaysMs.size} retries; pausing gracefully.")
+            if (attempt >= MAX_RATE_LIMIT_RETRIES) {
+                Log.i(TAG, "Rate limit persisted after $MAX_RATE_LIMIT_RETRIES retries; pausing gracefully.")
                 return null
             }
-            val waitMs = retryDelaysMs[attempt]
             attempt++
-            val waitSec = (waitMs / 1000L).toInt()
+            val waitSec = (exception.retryAfterSeconds ?: DEFAULT_RATE_LIMIT_RETRY_SECONDS)
+                .coerceIn(1L, 120L)
             publishProgress(
                 indexed = currentIndexed,
                 total = totalActive,
-                message = "Rate limit hit — waiting ${waitSec}s before retry $attempt/${retryDelaysMs.size}…"
+                message = "Rate limit hit — waiting ${waitSec}s before retry $attempt/$MAX_RATE_LIMIT_RETRIES…"
             )
-            delay(waitMs)
+            delay(waitSec * 1_000L)
         }
     }
 
@@ -410,7 +484,8 @@ class CloudAiIndexWorker(
 
     companion object {
         private const val TAG = "CloudAiIndexWorker"
-        private const val BATCH_SIZE = 5
+        private const val DEFAULT_RATE_LIMIT_RETRY_SECONDS = 15L
+        private const val MAX_RATE_LIMIT_RETRIES = 6
         private const val BATCH_MAX_THUMBNAIL_PX = 384
         private const val NOTIFICATION_ID = 4301
     }

@@ -54,7 +54,8 @@ class CompareViewModel(
                 verified = true,
                 indexingModel = config.indexingModel,
                 askModel = config.askModel,
-                customBaseUrl = config.customBaseUrl
+                customBaseUrl = config.customBaseUrl,
+                indexingBatchSize = config.indexingBatchSizeOverride
             )
             val refreshed = repository.settings.first()
             _uiState.update { it.copy(settings = refreshed) }

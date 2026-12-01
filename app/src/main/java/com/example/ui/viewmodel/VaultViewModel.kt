@@ -549,7 +549,8 @@ class VaultViewModel(
                 verified = true,
                 indexingModel = config.effectiveIndexingModel,
                 askModel = config.effectiveAskModel,
-                customBaseUrl = config.customBaseUrl
+                customBaseUrl = config.customBaseUrl,
+                indexingBatchSize = config.indexingBatchSizeOverride
             )
             snackbarMessage.value = "Connected to ${config.providerDisplayLabel}!"
         }
@@ -565,7 +566,8 @@ class VaultViewModel(
             verified = false,
             indexingModel = current.aiIndexingModel,
             askModel = current.aiAskModel,
-            customBaseUrl = current.aiCustomBaseUrl
+            customBaseUrl = current.aiCustomBaseUrl,
+            indexingBatchSize = current.aiIndexingBatchSize
         )
     }
 

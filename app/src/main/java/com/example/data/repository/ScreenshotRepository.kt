@@ -1500,7 +1500,8 @@ class ScreenshotRepository(
         verified: Boolean,
         indexingModel: String,
         askModel: String,
-        customBaseUrl: String
+        customBaseUrl: String,
+        indexingBatchSize: Int = com.example.data.preferences.AiIndexingBatchSizeOption.AUTO.value
     ) {
         preferences.saveAiConfiguration(
             mode = mode,
@@ -1509,11 +1510,16 @@ class ScreenshotRepository(
             verified = verified,
             indexingModel = indexingModel,
             askModel = askModel,
-            customBaseUrl = customBaseUrl
+            customBaseUrl = customBaseUrl,
+            indexingBatchSize = indexingBatchSize
         )
         if (mode == AiProviderMode.OFFLINE_ONLY) {
             CloudAiIndexManager.cancel(context)
         }
+    }
+
+    suspend fun updateAiIndexingBatchSize(batchSize: Int) {
+        preferences.setAiIndexingBatchSize(batchSize)
     }
 
     suspend fun updateSmartAiIndexingEnabled(enabled: Boolean) {
