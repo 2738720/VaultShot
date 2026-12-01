@@ -111,54 +111,88 @@ class HeuristicScreenshotAnalyzer {
         category: ScreenshotCategory,
         capturedAtMillis: Long
     ): Pair<Long?, String?> {
-        val inDaysMatch = IN_DAYS_REGEX.find(lower)
-        if (inDaysMatch != null) {
-            val days = inDaysMatch.groupValues[1].toIntOrNull()
-            if (days != null && days in 1..365) {
-                val target = addDaysAtNoon(capturedAtMillis, days)
-                val label = inferDeadlineLabel(lower, category)
-                return target to label
+        if (originalText.isBlank()) return null to null
+
+        val startOfTodayMillis = startOfTodayMillis()
+        val maxFutureMillis = startOfTodayMillis + (730L * 24 * 60 * 60 * 1000)
+
+        val isGenericShoppingPage = SHOPPING_PAGE_SIGNALS.any { lower.contains(it) }
+
+        val lines = originalText.lines().map { it.trim() }.filter { it.isNotEmpty() }
+
+        for (idx in lines.indices) {
+            val line = lines[idx]
+            val lineLower = line.lowercase(Locale.US)
+
+            if (NON_DEADLINE_LINE_SIGNALS.any { lineLower.contains(it) }) continue
+
+            val hasStrictReturnOrCouponKeyword = STRICT_SHOPPING_DEADLINE_KEYWORDS.any {
+                lineLower.contains(it)
+            }
+            val hasExplicitDeadlineKeyword = EXPLICIT_DEADLINE_KEYWORDS.any {
+                lineLower.contains(it)
+            }
+
+            if (isGenericShoppingPage && !hasStrictReturnOrCouponKeyword) {
+                continue
+            }
+            if (!hasExplicitDeadlineKeyword) {
+                continue
+            }
+
+            // Check date on this line, or immediately adjacent next line when label ends with ':'
+            val candidateLine = if (parseExplicitDate(line) != null) {
+                line
+            } else if (idx + 1 < lines.size && (line.endsWith(":") || line.length <= 28)) {
+                lines[idx + 1]
+            } else {
+                ""
+            }
+
+            val parsed = if (candidateLine.isNotEmpty()) parseExplicitDate(candidateLine) else null
+            if (parsed != null && parsed in startOfTodayMillis..maxFutureMillis) {
+                val label = inferDeadlineLabel(lineLower, category)
+                return parsed to label
             }
         }
 
-        val lines = originalText.lines()
-        val prioritizedLines = lines.sortedByDescending { line ->
-            val l = line.lowercase(Locale.US)
-            when {
-                l.contains("return by") || l.contains("expires") || l.contains("exp ") ||
-                    l.contains("valid until") || l.contains("valid through") ||
-                    l.contains("use by") || l.contains("deadline") -> 3
-                l.contains("delivery") || l.contains("expected") || l.contains("arrives") ||
-                    l.contains("date") || l.contains("doors") || l.contains("show") ||
-                    l.contains("appointment") -> 2
-                else -> 1
+        // Only accept relative "expires in X days" / "30-day return window" when not a generic product listing
+        if (!isGenericShoppingPage) {
+            val inDaysMatch = IN_DAYS_REGEX.find(lower)
+            if (inDaysMatch != null) {
+                val days = inDaysMatch.groupValues[1].toIntOrNull()
+                if (days != null && days in 1..365) {
+                    val target = addDaysAtNoon(capturedAtMillis, days)
+                    if (target in startOfTodayMillis..maxFutureMillis) {
+                        val label = inferDeadlineLabel(inDaysMatch.value.lowercase(Locale.US), category)
+                        return target to label
+                    }
+                }
             }
-        }
 
-        for (line in prioritizedLines) {
-            val parsed = parseExplicitDate(line)
-            if (parsed != null) {
-                val lineLower = line.lowercase(Locale.US)
-                val isPurchaseDate = lineLower.contains("purchased") ||
-                    lineLower.contains("date:") && lower.contains("return") &&
-                    !lineLower.contains("return") && !lineLower.contains("expires")
-                if (!isPurchaseDate) {
-                    val label = inferDeadlineLabel(lineLower.ifEmpty { lower }, category)
-                    return parsed to label
+            val returnDaysMatch = RETURN_WINDOW_REGEX.find(lower)
+            if (returnDaysMatch != null && (lower.contains("receipt") || lower.contains("order #") || lower.contains("invoice"))) {
+                val days = returnDaysMatch.groupValues[1].toIntOrNull()
+                if (days != null && days in 1..180) {
+                    val target = addDaysAtNoon(capturedAtMillis, days)
+                    if (target in startOfTodayMillis..maxFutureMillis) {
+                        return target to "$days-day return deadline"
+                    }
                 }
             }
         }
 
-        val returnDaysMatch = RETURN_WINDOW_REGEX.find(lower)
-        if (returnDaysMatch != null) {
-            val days = returnDaysMatch.groupValues[1].toIntOrNull()
-            if (days != null && days in 1..180) {
-                val target = addDaysAtNoon(capturedAtMillis, days)
-                return target to "$days-day return deadline"
-            }
-        }
-
         return null to null
+    }
+
+    private fun startOfTodayMillis(): Long {
+        val cal = Calendar.getInstance().apply {
+            set(Calendar.HOUR_OF_DAY, 0)
+            set(Calendar.MINUTE, 0)
+            set(Calendar.SECOND, 0)
+            set(Calendar.MILLISECOND, 0)
+        }
+        return cal.timeInMillis
     }
 
     private fun parseExplicitDate(line: String): Long? {
@@ -199,9 +233,9 @@ class HeuristicScreenshotAnalyzer {
                 val cal = Calendar.getInstance()
                 val year = cal.get(Calendar.YEAR)
                 val candidate = buildDateMillis(year, monthIndex, day)
-                val sixtyDaysMs = 60L * 24 * 60 * 60 * 1000
-                return if (candidate < System.currentTimeMillis() - sixtyDaysMs) {
-                    buildDateMillis(year + 1, monthIndex, day)
+                val startOfToday = startOfTodayMillis()
+                return if (candidate < startOfToday) {
+                    null
                 } else {
                     candidate
                 }
@@ -213,18 +247,17 @@ class HeuristicScreenshotAnalyzer {
 
     private fun inferDeadlineLabel(lower: String, category: ScreenshotCategory): String {
         return when {
-            lower.contains("return") || lower.contains("refund") -> "Return window closes"
-            lower.contains("coupon") || lower.contains("promo") || lower.contains("discount") ->
-                "Coupon expires"
-            lower.contains("concert") || lower.contains("live") || lower.contains("doors") ->
-                "Concert date"
-            lower.contains("flight") || lower.contains("boarding") -> "Flight departure"
-            lower.contains("appointment") || lower.contains("reservation") -> "Appointment"
-            lower.contains("delivery") || lower.contains("parcel") || lower.contains("tracking") ->
-                "Expected delivery"
+            lower.contains("return") || lower.contains("refund") -> "Return deadline"
+            lower.contains("coupon") || lower.contains("promo") || lower.contains("discount") ||
+                lower.contains("offer") || lower.contains("redeem") -> "Coupon expires"
+            lower.contains("due") || lower.contains("pay by") || lower.contains("bill") -> "Bill due"
+            lower.contains("concert") || lower.contains("live") || lower.contains("doors") -> "Event date"
+            lower.contains("flight") || lower.contains("boarding") || lower.contains("gate closes") -> "Boarding pass"
+            lower.contains("appointment") || lower.contains("reservation") || lower.contains("check-in") ||
+                lower.contains("check in") -> "Appointment"
             category == ScreenshotCategory.TICKETS_EVENTS -> "Event date"
             category == ScreenshotCategory.RECEIPTS_RETURNS -> "Return deadline"
-            else -> "Deadline"
+            else -> "Expires"
         }
     }
 
@@ -442,6 +475,78 @@ class HeuristicScreenshotAnalyzer {
         )
         private val PRICE_REGEX = Regex("""\$\d{1,5}(?:,\d{3})*(?:\.\d{2})?""")
         private val TRACKING_REGEX = Regex("""\b1Z[0-9A-Z]{10,20}\b|\b(?:94|92|93)\d{18,22}\b""")
+
+        private val EXPLICIT_DEADLINE_KEYWORDS = listOf(
+            "expires",
+            "expire ",
+            "exp.",
+            "exp:",
+            "exp ",
+            "valid until",
+            "valid through",
+            "valid thru",
+            "good thru",
+            "use by",
+            "return by",
+            "return before",
+            "return window",
+            "return eligible",
+            "due date",
+            "payment due",
+            "pay by",
+            "deadline",
+            "boarding",
+            "flight",
+            "gate closes",
+            "appointment",
+            "check-in",
+            "check in",
+            "redeem by",
+            "offer ends",
+            "ends on"
+        )
+
+        private val STRICT_SHOPPING_DEADLINE_KEYWORDS = listOf(
+            "return by",
+            "return before",
+            "return window",
+            "return eligible",
+            "coupon expires",
+            "promo expires"
+        )
+
+        private val SHOPPING_PAGE_SIGNALS = listOf(
+            "add to cart",
+            "buy now",
+            "in stock",
+            "customers also",
+            "verified purchase",
+            "amazon.com",
+            "walmart.com",
+            "target.com",
+            "ebay.com",
+            "free delivery",
+            "free shipping",
+            "shipped by",
+            "sold by",
+            "add to list",
+            "ratings"
+        )
+
+        private val NON_DEADLINE_LINE_SIGNALS = listOf(
+            "purchased",
+            "order placed",
+            "ordered on",
+            "delivered on",
+            "posted on",
+            "published",
+            "updated on",
+            "last seen",
+            "modified",
+            "copyright",
+            "©",
+            "reviewed on"
+        )
     }
 }
 

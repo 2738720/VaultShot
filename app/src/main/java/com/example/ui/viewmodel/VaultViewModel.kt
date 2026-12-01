@@ -8,7 +8,6 @@ import androidx.work.WorkInfo
 import com.example.data.local.CollectionMediaCrossRef
 import com.example.data.local.CustomCollectionEntity
 import com.example.data.local.ScreenshotEntity
-import com.example.data.model.VaultFilter
 import com.example.data.preferences.AiProviderMode
 import com.example.data.preferences.VaultGridLayout
 import com.example.data.preferences.VaultSettingsState
@@ -16,7 +15,7 @@ import com.example.data.repository.IndexingProgress
 import com.example.data.repository.ScreenshotRepository
 import com.example.domain.ai.CloudAiConfig
 import com.example.domain.worker.CloudAiIndexStatus
-import com.example.ui.util.DateFormatters
+import java.util.Calendar
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -29,9 +28,22 @@ import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 
+data class DynamicCategoryChip(
+    val label: String,
+    val count: Int
+)
+
+data class OnThisDayMemory(
+    val item: ScreenshotEntity,
+    val yearsAgo: Int,
+    val year: Int
+)
+
 data class VaultUiState(
     val searchQuery: String = "",
-    val selectedFilter: VaultFilter = VaultFilter.ALL,
+    val selectedCategory: String? = null,
+    val availableCategories: List<DynamicCategoryChip> = emptyList(),
+    val onThisDayMemories: List<OnThisDayMemory> = emptyList(),
     val selectedCollectionId: Long? = null,
     val customCollections: List<CustomCollectionEntity> = emptyList(),
     val collectionItemCounts: Map<Long, Int> = emptyMap(),
@@ -52,6 +64,9 @@ data class VaultUiState(
     val isMultiSelectMode: Boolean
         get() = selectedIds.isNotEmpty()
 
+    val isAllSelected: Boolean
+        get() = selectedCategory == null && selectedCollectionId == null
+
     val selectedCollection: CustomCollectionEntity?
         get() = selectedCollectionId?.let { id -> customCollections.firstOrNull { it.id == id } }
 
@@ -70,7 +85,7 @@ class VaultViewModel(
 
     private val searchQuery = MutableStateFlow("")
     private val selectedIds = MutableStateFlow<List<Long>>(emptyList())
-    private val selectedFilter = MutableStateFlow(VaultFilter.ALL)
+    private val selectedCategory = MutableStateFlow<String?>(null)
     private val selectedCollectionId = MutableStateFlow<Long?>(null)
     private val permissionRefreshTrigger = MutableStateFlow(0)
     private val isDeletingSelection = MutableStateFlow(false)
@@ -173,7 +188,7 @@ class VaultViewModel(
 
     val uiState: StateFlow<VaultUiState> = combine(
         searchQuery,
-        selectedFilter,
+        selectedCategory,
         collectionsBundleFlow,
         searchResultsFlow,
         repository.activeScreenshots,
@@ -184,7 +199,7 @@ class VaultViewModel(
         actionFlagsFlow
     ) { values ->
         val query = values[0] as String
-        val filter = values[1] as VaultFilter
+        val rawSelectedCategory = values[1] as String?
         @Suppress("UNCHECKED_CAST")
         val colBundle = values[2] as Triple<Long?, List<CustomCollectionEntity>, List<CollectionMediaCrossRef>>
         @Suppress("UNCHECKED_CAST")
@@ -228,15 +243,33 @@ class VaultViewModel(
             }
         }
 
-        val categoryFiltered = when (filter) {
-            VaultFilter.ALL -> folderFilteredSearched
-            VaultFilter.EXPIRING_SOON -> folderFilteredSearched
-                .filter { DateFormatters.isExpiringSoon(it.expirationDateMillis) }
-                .sortedBy { it.expirationDateMillis ?: Long.MAX_VALUE }
-            else -> {
-                val targetCategory = filter.toCategoryOrNull()
-                folderFilteredSearched.filter { it.categoryEnum == targetCategory }
+        // Dynamic categories populated strictly from items actually present in the user's gallery
+        val categoryCounts = LinkedHashMap<String, Int>()
+        folderFilteredAllActive.forEach { item ->
+            val label = item.dynamicCategoryLabel ?: return@forEach
+            categoryCounts[label] = (categoryCounts[label] ?: 0) + 1
+        }
+        val dynamicCategories = categoryCounts.entries
+            .filter { it.value >= 1 }
+            .sortedWith(
+                compareByDescending<Map.Entry<String, Int>> { it.value }
+                    .thenBy { it.key.lowercase() }
+            )
+            .map { DynamicCategoryChip(label = it.key, count = it.value) }
+
+        val activeCategory = rawSelectedCategory?.takeIf { sel ->
+            dynamicCategories.any { it.label.equals(sel, ignoreCase = true) }
+        }
+
+        // "On This Day" memories from previous years matching today's exact month & day
+        val onThisDay = computeOnThisDayMemories(folderFilteredAllActive)
+
+        val categoryFiltered = if (activeCategory != null) {
+            folderFilteredSearched.filter { item ->
+                item.dynamicCategoryLabel.equals(activeCategory, ignoreCase = true)
             }
+        } else {
+            folderFilteredSearched
         }
 
         val filtered = if (activeCollectionId != null) {
@@ -249,7 +282,9 @@ class VaultViewModel(
 
         VaultUiState(
             searchQuery = query,
-            selectedFilter = filter,
+            selectedCategory = activeCategory,
+            availableCategories = dynamicCategories,
+            onThisDayMemories = onThisDay,
             selectedCollectionId = activeCollectionId,
             customCollections = collections,
             collectionItemCounts = countsByCollection,
@@ -271,18 +306,61 @@ class VaultViewModel(
         initialValue = VaultUiState(hasMediaPermission = repository.hasMediaPermission())
     )
 
+    private fun computeOnThisDayMemories(items: List<ScreenshotEntity>): List<OnThisDayMemory> {
+        if (items.isEmpty()) return emptyList()
+        val today = Calendar.getInstance()
+        val currentYear = today.get(Calendar.YEAR)
+        val currentMonth = today.get(Calendar.MONTH)
+        val currentDay = today.get(Calendar.DAY_OF_MONTH)
+        val itemCal = Calendar.getInstance()
+
+        return items.mapNotNull { item ->
+            if (item.capturedAtMillis <= 0L) return@mapNotNull null
+            itemCal.timeInMillis = item.capturedAtMillis
+            val itemYear = itemCal.get(Calendar.YEAR)
+            if (itemYear < currentYear &&
+                itemCal.get(Calendar.MONTH) == currentMonth &&
+                itemCal.get(Calendar.DAY_OF_MONTH) == currentDay
+            ) {
+                OnThisDayMemory(
+                    item = item,
+                    yearsAgo = currentYear - itemYear,
+                    year = itemYear
+                )
+            } else {
+                null
+            }
+        }
+            .sortedWith(
+                compareBy<OnThisDayMemory> { it.yearsAgo }
+                    .thenByDescending { it.item.capturedAtMillis }
+            )
+            .take(15)
+    }
+
     fun onSearchQueryChange(newQuery: String) {
         searchQuery.value = newQuery
     }
 
-    fun onFilterSelected(filter: VaultFilter) {
-        selectedFilter.value = filter
-        if (filter == VaultFilter.ALL) {
-            selectedCollectionId.value = null
+    fun selectAll() {
+        selectedCategory.value = null
+        selectedCollectionId.value = null
+    }
+
+    fun onCategorySelected(categoryLabel: String?) {
+        selectedCollectionId.value = null
+        selectedCategory.value = if (
+            categoryLabel != null &&
+            selectedCategory.value.equals(categoryLabel, ignoreCase = true)
+        ) {
+            null
+        } else {
+            categoryLabel
         }
     }
 
     fun onCollectionSelected(collectionId: Long?) {
+        selectedCategory.value = null
         selectedCollectionId.value = if (selectedCollectionId.value == collectionId) {
             null
         } else {
@@ -442,6 +520,7 @@ class VaultViewModel(
 
     fun refreshMediaPermission() {
         permissionRefreshTrigger.value++
+        repository.triggerInstantMediaSync()
     }
 
     fun clearSnackbar() {

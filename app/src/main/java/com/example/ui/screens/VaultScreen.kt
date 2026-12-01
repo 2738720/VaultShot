@@ -32,11 +32,13 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.staggeredgrid.LazyVerticalStaggeredGrid
 import androidx.compose.foundation.lazy.staggeredgrid.StaggeredGridCells
+import androidx.compose.foundation.lazy.staggeredgrid.StaggeredGridItemSpan
 import androidx.compose.foundation.lazy.staggeredgrid.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
@@ -109,17 +111,21 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import coil.compose.AsyncImage
 import coil.request.ImageRequest
+import androidx.compose.material.icons.rounded.History
 import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.WarningAmber
 import androidx.compose.material3.FilledTonalButton
@@ -127,23 +133,27 @@ import androidx.compose.material3.LinearProgressIndicator
 import com.example.R
 import com.example.data.local.CustomCollectionEntity
 import com.example.data.local.ScreenshotEntity
-import com.example.data.model.VaultFilter
+import com.example.data.model.DynamicCategoryHelper
 import com.example.data.preferences.VaultGridLayout
 import com.example.domain.export.VaultMediaExporter
 import com.example.domain.media.MediaClipboardHelper
 import com.example.domain.media.MediaStoreScreenshotScanner
 import com.example.ui.components.AssignCollectionsSheet
-import com.example.ui.components.CategoryBadgePill
 import com.example.ui.components.CollectionEditorDialog
 import com.example.ui.components.CollectionVisuals
 import com.example.ui.components.CountdownPill
+import com.example.ui.components.DynamicCategoryBadgePill
 import com.example.ui.components.ExportSelectionSheet
 import com.example.ui.components.GuidedAiSetupBottomSheet
 import com.example.ui.components.IndexingBanner
-import com.example.ui.components.PrivacyBadgePill
+import com.example.ui.navigation.LocalBottomNavContentPadding
 import com.example.ui.util.DateFormatters
+import com.example.ui.viewmodel.OnThisDayMemory
 import com.example.ui.viewmodel.VaultViewModel
 import java.io.File
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 import kotlinx.coroutines.launch
 
 private val QUICK_SEARCH_PROMPTS = listOf(
@@ -166,6 +176,9 @@ fun VaultScreen(
 ) {
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
     val context = LocalContext.current
+    val keyboardController = LocalSoftwareKeyboardController.current
+    val focusManager = LocalFocusManager.current
+    val bottomNavPadding = LocalBottomNavContentPadding.current
     val coroutineScope = rememberCoroutineScope()
     val snackbarHostState = remember { SnackbarHostState() }
     var searchExpanded by rememberSaveable { mutableStateOf(false) }
@@ -214,6 +227,13 @@ fun VaultScreen(
 
     BackHandler(enabled = uiState.isMultiSelectMode) {
         viewModel.clearSelection()
+    }
+
+    BackHandler(enabled = !uiState.isMultiSelectMode && (uiState.searchQuery.isNotEmpty() || searchExpanded)) {
+        viewModel.onSearchQueryChange("")
+        searchExpanded = false
+        keyboardController?.hide()
+        focusManager.clearFocus()
     }
 
     val mediaPermissionLauncher = rememberLauncherForActivityResult(
@@ -342,36 +362,19 @@ fun VaultScreen(
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(horizontal = 16.dp, vertical = 10.dp),
+                        .padding(horizontal = 16.dp, vertical = 4.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.SpaceBetween
                 ) {
-                    Column(modifier = Modifier.weight(1f)) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(10.dp)
-                        ) {
-                            Text(
-                                text = stringResource(R.string.app_name),
-                                style = MaterialTheme.typography.headlineMedium,
-                                color = MaterialTheme.colorScheme.onBackground
-                            )
-                            PrivacyBadgePill(compact = true)
-                        }
-                        Spacer(modifier = Modifier.height(2.dp))
-                        Text(
-                            text = if (uiState.totalVaultCount == 0) {
-                                "Offline AI Screenshot Memory"
-                            } else {
-                                "${uiState.totalVaultCount} indexed locally • FTS4 + On-Device AI"
-                            },
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    }
+                    Text(
+                        text = stringResource(R.string.app_name),
+                        style = MaterialTheme.typography.headlineSmall.copy(fontWeight = FontWeight.Bold),
+                        color = MaterialTheme.colorScheme.onBackground,
+                        modifier = Modifier.weight(1f)
+                    )
 
                     Row(
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Box {
@@ -479,7 +482,11 @@ fun VaultScreen(
                         SearchBarDefaults.InputField(
                             query = uiState.searchQuery,
                             onQueryChange = { viewModel.onSearchQueryChange(it) },
-                            onSearch = { searchExpanded = false },
+                            onSearch = {
+                                searchExpanded = false
+                                keyboardController?.hide()
+                                focusManager.clearFocus()
+                            },
                             expanded = searchExpanded,
                             onExpandedChange = { searchExpanded = it },
                             placeholder = {
@@ -497,11 +504,13 @@ fun VaultScreen(
                                 )
                             },
                             trailingIcon = {
-                                if (uiState.searchQuery.isNotEmpty()) {
+                                if (uiState.searchQuery.isNotEmpty() || searchExpanded) {
                                     IconButton(
                                         onClick = {
                                             viewModel.onSearchQueryChange("")
                                             searchExpanded = false
+                                            keyboardController?.hide()
+                                            focusManager.clearFocus()
                                         },
                                         modifier = Modifier.testTag("clear_search_button")
                                     ) {
@@ -517,10 +526,11 @@ fun VaultScreen(
                     },
                     expanded = searchExpanded,
                     onExpandedChange = { searchExpanded = it },
+                    windowInsets = androidx.compose.foundation.layout.WindowInsets(0, 0, 0, 0),
                     modifier = Modifier
                         .fillMaxWidth()
                         .padding(horizontal = if (searchExpanded) 0.dp else 16.dp),
-                    shape = RoundedCornerShape(20.dp),
+                    shape = RoundedCornerShape(18.dp),
                     colors = SearchBarDefaults.colors(
                         containerColor = MaterialTheme.colorScheme.surfaceContainer,
                         dividerColor = MaterialTheme.colorScheme.outlineVariant
@@ -543,6 +553,8 @@ fun VaultScreen(
                                     onClick = {
                                         viewModel.onSearchQueryChange(prompt)
                                         searchExpanded = false
+                                        keyboardController?.hide()
+                                        focusManager.clearFocus()
                                     },
                                     label = { Text(prompt) },
                                     icon = {
@@ -569,6 +581,8 @@ fun VaultScreen(
                                 Surface(
                                     onClick = {
                                         searchExpanded = false
+                                        keyboardController?.hide()
+                                        focusManager.clearFocus()
                                         onScreenshotClick(match.id)
                                     },
                                     shape = RoundedCornerShape(14.dp),
@@ -601,12 +615,12 @@ fun VaultScreen(
                                             )
                                             Text(
                                                 text = if (match.isVideo && match.durationMillis != null) {
-                                                    "${match.categoryEnum.displayName} • Video ${DateFormatters.formatDuration(match.durationMillis)}"
+                                                    "${match.displayCategoryLabel} • Video ${DateFormatters.formatDuration(match.durationMillis)}"
                                                 } else {
-                                                    match.categoryEnum.displayName
+                                                    match.displayCategoryLabel
                                                 },
                                                 style = MaterialTheme.typography.labelSmall,
-                                                color = match.categoryEnum.accentColor
+                                                color = DynamicCategoryHelper.accentColorFor(match.category)
                                             )
                                         }
                                     }
@@ -616,148 +630,176 @@ fun VaultScreen(
                     }
                 }
 
-                Spacer(modifier = Modifier.height(10.dp))
+                Spacer(modifier = Modifier.height(6.dp))
             }
 
-            LazyRow(
-                contentPadding = PaddingValues(horizontal = 16.dp),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                items(VaultFilter.entries) { filter ->
-                    val selected = uiState.selectedFilter == filter
-                    val categoryIcon = filter.toCategoryOrNull()?.icon
-                    FilterChip(
-                        selected = selected,
-                        onClick = { viewModel.onFilterSelected(filter) },
-                        label = {
-                            Text(
-                                text = filter.label,
-                                style = MaterialTheme.typography.labelMedium
-                            )
-                        },
-                        leadingIcon = if (categoryIcon != null) {
-                            {
-                                Icon(
-                                    imageVector = categoryIcon,
-                                    contentDescription = null,
-                                    modifier = Modifier.size(16.dp)
-                                )
-                            }
-                        } else null,
-                        shape = RoundedCornerShape(999.dp),
-                        colors = FilterChipDefaults.filterChipColors(
-                            containerColor = MaterialTheme.colorScheme.surfaceContainer,
-                            selectedContainerColor = MaterialTheme.colorScheme.primaryContainer,
-                            selectedLabelColor = MaterialTheme.colorScheme.onPrimaryContainer,
-                            selectedLeadingIconColor = MaterialTheme.colorScheme.primary
-                        ),
-                        border = FilterChipDefaults.filterChipBorder(
-                            enabled = true,
-                            selected = selected,
-                            borderColor = MaterialTheme.colorScheme.outlineVariant,
-                            selectedBorderColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.6f)
-                        ),
-                        modifier = Modifier.testTag("filter_chip_${filter.name.lowercase()}")
-                    )
-                }
-            }
-
-            Spacer(modifier = Modifier.height(6.dp))
-
-            // Custom Collections Strip (+ New Collection + user collections with item counts & long-press to edit)
-            LazyRow(
-                contentPadding = PaddingValues(horizontal = 16.dp),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalAlignment = Alignment.CenterVertically,
+            // Single unified Categories + Custom Collections bar with pinned "+" button on the right
+            Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .testTag("vault_collections_row")
+                    .padding(vertical = 2.dp),
+                verticalAlignment = Alignment.CenterVertically
             ) {
-                item(key = "add_collection_chip") {
-                    Surface(
+                LazyRow(
+                    contentPadding = PaddingValues(start = 16.dp, end = 8.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier
+                        .weight(1f)
+                        .testTag("vault_categories_row")
+                ) {
+                    // 1. "All" chip always first
+                    item(key = "filter_all") {
+                        val selected = uiState.isAllSelected
+                        FilterChip(
+                            selected = selected,
+                            onClick = { viewModel.selectAll() },
+                            label = {
+                                Text(
+                                    text = "All",
+                                    style = MaterialTheme.typography.labelMedium
+                                )
+                            },
+                            shape = RoundedCornerShape(999.dp),
+                            colors = FilterChipDefaults.filterChipColors(
+                                containerColor = MaterialTheme.colorScheme.surfaceContainer,
+                                selectedContainerColor = MaterialTheme.colorScheme.primaryContainer,
+                                selectedLabelColor = MaterialTheme.colorScheme.onPrimaryContainer
+                            ),
+                            border = FilterChipDefaults.filterChipBorder(
+                                enabled = true,
+                                selected = selected,
+                                borderColor = MaterialTheme.colorScheme.outlineVariant,
+                                selectedBorderColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.6f)
+                            ),
+                            modifier = Modifier.testTag("filter_chip_all")
+                        )
+                    }
+
+                    // 2. User-created custom collections (long-press to edit)
+                    items(
+                        items = uiState.customCollections,
+                        key = { "col_${it.id}" }
+                    ) { collection ->
+                        val isSelected = uiState.selectedCollectionId == collection.id
+                        val accent = CollectionVisuals.colorFor(collection.colorHex)
+                        val count = uiState.collectionItemCounts[collection.id] ?: 0
+                        Surface(
+                            shape = RoundedCornerShape(999.dp),
+                            color = if (isSelected) accent.copy(alpha = 0.22f) else MaterialTheme.colorScheme.surfaceContainer,
+                            border = BorderStroke(
+                                width = if (isSelected) 1.5.dp else 1.dp,
+                                color = if (isSelected) accent else MaterialTheme.colorScheme.outlineVariant
+                            ),
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(999.dp))
+                                .combinedClickable(
+                                    onClick = { viewModel.onCollectionSelected(collection.id) },
+                                    onLongClick = {
+                                        editingCollection = collection
+                                        assignSelectionAfterCreate = false
+                                        showCollectionEditor = true
+                                    }
+                                )
+                                .testTag("collection_chip_${collection.id}")
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                Icon(
+                                    imageVector = CollectionVisuals.iconFor(collection.iconKey),
+                                    contentDescription = null,
+                                    tint = accent,
+                                    modifier = Modifier.size(15.dp)
+                                )
+                                Text(
+                                    text = collection.name,
+                                    style = MaterialTheme.typography.labelMedium.copy(
+                                        fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium
+                                    ),
+                                    color = MaterialTheme.colorScheme.onSurface,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                Text(
+                                    text = count.toString(),
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = if (isSelected) accent else MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                        }
+                    }
+
+                    // 3. Dynamic AI-generated categories (only categories with >= 1 photo)
+                    items(
+                        items = uiState.availableCategories,
+                        key = { "cat_${it.label.lowercase()}" }
+                    ) { categoryChip ->
+                        val selected = uiState.selectedCategory.equals(categoryChip.label, ignoreCase = true)
+                        val catIcon = DynamicCategoryHelper.iconFor(categoryChip.label)
+                        FilterChip(
+                            selected = selected,
+                            onClick = { viewModel.onCategorySelected(categoryChip.label) },
+                            label = {
+                                Text(
+                                    text = "${categoryChip.label} (${categoryChip.count})",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    maxLines = 1
+                                )
+                            },
+                            leadingIcon = {
+                                Icon(
+                                    imageVector = catIcon,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(15.dp)
+                                )
+                            },
+                            shape = RoundedCornerShape(999.dp),
+                            colors = FilterChipDefaults.filterChipColors(
+                                containerColor = MaterialTheme.colorScheme.surfaceContainer,
+                                selectedContainerColor = MaterialTheme.colorScheme.primaryContainer,
+                                selectedLabelColor = MaterialTheme.colorScheme.onPrimaryContainer,
+                                selectedLeadingIconColor = MaterialTheme.colorScheme.primary
+                            ),
+                            border = FilterChipDefaults.filterChipBorder(
+                                enabled = true,
+                                selected = selected,
+                                borderColor = MaterialTheme.colorScheme.outlineVariant,
+                                selectedBorderColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.6f)
+                            ),
+                            modifier = Modifier.testTag(
+                                "filter_chip_${categoryChip.label.lowercase().replace(Regex("[^a-z0-9]+"), "_")}"
+                            )
+                        )
+                    }
+                }
+
+                // Compact pinned "+" button fixed on the right edge while chips scroll
+                Box(
+                    modifier = Modifier.padding(end = 12.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    FilledTonalIconButton(
                         onClick = {
                             editingCollection = null
                             assignSelectionAfterCreate = false
                             showCollectionEditor = true
                         },
-                        shape = RoundedCornerShape(999.dp),
-                        color = MaterialTheme.colorScheme.surfaceContainer,
-                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-                        modifier = Modifier.testTag("vault_new_collection_button")
-                    ) {
-                        Row(
-                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(5.dp)
-                        ) {
-                            Icon(
-                                imageVector = Icons.Rounded.Add,
-                                contentDescription = null,
-                                tint = MaterialTheme.colorScheme.primary,
-                                modifier = Modifier.size(16.dp)
-                            )
-                            Text(
-                                text = if (uiState.customCollections.isEmpty()) "New Collection" else "New",
-                                style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
-                                color = MaterialTheme.colorScheme.primary
-                            )
-                        }
-                    }
-                }
-
-                items(
-                    items = uiState.customCollections,
-                    key = { "col_${it.id}" }
-                ) { collection ->
-                    val isSelected = uiState.selectedCollectionId == collection.id
-                    val accent = CollectionVisuals.colorFor(collection.colorHex)
-                    val count = uiState.collectionItemCounts[collection.id] ?: 0
-                    Surface(
-                        shape = RoundedCornerShape(999.dp),
-                        color = if (isSelected) accent.copy(alpha = 0.22f) else MaterialTheme.colorScheme.surfaceContainer,
-                        border = BorderStroke(
-                            width = if (isSelected) 1.5.dp else 1.dp,
-                            color = if (isSelected) accent else MaterialTheme.colorScheme.outlineVariant
+                        colors = IconButtonDefaults.filledTonalIconButtonColors(
+                            containerColor = MaterialTheme.colorScheme.primaryContainer,
+                            contentColor = MaterialTheme.colorScheme.onPrimaryContainer
                         ),
                         modifier = Modifier
-                            .clip(RoundedCornerShape(999.dp))
-                            .combinedClickable(
-                                onClick = { viewModel.onCollectionSelected(collection.id) },
-                                onLongClick = {
-                                    editingCollection = collection
-                                    assignSelectionAfterCreate = false
-                                    showCollectionEditor = true
-                                }
-                            )
-                            .testTag("collection_chip_${collection.id}")
+                            .size(48.dp)
+                            .testTag("vault_new_collection_button")
                     ) {
-                        Row(
-                            modifier = Modifier.padding(horizontal = 11.dp, vertical = 7.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(6.dp)
-                        ) {
-                            Icon(
-                                imageVector = CollectionVisuals.iconFor(collection.iconKey),
-                                contentDescription = null,
-                                tint = accent,
-                                modifier = Modifier.size(15.dp)
-                            )
-                            Text(
-                                text = collection.name,
-                                style = MaterialTheme.typography.labelMedium.copy(
-                                    fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium
-                                ),
-                                color = MaterialTheme.colorScheme.onSurface,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                            Text(
-                                text = count.toString(),
-                                style = MaterialTheme.typography.labelSmall,
-                                color = if (isSelected) accent else MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                        }
+                        Icon(
+                            imageVector = Icons.Rounded.Add,
+                            contentDescription = "New collection",
+                            modifier = Modifier.size(20.dp)
+                        )
                     }
                 }
             }
@@ -1074,7 +1116,7 @@ fun VaultScreen(
                 }
             }
 
-            Spacer(modifier = Modifier.height(6.dp))
+            Spacer(modifier = Modifier.height(2.dp))
 
             when {
                 uiState.totalVaultCount == 0 && !uiState.indexingProgress.isRunning -> {
@@ -1100,14 +1142,18 @@ fun VaultScreen(
                         query = uiState.searchQuery,
                         onReset = {
                             viewModel.onSearchQueryChange("")
-                            viewModel.onCollectionSelected(null)
-                            viewModel.onFilterSelected(VaultFilter.ALL)
+                            viewModel.selectAll()
                         },
                         modifier = Modifier.weight(1f)
                     )
                 }
 
                 else -> {
+                    val showOnThisDay = uiState.onThisDayMemories.isNotEmpty() &&
+                        uiState.searchQuery.isBlank() &&
+                        uiState.isAllSelected &&
+                        !uiState.isMultiSelectMode
+
                     BoxWithConstraints(modifier = Modifier.weight(1f)) {
                         val isWide = maxWidth >= 680.dp
                         when (currentLayout) {
@@ -1119,7 +1165,7 @@ fun VaultScreen(
                                         start = 16.dp,
                                         end = 16.dp,
                                         top = 6.dp,
-                                        bottom = 24.dp
+                                        bottom = 24.dp + bottomNavPadding
                                     ),
                                     horizontalArrangement = Arrangement.spacedBy(12.dp),
                                     verticalItemSpacing = 12.dp,
@@ -1127,6 +1173,18 @@ fun VaultScreen(
                                         .fillMaxSize()
                                         .testTag("vault_masonry_grid")
                                 ) {
+                                    if (showOnThisDay) {
+                                        item(
+                                            key = "on_this_day_strip",
+                                            span = StaggeredGridItemSpan.FullLine
+                                        ) {
+                                            OnThisDayMemoriesStrip(
+                                                memories = uiState.onThisDayMemories,
+                                                horizontalEdgeInset = 0.dp,
+                                                onMemoryClick = { id -> onScreenshotClick(id) }
+                                            )
+                                        }
+                                    }
                                     items(
                                         items = uiState.screenshots,
                                         key = { it.id }
@@ -1157,7 +1215,7 @@ fun VaultScreen(
                                         start = 10.dp,
                                         end = 10.dp,
                                         top = 6.dp,
-                                        bottom = 24.dp
+                                        bottom = 24.dp + bottomNavPadding
                                     ),
                                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                                     verticalArrangement = Arrangement.spacedBy(6.dp),
@@ -1165,6 +1223,19 @@ fun VaultScreen(
                                         .fillMaxSize()
                                         .testTag("vault_comfortable_grid")
                                 ) {
+                                    if (showOnThisDay) {
+                                        item(
+                                            key = "on_this_day_strip",
+                                            span = { GridItemSpan(maxLineSpan) }
+                                        ) {
+                                            OnThisDayMemoriesStrip(
+                                                memories = uiState.onThisDayMemories,
+                                                horizontalEdgeInset = 4.dp,
+                                                onMemoryClick = { id -> onScreenshotClick(id) },
+                                                modifier = Modifier.padding(bottom = 8.dp)
+                                            )
+                                        }
+                                    }
                                     items(
                                         items = uiState.screenshots,
                                         key = { it.id }
@@ -1196,7 +1267,7 @@ fun VaultScreen(
                                         start = 2.dp,
                                         end = 2.dp,
                                         top = 4.dp,
-                                        bottom = 24.dp
+                                        bottom = 24.dp + bottomNavPadding
                                     ),
                                     horizontalArrangement = Arrangement.spacedBy(2.dp),
                                     verticalArrangement = Arrangement.spacedBy(2.dp),
@@ -1204,6 +1275,19 @@ fun VaultScreen(
                                         .fillMaxSize()
                                         .testTag("vault_compact_grid")
                                 ) {
+                                    if (showOnThisDay) {
+                                        item(
+                                            key = "on_this_day_strip",
+                                            span = { GridItemSpan(maxLineSpan) }
+                                        ) {
+                                            OnThisDayMemoriesStrip(
+                                                memories = uiState.onThisDayMemories,
+                                                horizontalEdgeInset = 12.dp,
+                                                onMemoryClick = { id -> onScreenshotClick(id) },
+                                                modifier = Modifier.padding(bottom = 8.dp)
+                                            )
+                                        }
+                                    }
                                     items(
                                         items = uiState.screenshots,
                                         key = { it.id }
@@ -1236,7 +1320,7 @@ fun VaultScreen(
             hostState = snackbarHostState,
             modifier = Modifier
                 .align(Alignment.BottomCenter)
-                .padding(bottom = 12.dp)
+                .padding(bottom = 12.dp + bottomNavPadding)
         )
     }
 
@@ -1683,7 +1767,8 @@ private fun SquareMediaTile(
             }
         }
 
-        if (!isCompact && !inSelectionMode) {
+        val tileCategory = item.dynamicCategoryLabel
+        if (!isCompact && !inSelectionMode && tileCategory != null) {
             Surface(
                 shape = CircleShape,
                 color = Color(0xBF070B12),
@@ -1694,9 +1779,9 @@ private fun SquareMediaTile(
             ) {
                 Box(contentAlignment = Alignment.Center) {
                     Icon(
-                        imageVector = item.categoryEnum.icon,
-                        contentDescription = item.categoryEnum.shortLabel,
-                        tint = item.categoryEnum.accentColor,
+                        imageVector = DynamicCategoryHelper.iconFor(tileCategory),
+                        contentDescription = tileCategory,
+                        tint = DynamicCategoryHelper.accentColorFor(tileCategory),
                         modifier = Modifier.size(13.dp)
                     )
                 }
@@ -1815,8 +1900,8 @@ private fun ScreenshotMasonryCard(
                         )
                 )
 
-                CategoryBadgePill(
-                    category = item.categoryEnum,
+                DynamicCategoryBadgePill(
+                    rawCategory = item.category,
                     onDarkOverlay = true,
                     modifier = Modifier
                         .align(Alignment.TopStart)
@@ -2216,3 +2301,139 @@ private fun EmptyFilterResultState(
         }
     }
 }
+
+@Composable
+private fun OnThisDayMemoriesStrip(
+    memories: List<OnThisDayMemory>,
+    horizontalEdgeInset: Dp,
+    onMemoryClick: (Long) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    if (memories.isEmpty()) return
+    val context = LocalContext.current
+    val todayLabel = remember {
+        SimpleDateFormat("MMM d", Locale.getDefault()).format(Date())
+    }
+
+    Column(
+        modifier = modifier
+            .fillMaxWidth()
+            .padding(top = 4.dp, bottom = 6.dp)
+            .testTag("on_this_day_strip"),
+        verticalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = horizontalEdgeInset),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            Icon(
+                imageVector = Icons.Rounded.History,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.primary,
+                modifier = Modifier.size(18.dp)
+            )
+            Text(
+                text = "On This Day",
+                style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
+                color = MaterialTheme.colorScheme.onSurface
+            )
+            Text(
+                text = todayLabel,
+                style = MaterialTheme.typography.labelMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+        }
+
+        LazyRow(
+            contentPadding = PaddingValues(horizontal = horizontalEdgeInset),
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            items(
+                items = memories,
+                key = { "memory_${it.item.id}" }
+            ) { memory ->
+                val yearsLabel = if (memory.yearsAgo == 1) {
+                    "1 year ago"
+                } else {
+                    "${memory.yearsAgo} years ago"
+                }
+                Surface(
+                    onClick = { onMemoryClick(memory.item.id) },
+                    shape = RoundedCornerShape(20.dp),
+                    color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                    border = BorderStroke(
+                        width = 1.dp,
+                        color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f)
+                    ),
+                    tonalElevation = 2.dp,
+                    modifier = Modifier
+                        .width(136.dp)
+                        .height(172.dp)
+                        .testTag("on_this_day_card_${memory.item.id}")
+                ) {
+                    Box(modifier = Modifier.fillMaxSize()) {
+                        AsyncImage(
+                            model = ImageRequest.Builder(context)
+                                .data(memory.item.contentUri)
+                                .crossfade(true)
+                                .size(360)
+                                .build(),
+                            contentDescription = "Memory from $yearsLabel",
+                            contentScale = ContentScale.Crop,
+                            modifier = Modifier.fillMaxSize()
+                        )
+                        Box(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .background(
+                                    Brush.verticalGradient(
+                                        colorStops = arrayOf(
+                                            0.0f to Color.Black.copy(alpha = 0.08f),
+                                            0.48f to Color.Transparent,
+                                            1.0f to Color.Black.copy(alpha = 0.78f)
+                                        )
+                                    )
+                                )
+                        )
+                        Surface(
+                            shape = RoundedCornerShape(999.dp),
+                            color = Color.Black.copy(alpha = 0.45f),
+                            modifier = Modifier
+                                .align(Alignment.TopEnd)
+                                .padding(8.dp)
+                        ) {
+                            Text(
+                                text = memory.year.toString(),
+                                style = MaterialTheme.typography.labelSmall.copy(
+                                    fontWeight = FontWeight.SemiBold
+                                ),
+                                color = Color.White,
+                                modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp)
+                            )
+                        }
+                        Column(
+                            modifier = Modifier
+                                .align(Alignment.BottomStart)
+                                .padding(horizontal = 10.dp, vertical = 10.dp)
+                        ) {
+                            Text(
+                                text = yearsLabel,
+                                style = MaterialTheme.typography.labelLarge.copy(
+                                    fontWeight = FontWeight.Bold
+                                ),
+                                color = Color.White,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+

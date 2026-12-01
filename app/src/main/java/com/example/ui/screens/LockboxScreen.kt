@@ -341,8 +341,14 @@ fun LockboxScreen(
                     }
                 }
             } else {
+                val bottomNavPadding = com.example.ui.navigation.LocalBottomNavContentPadding.current
                 LazyColumn(
-                    contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
+                    contentPadding = PaddingValues(
+                        start = 16.dp,
+                        end = 16.dp,
+                        top = 8.dp,
+                        bottom = 16.dp + bottomNavPadding
+                    ),
                     verticalArrangement = Arrangement.spacedBy(12.dp),
                     modifier = Modifier
                         .weight(1f)
@@ -371,7 +377,7 @@ fun LockboxScreen(
             hostState = snackbarHostState,
             modifier = Modifier
                 .align(Alignment.BottomCenter)
-                .padding(bottom = 12.dp)
+                .padding(bottom = 12.dp + com.example.ui.navigation.LocalBottomNavContentPadding.current)
         )
     }
 

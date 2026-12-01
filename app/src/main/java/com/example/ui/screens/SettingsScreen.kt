@@ -931,6 +931,14 @@ fun SettingsScreen(
                             testTag = "switch_dynamic_color"
                         )
                     }
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                    SettingsSwitchRow(
+                        title = "Floating Bottom Bar",
+                        subtitle = "Float the navigation bar as a compact pill over your gallery",
+                        checked = uiState.settings.floatingBottomBarEnabled,
+                        onCheckedChange = { viewModel.setFloatingBottomBarEnabled(it) },
+                        testTag = "switch_floating_bottom_bar"
+                    )
                 }
 
                 SettingsSectionCard(
@@ -1029,7 +1037,7 @@ fun SettingsScreen(
                     }
                 }
 
-                Spacer(modifier = Modifier.height(18.dp))
+                Spacer(modifier = Modifier.height(18.dp + com.example.ui.navigation.LocalBottomNavContentPadding.current))
             }
         }
 
@@ -1037,7 +1045,7 @@ fun SettingsScreen(
             hostState = snackbarHostState,
             modifier = Modifier
                 .align(Alignment.BottomCenter)
-                .padding(bottom = 12.dp)
+                .padding(bottom = 12.dp + com.example.ui.navigation.LocalBottomNavContentPadding.current)
         )
     }
 

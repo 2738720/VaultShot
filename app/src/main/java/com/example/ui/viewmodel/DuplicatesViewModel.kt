@@ -51,6 +51,7 @@ class DuplicatesViewModel(
      */
     private val manualOverrides = MutableStateFlow<Map<Long, Boolean>>(emptyMap())
     private val isScanningHashes = MutableStateFlow(false)
+    private val exactContentHashes = MutableStateFlow<Map<Long, String>>(emptyMap())
     private val isDeleting = MutableStateFlow(false)
     private val totalDeletedCount = MutableStateFlow(0)
     private val totalFreedBytes = MutableStateFlow(0L)
@@ -81,6 +82,11 @@ class DuplicatesViewModel(
                     attemptedSizeIds.addAll(needSize.map { it.id })
                     repository.backfillMissingFileSizes(needSize)
                 }
+
+                val exactMap = repository.computeExactHashesForSameSizeItems(items)
+                if (exactMap != exactContentHashes.value) {
+                    exactContentHashes.value = exactMap
+                }
             }
         }
     }
@@ -89,6 +95,7 @@ class DuplicatesViewModel(
         repository.activeScreenshots,
         manualOverrides,
         isScanningHashes,
+        exactContentHashes,
         isDeleting,
         totalDeletedCount,
         totalFreedBytes,
@@ -99,12 +106,17 @@ class DuplicatesViewModel(
         @Suppress("UNCHECKED_CAST")
         val overrides = values[1] as Map<Long, Boolean>
         val scanning = values[2] as Boolean
-        val deleting = values[3] as Boolean
-        val deletedCount = values[4] as Int
-        val freedBytes = values[5] as Long
-        val message = values[6] as String?
+        @Suppress("UNCHECKED_CAST")
+        val exactHashes = values[3] as Map<Long, String>
+        val deleting = values[4] as Boolean
+        val deletedCount = values[5] as Int
+        val freedBytes = values[6] as Long
+        val message = values[7] as String?
 
-        val groups = DuplicateGroupFinder.findGroups(activeItems)
+        val groups = DuplicateGroupFinder.findGroups(
+            items = activeItems,
+            exactContentHashes = exactHashes
+        )
         val selectedIds = buildSet {
             groups.forEach { group ->
                 group.items.forEach { item ->

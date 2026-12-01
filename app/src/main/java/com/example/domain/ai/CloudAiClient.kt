@@ -102,7 +102,9 @@ data class CloudAiBatchItemResult(
     val index: Int,
     val summary: String,
     val tags: List<String>,
-    val category: ScreenshotCategory
+    val category: String,
+    val deadlineDateMillis: Long? = null,
+    val deadlineLabel: String? = null
 )
 
 private sealed interface MultimodalPart {
@@ -168,15 +170,16 @@ class CloudAiClient {
             return@withContext Result.success(emptyList())
         }
 
-        val validCategories = ScreenshotCategory.entries.joinToString(", ") { it.name }
         val systemInstruction = """
             You are VaultShot's visual media indexer. For each numbered item below, inspect its image (if provided) and OCR text snippet, then return ONLY a valid JSON array with one object per item:
-            [{"index": 0, "summary": "Short 1-2 sentence plain-English description of what is in the image", "tags": ["tag1", "tag2", "tag3"], "category": "RECEIPTS"}]
+            [{"index": 0, "summary": "Short 1-2 sentence plain-English description of what is in the image", "tags": ["tag1", "tag2", "tag3"], "category": "Screenshots", "deadlineDate": null, "deadlineLabel": null}]
             Rules:
             - "index" MUST match the item number (0..${items.lastIndex}).
             - "summary" MUST be concise, natural, and factual (max 180 chars).
             - "tags" MUST have 3 to 6 short lowercase searchable keywords (objects, brands, topics, colors, places).
-            - "category" MUST be exactly one of: $validCategories
+            - "category" MUST be a concise, natural 1-2 word Title Case category that genuinely fits the photo (e.g. "Screenshots", "Pets", "Code & Tech", "Documents", "People", "Gaming", "Food", "Travel", "Receipts", "Tickets", "Notes", "Memes", "Nature", "Shopping", "Art", "Vehicles", "Music", "Fitness"). Avoid generic words like "Other" or "General" when a specific category fits.
+            - "deadlineDate": ISO date string "YYYY-MM-DD" ONLY if this image contains an actionable expiration or scheduled event (coupon expiry, return window closing, bill due date, flight/boarding pass, concert/event ticket, appointment). Return null for shopping product pages, delivery estimates, timestamps, chat dates, or general photos.
+            - "deadlineLabel": Short 2-3 word label (e.g. "Return deadline", "Coupon expires", "Bill due", "Boarding pass", "Appointment") when deadlineDate is non-null, otherwise null.
             - Output ONLY raw JSON array. No markdown fences, no commentary.
         """.trimIndent()
 
@@ -198,7 +201,7 @@ class CloudAiClient {
                 model = config.effectiveIndexingModel,
                 systemInstruction = systemInstruction,
                 parts = parts,
-                maxOutputTokens = 1400,
+                maxOutputTokens = 1600,
                 jsonMode = true
             )
             parseBatchJson(raw, items.size)
@@ -214,11 +217,14 @@ class CloudAiClient {
         if (!config.isConfigured) {
             return@withContext Result.failure(IllegalStateException("Cloud AI is not configured."))
         }
-        val validCategories = ScreenshotCategory.entries.joinToString(", ") { it.name }
         val systemInstruction = """
             You are VaultShot's visual assistant. Summarize the image and OCR text, then return ONLY a JSON object:
-            {"summary": "Clear 1-2 sentence summary highlighting key facts, amounts, dates, or visual content", "tags": ["tag1", "tag2", "tag3", "tag4"], "category": "NOTES"}
-            Valid categories: $validCategories. Output ONLY valid JSON.
+            {"summary": "Clear 1-2 sentence summary highlighting key facts, amounts, dates, or visual content", "tags": ["tag1", "tag2", "tag3", "tag4"], "category": "Documents", "deadlineDate": null, "deadlineLabel": null}
+            Rules:
+            - "category": concise natural 1-2 word Title Case category fitting the actual content (e.g. "Screenshots", "Pets", "Code & Tech", "Documents", "People", "Gaming", "Food", "Travel", "Receipts", "Tickets", "Notes", "Memes", "Nature", "Shopping").
+            - "deadlineDate": "YYYY-MM-DD" ONLY for an actionable expiration/event (coupon expiry, return deadline, bill due date, ticket/boarding pass, appointment); otherwise null. Never flag random shopping product pages or timestamps.
+            - "deadlineLabel": short 2-3 word label or null.
+            Output ONLY valid JSON.
         """.trimIndent()
 
         val parts = mutableListOf<MultimodalPart>()
@@ -666,13 +672,43 @@ class CloudAiClient {
             ?.take(8)
             .orEmpty()
         val rawCat = obj["category"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
-        val category = ScreenshotCategory.fromStored(rawCat.uppercase())
+        val normalizedCat = com.example.data.model.DynamicCategoryHelper.normalizeDisplayCategory(rawCat)
+            ?: ScreenshotCategory.OTHER.name
+
+        val rawDeadline = obj["deadlineDate"]?.jsonPrimitive?.contentOrNull
+            ?.trim()
+            ?.takeIf { it.isNotBlank() && !it.equals("null", ignoreCase = true) }
+        val deadlineMillis = rawDeadline?.let { parseIsoDeadlineDate(it) }
+        val rawDeadlineLabel = obj["deadlineLabel"]?.jsonPrimitive?.contentOrNull
+            ?.trim()
+            ?.takeIf { it.isNotBlank() && !it.equals("null", ignoreCase = true) }
+
         return CloudAiBatchItemResult(
             index = index,
             summary = summary,
             tags = tags,
-            category = category
+            category = normalizedCat,
+            deadlineDateMillis = deadlineMillis,
+            deadlineLabel = if (deadlineMillis != null) (rawDeadlineLabel ?: "Deadline") else null
         )
+    }
+
+    private fun parseIsoDeadlineDate(isoDate: String): Long? {
+        val match = Regex("""^(\d{4})-(\d{2})-(\d{2})""").find(isoDate) ?: return null
+        val year = match.groupValues[1].toIntOrNull() ?: return null
+        val month = match.groupValues[2].toIntOrNull() ?: return null
+        val day = match.groupValues[3].toIntOrNull() ?: return null
+        if (year !in 2020..2035 || month !in 1..12 || day !in 1..31) return null
+        val cal = java.util.Calendar.getInstance().apply {
+            set(java.util.Calendar.YEAR, year)
+            set(java.util.Calendar.MONTH, month - 1)
+            set(java.util.Calendar.DAY_OF_MONTH, day)
+            set(java.util.Calendar.HOUR_OF_DAY, 18)
+            set(java.util.Calendar.MINUTE, 0)
+            set(java.util.Calendar.SECOND, 0)
+            set(java.util.Calendar.MILLISECOND, 0)
+        }
+        return cal.timeInMillis
     }
 
     private fun stripCodeFences(raw: String): String {

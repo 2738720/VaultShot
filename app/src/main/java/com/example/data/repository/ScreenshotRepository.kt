@@ -1,9 +1,13 @@
 package com.example.data.repository
 
 import android.content.Context
+import android.database.ContentObserver
 import android.graphics.BitmapFactory
 import android.media.MediaMetadataRetriever
 import android.net.Uri
+import android.os.Handler
+import android.os.Looper
+import android.provider.MediaStore
 import android.provider.OpenableColumns
 import android.webkit.MimeTypeMap
 import com.example.data.local.CollectionMediaCrossRef
@@ -54,6 +58,8 @@ import java.io.FileOutputStream
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -61,6 +67,8 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 
 data class IndexingProgress(
@@ -96,6 +104,11 @@ class ScreenshotRepository(
 
     private val lockboxStorage = LockboxStorageManager(context)
     private val cleanupManager = MediaCleanupManager(context)
+    private val instantSyncMutex = Mutex()
+    private val sha256Cache = java.util.concurrent.ConcurrentHashMap<String, String>()
+    @Volatile
+    private var mediaObserverRegistered = false
+    private var observerDebounceJob: Job? = null
 
     val indexingProgress: Flow<IndexingProgress> =
         MediaIndexWorker.observeIndexingProgress(context)
@@ -111,6 +124,201 @@ class ScreenshotRepository(
 
     private val _transientExternalItem = MutableStateFlow<ScreenshotEntity?>(null)
     val transientExternalItem: StateFlow<ScreenshotEntity?> = _transientExternalItem.asStateFlow()
+
+    /**
+     * Registers a lightweight MediaStore ContentObserver so newly taken photos or
+     * screenshots appear in the gallery grid within ~1 second without waiting for
+     * OCR or Cloud AI indexing.
+     */
+    fun startMediaStoreObserver() {
+        if (mediaObserverRegistered) return
+        mediaObserverRegistered = true
+        val observer = object : ContentObserver(Handler(Looper.getMainLooper())) {
+            override fun onChange(selfChange: Boolean) {
+                super.onChange(selfChange)
+                scheduleDebouncedInstantSync()
+            }
+
+            override fun onChange(selfChange: Boolean, uri: Uri?) {
+                super.onChange(selfChange, uri)
+                scheduleDebouncedInstantSync()
+            }
+        }
+        runCatching {
+            context.contentResolver.registerContentObserver(
+                MediaStore.Images.Media.EXTERNAL_CONTENT_URI,
+                true,
+                observer
+            )
+            context.contentResolver.registerContentObserver(
+                MediaStore.Video.Media.EXTERNAL_CONTENT_URI,
+                true,
+                observer
+            )
+        }
+    }
+
+    private fun scheduleDebouncedInstantSync() {
+        observerDebounceJob?.cancel()
+        observerDebounceJob = appScope.launch {
+            delay(350L)
+            syncNewMediaInstant()
+        }
+    }
+
+    fun triggerInstantMediaSync() {
+        appScope.launch {
+            syncNewMediaInstant()
+        }
+    }
+
+    /**
+     * Fast, decoupled MediaStore diff scan: inserts newly captured photos/screenshots/videos
+     * directly into Room with aiIndexed = false so they appear in the grid immediately
+     * (never waits for OCR or Cloud AI, and never auto-triggers Cloud AI indexing).
+     */
+    suspend fun syncNewMediaInstant(): Int = withContext(Dispatchers.IO) {
+        instantSyncMutex.withLock {
+            val currentSettings = preferences.settingsFlow.first()
+            val anySourceEnabled = if (currentSettings.useMonitoredFolders) {
+                currentSettings.monitoredBucketIds.isNotEmpty()
+            } else {
+                currentSettings.indexScreenshots ||
+                    currentSettings.indexAllPhotos ||
+                    currentSettings.indexVideos
+            }
+            if (!anySourceEnabled || !mediaScanner.hasPermissionForEnabledSources(currentSettings)) {
+                return@withLock 0
+            }
+
+            val existingUris = dao.getAllContentUris().toSet()
+            // Keep onboarding card visible until initial setup is completed on a brand-new empty vault
+            if (!currentSettings.hasCompletedInitialSetup && existingUris.isEmpty()) {
+                return@withLock 0
+            }
+
+            val allowedBucketIds = if (currentSettings.useMonitoredFolders) {
+                currentSettings.monitoredBucketIds
+            } else {
+                null
+            }
+            val newItems = mediaScanner.scanNewMedia(
+                alreadyIndexedUris = existingUris,
+                includeScreenshots = currentSettings.indexScreenshots,
+                includeAllPhotos = currentSettings.indexAllPhotos,
+                includeVideos = currentSettings.indexVideos,
+                allowedBucketIds = allowedBucketIds
+            )
+            if (newItems.isEmpty()) return@withLock 0
+
+            val now = System.currentTimeMillis()
+            val defaultLead = currentSettings.defaultReminderLeadHours
+            val entities = newItems.map { item ->
+                val cleanTitle = item.displayName
+                    .substringBeforeLast('.')
+                    .replace('_', ' ')
+                    .replace('-', ' ')
+                    .trim()
+                val looksLikeScreenshot = item.displayName.contains("screenshot", ignoreCase = true) ||
+                    item.displayName.contains("screen_", ignoreCase = true)
+                val initialCategory = when {
+                    item.isVideo -> "Videos"
+                    looksLikeScreenshot -> "Screenshots"
+                    else -> ""
+                }
+                ScreenshotEntity(
+                    contentUri = item.contentUri,
+                    displayName = item.displayName,
+                    capturedAtMillis = item.capturedAtMillis,
+                    indexedAtMillis = now,
+                    ocrText = "",
+                    aiSummary = cleanTitle.ifBlank { if (item.isVideo) "Video" else "Photo" },
+                    category = initialCategory,
+                    tags = if (item.isVideo) "video" else "",
+                    expirationDateMillis = null,
+                    expirationLabel = null,
+                    reminderEnabled = false,
+                    reminderLeadHours = defaultLead,
+                    isArchived = false,
+                    analyzedByLlm = false,
+                    width = item.width,
+                    height = item.height,
+                    mediaType = if (item.isVideo) ScreenshotEntity.MEDIA_TYPE_VIDEO else ScreenshotEntity.MEDIA_TYPE_IMAGE,
+                    durationMillis = item.durationMillis,
+                    thumbnailUri = null,
+                    isSensitive = false,
+                    lifespanType = ItemLifespan.PERMANENT.name,
+                    selfDestructAtMillis = null,
+                    fileSizeBytes = item.fileSizeBytes,
+                    visualLabels = "",
+                    perceptualHash = null,
+                    bucketId = item.bucketId,
+                    aiIndexed = false
+                )
+            }
+
+            dao.insertAllIgnore(entities)
+            VaultShotWidgetUpdater.requestRefreshAll(context)
+            entities.size
+        }
+    }
+
+    /**
+     * One-time / startup cleanup pass that removes inaccurate heuristic deadlines
+     * (e.g., Amazon product pages or random timestamps) from items that haven't been
+     * verified by Cloud AI and don't have a user-enabled reminder.
+     */
+    suspend fun pruneFalseHeuristicDeadlines() = withContext(Dispatchers.IO) {
+        val allActive = dao.getAllActiveOnce()
+        allActive.forEach { item ->
+            if (item.expirationDateMillis != null && !item.aiIndexed && !item.reminderEnabled) {
+                val combined = "${item.displayName}\n${item.ocrText}".trim()
+                val lower = combined.lowercase(java.util.Locale.US)
+                val (validExpiry, validLabel) = heuristicAnalyzer.extractExpiration(
+                    originalText = combined,
+                    lower = lower,
+                    category = item.categoryEnum,
+                    capturedAtMillis = item.capturedAtMillis
+                )
+                if (validExpiry == null) {
+                    dao.updateExpiration(item.id, null, null)
+                } else if (validExpiry != item.expirationDateMillis || validLabel != item.expirationLabel) {
+                    dao.updateExpiration(item.id, validExpiry, validLabel)
+                }
+            }
+        }
+    }
+
+    /**
+     * Computes SHA-256 content hashes lazily ONLY for items sharing an identical
+     * non-zero file size with at least one other item, enabling 100% accurate
+     * byte-identical duplicate detection without unnecessary disk I/O.
+     */
+    suspend fun computeExactHashesForSameSizeItems(items: List<ScreenshotEntity>): Map<Long, String> =
+        withContext(Dispatchers.IO) {
+            val sizeGroups = items
+                .filter { !it.isLocked && !it.isArchived && it.fileSizeBytes > 0L }
+                .groupBy { it.fileSizeBytes }
+                .values
+                .filter { it.size >= 2 }
+
+            if (sizeGroups.isEmpty()) return@withContext emptyMap()
+
+            val result = HashMap<Long, String>()
+            sizeGroups.forEach { group ->
+                group.forEach { item ->
+                    val cacheKey = "${item.id}:${item.fileSizeBytes}:${item.effectiveMediaUri}"
+                    val sha = sha256Cache[cacheKey]
+                        ?: PerceptualHasher.computeSha256(context, item.effectiveMediaUri)?.also {
+                            sha256Cache[cacheKey] = it
+                        }
+                    if (!sha.isNullOrBlank()) {
+                        result[item.id] = sha
+                    }
+                }
+            }
+            result
+        }
 
     fun setDetailBrowseIds(ids: List<Long>) {
         _detailBrowseIds.value = ids
@@ -1350,10 +1558,23 @@ class ScreenshotRepository(
                     displayName = current.displayName,
                     summary = resolvedSummary
                 ).isSensitive
+                // Trust Cloud AI deadline judgment; clear false heuristic deadlines unless user explicitly enabled a reminder
+                val resolvedExpiryMillis = when {
+                    aiRes.deadlineDateMillis != null -> aiRes.deadlineDateMillis
+                    current.reminderEnabled -> current.expirationDateMillis
+                    else -> null
+                }
+                val resolvedExpiryLabel = when {
+                    aiRes.deadlineDateMillis != null -> aiRes.deadlineLabel
+                    current.reminderEnabled -> current.expirationLabel
+                    else -> null
+                }
                 current.copy(
                     aiSummary = resolvedSummary,
-                    category = aiRes.category.name,
+                    category = aiRes.category,
                     tags = mergedTags.joinToString(", "),
+                    expirationDateMillis = resolvedExpiryMillis,
+                    expirationLabel = resolvedExpiryLabel,
                     analyzedByLlm = true,
                     aiIndexed = true,
                     isSensitive = sensitive || current.isSensitive
@@ -1408,12 +1629,22 @@ class ScreenshotRepository(
             displayName = current.displayName,
             summary = resolvedSummary
         ).isSensitive
+        val resolvedExpiryMillis = when {
+            parsed.deadlineDateMillis != null -> parsed.deadlineDateMillis
+            current.reminderEnabled -> current.expirationDateMillis
+            else -> null
+        }
+        val resolvedExpiryLabel = when {
+            parsed.deadlineDateMillis != null -> parsed.deadlineLabel
+            current.reminderEnabled -> current.expirationLabel
+            else -> null
+        }
         val lifespan = LifespanClassifier.classify(
             ocrText = current.ocrText,
             displayName = current.displayName,
             summary = resolvedSummary,
-            category = parsed.category,
-            detectedExpirationMillis = current.expirationDateMillis,
+            category = ScreenshotCategory.fromStored(parsed.category),
+            detectedExpirationMillis = resolvedExpiryMillis,
             capturedAtMillis = current.capturedAtMillis
         )
         val mergedTags = buildList {
@@ -1424,8 +1655,10 @@ class ScreenshotRepository(
 
         val updated = current.copy(
             aiSummary = resolvedSummary,
-            category = parsed.category.name,
+            category = parsed.category,
             tags = mergedTags.joinToString(", "),
+            expirationDateMillis = resolvedExpiryMillis,
+            expirationLabel = resolvedExpiryLabel,
             analyzedByLlm = true,
             aiIndexed = true,
             isSensitive = sensitive || current.isSensitive,
@@ -1803,6 +2036,10 @@ class ScreenshotRepository(
 
     suspend fun updateDynamicColor(enabled: Boolean) {
         preferences.setDynamicColorEnabled(enabled)
+    }
+
+    suspend fun updateFloatingBottomBarEnabled(enabled: Boolean) {
+        preferences.setFloatingBottomBarEnabled(enabled)
     }
 
     suspend fun updateTranslateWifiOnly(enabled: Boolean) {

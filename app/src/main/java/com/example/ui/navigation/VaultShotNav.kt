@@ -1,13 +1,29 @@
 package com.example.ui.navigation
 
+import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.asPaddingValues
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Lock
 import androidx.compose.material.icons.outlined.PhotoLibrary
@@ -21,19 +37,20 @@ import androidx.compose.material3.Badge
 import androidx.compose.material3.BadgedBox
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.NavigationBar
-import androidx.compose.material3.NavigationBarItem
-import androidx.compose.material3.NavigationBarItemDefaults
 import androidx.compose.material3.NavigationRail
 import androidx.compose.material3.NavigationRailItem
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.ripple
 import android.net.Uri
 import android.widget.Toast
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -42,12 +59,18 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
+import androidx.navigation.NavDestination
 import androidx.navigation.NavDestination.Companion.hasRoute
 import androidx.navigation.NavGraph.Companion.findStartDestination
 import androidx.navigation.compose.NavHost
@@ -96,6 +119,12 @@ import com.example.widget.WidgetDeepLinkRequest
 import com.example.widget.WidgetDeepLinkTarget
 import kotlinx.coroutines.launch
 import kotlinx.serialization.Serializable
+
+/**
+ * Extra bottom content padding provided to top-level screens when the floating
+ * bottom navigation pill overlays the scrolling gallery/lists.
+ */
+val LocalBottomNavContentPadding = compositionLocalOf<Dp> { 0.dp }
 
 @Serializable
 data object VaultRoute
@@ -356,83 +385,67 @@ fun VaultShotApp(
         return
     }
 
+    val settings by container.preferences.settingsFlow
+        .collectAsStateWithLifecycle(initialValue = com.example.data.preferences.VaultSettingsState())
+    val floatingBottomBar = settings.floatingBottomBarEnabled
+
     BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
         val useRail = maxWidth >= 600.dp
+        val showFloatingBar = !useRail && showChrome && floatingBottomBar
+        val showDockedBar = !useRail && showChrome && !floatingBottomBar
+        val navBarSystemBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
+        val overlayBottomPadding = if (showFloatingBar) navBarSystemBottom + 86.dp else 0.dp
 
-        Row(modifier = Modifier.fillMaxSize()) {
-            if (useRail && showChrome) {
-                NavigationRail(
-                    containerColor = MaterialTheme.colorScheme.surfaceContainerLow
-                ) {
-                    TOP_LEVEL_DESTINATIONS.forEach { dest ->
-                        val selected = currentDestination?.hasRoute(dest.route::class) == true
-                        NavigationRailItem(
-                            selected = selected,
-                            onClick = { navigateTopLevel(dest.route) },
-                            icon = {
-                                NavItemIcon(
-                                    dest = dest,
-                                    selected = selected,
-                                    upcomingCount = upcomingCount
-                                )
-                            },
-                            label = { Text(dest.label) },
-                            modifier = Modifier.testTag(dest.testTag)
-                        )
-                    }
-                }
-            }
-
-            Scaffold(
-                modifier = Modifier.weight(1f),
-                contentWindowInsets = WindowInsets(0, 0, 0, 0),
-                bottomBar = {
-                    if (!useRail && showChrome) {
-                        NavigationBar(
-                            containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
-                            tonalElevation = 4.dp
-                        ) {
-                            TOP_LEVEL_DESTINATIONS.forEach { dest ->
-                                val selected = currentDestination?.hasRoute(dest.route::class) == true
-                                NavigationBarItem(
-                                    selected = selected,
-                                    onClick = { navigateTopLevel(dest.route) },
-                                    icon = {
-                                        NavItemIcon(
-                                            dest = dest,
-                                            selected = selected,
-                                            upcomingCount = upcomingCount
-                                        )
-                                    },
-                                    label = {
-                                        Text(
-                                            text = dest.label,
-                                            style = MaterialTheme.typography.labelMedium
-                                        )
-                                    },
-                                    colors = NavigationBarItemDefaults.colors(
-                                        selectedIconColor = MaterialTheme.colorScheme.onPrimaryContainer,
-                                        selectedTextColor = MaterialTheme.colorScheme.primary,
-                                        indicatorColor = MaterialTheme.colorScheme.primaryContainer,
-                                        unselectedIconColor = MaterialTheme.colorScheme.onSurfaceVariant,
-                                        unselectedTextColor = MaterialTheme.colorScheme.onSurfaceVariant
-                                    ),
-                                    modifier = Modifier.testTag(dest.testTag)
-                                )
-                            }
+        CompositionLocalProvider(LocalBottomNavContentPadding provides overlayBottomPadding) {
+            Row(modifier = Modifier.fillMaxSize()) {
+                if (useRail && showChrome) {
+                    NavigationRail(
+                        containerColor = MaterialTheme.colorScheme.surfaceContainerLow
+                    ) {
+                        TOP_LEVEL_DESTINATIONS.forEach { dest ->
+                            val selected = currentDestination?.hasRoute(dest.route::class) == true
+                            NavigationRailItem(
+                                selected = selected,
+                                onClick = { navigateTopLevel(dest.route) },
+                                icon = {
+                                    NavItemIcon(
+                                        dest = dest,
+                                        selected = selected,
+                                        upcomingCount = upcomingCount
+                                    )
+                                },
+                                label = { Text(dest.label) },
+                                modifier = Modifier.testTag(dest.testTag)
+                            )
                         }
                     }
                 }
-            ) { innerPadding ->
-                NavHost(
-                    navController = navController,
-                    startDestination = VaultRoute,
-                    enterTransition = { fadeIn() },
-                    exitTransition = { fadeOut() },
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .padding(innerPadding)
-                ) {
+
+                Box(modifier = Modifier.weight(1f)) {
+                    Scaffold(
+                        modifier = Modifier.fillMaxSize(),
+                        contentWindowInsets = WindowInsets(0, 0, 0, 0),
+                        bottomBar = {
+                            if (showDockedBar) {
+                                CompactVaultBottomBar(
+                                    destinations = TOP_LEVEL_DESTINATIONS,
+                                    currentDestination = currentDestination,
+                                    upcomingCount = upcomingCount,
+                                    floating = false,
+                                    onNavigate = { navigateTopLevel(it) }
+                                )
+                            }
+                        }
+                    ) { innerPadding ->
+                        NavHost(
+                            navController = navController,
+                            startDestination = VaultRoute,
+                            enterTransition = { fadeIn() },
+                            exitTransition = { fadeOut() },
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .padding(innerPadding)
+                        ) {
                     composable<VaultRoute> {
                         val vm: VaultViewModel = viewModel(
                             factory = VaultViewModel.Factory(container.repository)
@@ -706,6 +719,22 @@ fun VaultShotApp(
                         )
                     }
                 }
+                    }
+
+                    if (showFloatingBar) {
+                        CompactVaultBottomBar(
+                            destinations = TOP_LEVEL_DESTINATIONS,
+                            currentDestination = currentDestination,
+                            upcomingCount = upcomingCount,
+                            floating = true,
+                            onNavigate = { navigateTopLevel(it) },
+                            modifier = Modifier
+                                .align(Alignment.BottomCenter)
+                                .navigationBarsPadding()
+                                .padding(horizontal = 20.dp, vertical = 10.dp)
+                        )
+                    }
+                }
             }
         }
 
@@ -776,12 +805,142 @@ fun VaultShotApp(
 }
 
 @Composable
+private fun CompactVaultBottomBar(
+    destinations: List<TopLevelDestination>,
+    currentDestination: NavDestination?,
+    upcomingCount: Int,
+    floating: Boolean,
+    onNavigate: (Any) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val barShape = if (floating) {
+        RoundedCornerShape(999.dp)
+    } else {
+        RoundedCornerShape(topStart = 22.dp, topEnd = 22.dp)
+    }
+
+    val containerColor = if (floating) {
+        MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.96f)
+    } else {
+        MaterialTheme.colorScheme.surfaceContainerLow
+    }
+
+    val borderStroke = BorderStroke(
+        width = if (floating) 1.dp else 0.75.dp,
+        color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = if (floating) 0.55f else 0.4f)
+    )
+
+    Surface(
+        shape = barShape,
+        color = containerColor,
+        border = borderStroke,
+        shadowElevation = if (floating) 10.dp else 0.dp,
+        tonalElevation = if (floating) 4.dp else 3.dp,
+        modifier = modifier
+            .then(
+                if (floating) {
+                    Modifier.widthIn(max = 420.dp).fillMaxWidth()
+                } else {
+                    Modifier.fillMaxWidth()
+                }
+            )
+            .testTag(if (floating) "floating_bottom_nav_bar" else "docked_bottom_nav_bar")
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .then(if (!floating) Modifier.navigationBarsPadding() else Modifier)
+                .padding(horizontal = if (floating) 8.dp else 10.dp, vertical = 5.dp),
+            horizontalArrangement = Arrangement.SpaceEvenly,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            destinations.forEach { dest ->
+                val selected = currentDestination?.hasRoute(dest.route::class) == true
+                val pillColor by animateColorAsState(
+                    targetValue = if (selected) {
+                        MaterialTheme.colorScheme.primaryContainer
+                    } else {
+                        Color.Transparent
+                    },
+                    label = "nav_pill_color"
+                )
+                val iconTint by animateColorAsState(
+                    targetValue = if (selected) {
+                        MaterialTheme.colorScheme.onPrimaryContainer
+                    } else {
+                        MaterialTheme.colorScheme.onSurfaceVariant
+                    },
+                    label = "nav_icon_tint"
+                )
+                val labelColor by animateColorAsState(
+                    targetValue = if (selected) {
+                        MaterialTheme.colorScheme.primary
+                    } else {
+                        MaterialTheme.colorScheme.onSurfaceVariant
+                    },
+                    label = "nav_label_color"
+                )
+
+                val interactionSource = remember { MutableInteractionSource() }
+
+                Box(
+                    contentAlignment = Alignment.Center,
+                    modifier = Modifier
+                        .weight(1f)
+                        .defaultMinSize(minHeight = 48.dp)
+                        .clip(RoundedCornerShape(999.dp))
+                        .clickable(
+                            interactionSource = interactionSource,
+                            indication = ripple(bounded = true),
+                            onClick = { onNavigate(dest.route) }
+                        )
+                        .padding(vertical = 3.dp)
+                        .testTag(dest.testTag)
+                ) {
+                    Column(
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(2.dp)
+                    ) {
+                        Box(
+                            contentAlignment = Alignment.Center,
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(999.dp))
+                                .background(pillColor)
+                                .padding(horizontal = 14.dp, vertical = 4.dp)
+                        ) {
+                            NavItemIcon(
+                                dest = dest,
+                                selected = selected,
+                                upcomingCount = upcomingCount,
+                                tint = iconTint
+                            )
+                        }
+                        Text(
+                            text = dest.label,
+                            style = MaterialTheme.typography.labelSmall.copy(
+                                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium
+                            ),
+                            color = labelColor,
+                            maxLines = 1,
+                            softWrap = false,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
 private fun NavItemIcon(
     dest: TopLevelDestination,
     selected: Boolean,
-    upcomingCount: Int
+    upcomingCount: Int,
+    tint: Color = Color.Unspecified
 ) {
     val icon = if (selected) dest.selectedIcon else dest.unselectedIcon
+    val iconModifier = Modifier.size(20.dp)
     if (dest.route == ExpiringRoute && upcomingCount > 0) {
         BadgedBox(
             badge = {
@@ -793,9 +952,17 @@ private fun NavItemIcon(
                 }
             }
         ) {
-            Icon(imageVector = icon, contentDescription = dest.label)
+            if (tint != Color.Unspecified) {
+                Icon(imageVector = icon, contentDescription = dest.label, tint = tint, modifier = iconModifier)
+            } else {
+                Icon(imageVector = icon, contentDescription = dest.label, modifier = iconModifier)
+            }
         }
     } else {
-        Icon(imageVector = icon, contentDescription = dest.label)
+        if (tint != Color.Unspecified) {
+            Icon(imageVector = icon, contentDescription = dest.label, tint = tint, modifier = iconModifier)
+        } else {
+            Icon(imageVector = icon, contentDescription = dest.label, modifier = iconModifier)
+        }
     }
 }

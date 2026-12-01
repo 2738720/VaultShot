@@ -122,8 +122,14 @@ interface ScreenshotDao {
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsert(entity: ScreenshotEntity): Long
 
+    @Insert(onConflict = OnConflictStrategy.IGNORE)
+    suspend fun insertAllIgnore(entities: List<ScreenshotEntity>): List<Long>
+
     @Update
     suspend fun update(entity: ScreenshotEntity)
+
+    @Query("UPDATE screenshots SET expiration_date_millis = :expirationDateMillis, expiration_label = :expirationLabel WHERE id = :id")
+    suspend fun updateExpiration(id: Long, expirationDateMillis: Long?, expirationLabel: String?)
 
     @Query("UPDATE screenshots SET file_size_bytes = :sizeBytes WHERE id = :id")
     suspend fun updateFileSize(id: Long, sizeBytes: Long)

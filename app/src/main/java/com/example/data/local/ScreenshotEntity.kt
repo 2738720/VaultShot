@@ -80,6 +80,12 @@ data class ScreenshotEntity(
     val categoryEnum: ScreenshotCategory
         get() = ScreenshotCategory.fromStored(category)
 
+    val dynamicCategoryLabel: String?
+        get() = com.example.data.model.DynamicCategoryHelper.normalizeDisplayCategory(category)
+
+    val displayCategoryLabel: String
+        get() = com.example.data.model.DynamicCategoryHelper.displayLabel(category)
+
     val lifespanEnum: ItemLifespan
         get() = ItemLifespan.fromStored(lifespanType)
 

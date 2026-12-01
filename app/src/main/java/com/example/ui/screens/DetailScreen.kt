@@ -643,13 +643,15 @@ fun DetailScreen(
                         }
                     } else {
                         // Tappable Category chip
+                        val catAccent = com.example.data.model.DynamicCategoryHelper.accentColorFor(screenshot.category)
+                        val catIcon = com.example.data.model.DynamicCategoryHelper.iconFor(screenshot.category)
                         Surface(
                             onClick = { showCategoryDialog = true },
                             shape = RoundedCornerShape(999.dp),
                             color = Color(0xCC0D131F),
                             border = BorderStroke(
                                 1.dp,
-                                screenshot.categoryEnum.accentColor.copy(alpha = 0.65f)
+                                catAccent.copy(alpha = 0.65f)
                             ),
                             modifier = Modifier
                                 .defaultMinSize(minHeight = 36.dp)
@@ -661,13 +663,13 @@ fun DetailScreen(
                                 horizontalArrangement = Arrangement.spacedBy(5.dp)
                             ) {
                                 Icon(
-                                    imageVector = screenshot.categoryEnum.icon,
+                                    imageVector = catIcon,
                                     contentDescription = null,
-                                    tint = screenshot.categoryEnum.accentColor,
+                                    tint = catAccent,
                                     modifier = Modifier.size(15.dp)
                                 )
                                 Text(
-                                    text = screenshot.categoryEnum.shortLabel,
+                                    text = screenshot.displayCategoryLabel,
                                     style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
                                     color = Color(0xFFF8FAFC),
                                     maxLines = 1,

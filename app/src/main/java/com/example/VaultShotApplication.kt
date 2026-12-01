@@ -63,6 +63,7 @@ class VaultShotApplication : Application() {
         ReminderScheduler.ensureChannel(this)
         MediaIndexWorker.ensureChannel(this)
         CloudAiIndexManager.ensureChannel(this)
+        container.repository.startMediaStoreObserver()
 
         appScope.launch {
             val settings = container.preferences.settingsFlow.first()
@@ -81,6 +82,10 @@ class VaultShotApplication : Application() {
                 requiresBatteryNotLow = settings.pauseOnLowBattery
             )
             container.repository.applyExpiredHandlingPolicy()
+            container.repository.pruneFalseHeuristicDeadlines()
+            if (setupCompleted) {
+                container.repository.syncNewMediaInstant()
+            }
         }
     }
 }

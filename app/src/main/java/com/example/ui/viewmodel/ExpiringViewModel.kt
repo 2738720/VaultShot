@@ -42,10 +42,14 @@ class ExpiringViewModel(
 
     private val snackbarMessage = MutableStateFlow<String?>(null)
     private val isScanningDuplicates = MutableStateFlow(false)
+    private val exactContentHashes = MutableStateFlow<Map<Long, String>>(emptyMap())
     private val attemptedHashIds = mutableSetOf<Long>()
     private val attemptedSizeIds = mutableSetOf<Long>()
 
     init {
+        viewModelScope.launch {
+            repository.pruneFalseHeuristicDeadlines()
+        }
         viewModelScope.launch {
             repository.cleanupCandidates.collect { candidates ->
                 val needSize = candidates.filter { it.fileSizeBytes <= 0L && it.id !in attemptedSizeIds }
@@ -72,6 +76,10 @@ class ExpiringViewModel(
                     attemptedSizeIds.addAll(needSize.map { it.id })
                     repository.backfillMissingFileSizes(needSize)
                 }
+                val exactMap = repository.computeExactHashesForSameSizeItems(items)
+                if (exactMap != exactContentHashes.value) {
+                    exactContentHashes.value = exactMap
+                }
             }
         }
     }
@@ -82,6 +90,7 @@ class ExpiringViewModel(
         repository.activeScreenshots,
         repository.settings,
         isScanningDuplicates,
+        exactContentHashes,
         snackbarMessage
     ) { values ->
         @Suppress("UNCHECKED_CAST")
@@ -92,7 +101,9 @@ class ExpiringViewModel(
         val activeItems = values[2] as List<ScreenshotEntity>
         val settings = values[3] as com.example.data.preferences.VaultSettingsState
         val scanningDups = values[4] as Boolean
-        val message = values[5] as String?
+        @Suppress("UNCHECKED_CAST")
+        val exactHashes = values[5] as Map<Long, String>
+        val message = values[6] as String?
 
         val now = System.currentTimeMillis()
         val upcoming = expiring
@@ -105,7 +116,10 @@ class ExpiringViewModel(
         val readyForCleanup = cleanupCandidates.filter { it.isReadyForCleanup(now) }
         val scheduledTemporary = cleanupCandidates.filter { !it.isReadyForCleanup(now) }
 
-        val duplicateGroups = DuplicateGroupFinder.findGroups(activeItems)
+        val duplicateGroups = DuplicateGroupFinder.findGroups(
+            items = activeItems,
+            exactContentHashes = exactHashes
+        )
         val duplicateExtras = duplicateGroups.sumOf { it.duplicateItems.size }
         val duplicateBytes = duplicateGroups.sumOf { it.reclaimableBytes }
 

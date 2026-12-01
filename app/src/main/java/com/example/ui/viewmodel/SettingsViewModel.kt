@@ -345,6 +345,12 @@ class SettingsViewModel(
         }
     }
 
+    fun setFloatingBottomBarEnabled(enabled: Boolean) {
+        viewModelScope.launch {
+            repository.updateFloatingBottomBarEnabled(enabled)
+        }
+    }
+
     fun setAutoCheckUpdates(enabled: Boolean) {
         viewModelScope.launch {
             repository.updateAutoCheckUpdates(enabled)

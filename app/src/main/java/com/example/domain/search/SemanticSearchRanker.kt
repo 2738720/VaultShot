@@ -70,7 +70,7 @@ object SemanticSearchRanker {
         val ocr = entity.ocrText.lowercase(Locale.US)
         val tags = entity.tags.lowercase(Locale.US)
         val note = entity.userNote.orEmpty().lowercase(Locale.US)
-        val category = entity.categoryEnum.displayName.lowercase(Locale.US)
+        val category = "${entity.displayCategoryLabel} ${entity.categoryEnum.displayName}".lowercase(Locale.US)
         val name = entity.displayName.lowercase(Locale.US)
         val dateText = entity.expirationDateMillis?.let {
             SimpleDateFormat("MMMM MMM dd yyyy", Locale.US).format(Date(it)).lowercase(Locale.US)

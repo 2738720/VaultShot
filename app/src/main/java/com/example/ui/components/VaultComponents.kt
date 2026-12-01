@@ -126,6 +126,50 @@ fun CategoryBadgePill(
 }
 
 @Composable
+fun DynamicCategoryBadgePill(
+    rawCategory: String,
+    modifier: Modifier = Modifier,
+    onDarkOverlay: Boolean = false
+) {
+    val label = com.example.data.model.DynamicCategoryHelper.normalizeDisplayCategory(rawCategory) ?: return
+    val accent = com.example.data.model.DynamicCategoryHelper.accentColorFor(label)
+    val bgColor = if (onDarkOverlay) {
+        Color(0xD60B101A)
+    } else {
+        accent.copy(alpha = 0.16f)
+    }
+    val borderColor = accent.copy(alpha = if (onDarkOverlay) 0.55f else 0.4f)
+    val contentColor = if (onDarkOverlay) Color(0xFFF8FAFC) else accent
+
+    Surface(
+        modifier = modifier,
+        shape = RoundedCornerShape(999.dp),
+        color = bgColor,
+        border = BorderStroke(0.75.dp, borderColor)
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(5.dp)
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(6.dp)
+                    .clip(CircleShape)
+                    .background(accent)
+            )
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                color = contentColor,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
+    }
+}
+
+@Composable
 fun CountdownPill(
     badge: CountdownBadge,
     modifier: Modifier = Modifier,

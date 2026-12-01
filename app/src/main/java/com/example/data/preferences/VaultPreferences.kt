@@ -120,6 +120,7 @@ data class VaultSettingsState(
     val defaultReminderLeadHours: Int = 24,
     val darkModeEnabled: Boolean = true,
     val dynamicColorEnabled: Boolean = false,
+    val floatingBottomBarEnabled: Boolean = true,
     val lastScanMillis: Long = 0L,
     val translateWifiOnly: Boolean = false,
     val useMonitoredFolders: Boolean = false,
@@ -183,6 +184,7 @@ class VaultPreferences(private val context: Context) {
         val REMINDER_LEAD_HOURS = intPreferencesKey("default_reminder_lead_hours")
         val DARK_MODE = booleanPreferencesKey("dark_mode_enabled")
         val DYNAMIC_COLOR = booleanPreferencesKey("dynamic_color_enabled")
+        val FLOATING_BOTTOM_BAR = booleanPreferencesKey("floating_bottom_bar_enabled")
         val LAST_SCAN_MILLIS = longPreferencesKey("last_scan_millis")
         val TRANSLATE_WIFI_ONLY = booleanPreferencesKey("translate_wifi_only")
         val USE_MONITORED_FOLDERS = booleanPreferencesKey("use_monitored_folders")
@@ -234,6 +236,7 @@ class VaultPreferences(private val context: Context) {
             defaultReminderLeadHours = prefs[Keys.REMINDER_LEAD_HOURS] ?: 24,
             darkModeEnabled = prefs[Keys.DARK_MODE] ?: true,
             dynamicColorEnabled = prefs[Keys.DYNAMIC_COLOR] ?: false,
+            floatingBottomBarEnabled = prefs[Keys.FLOATING_BOTTOM_BAR] ?: true,
             lastScanMillis = prefs[Keys.LAST_SCAN_MILLIS] ?: 0L,
             translateWifiOnly = prefs[Keys.TRANSLATE_WIFI_ONLY] ?: false,
             useMonitoredFolders = prefs[Keys.USE_MONITORED_FOLDERS] ?: false,
@@ -307,6 +310,10 @@ class VaultPreferences(private val context: Context) {
 
     suspend fun setDynamicColorEnabled(enabled: Boolean) {
         context.vaultDataStore.edit { it[Keys.DYNAMIC_COLOR] = enabled }
+    }
+
+    suspend fun setFloatingBottomBarEnabled(enabled: Boolean) {
+        context.vaultDataStore.edit { it[Keys.FLOATING_BOTTOM_BAR] = enabled }
     }
 
     suspend fun setLastScanMillis(millis: Long) {
