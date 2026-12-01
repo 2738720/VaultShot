@@ -36,6 +36,11 @@ object DateFormatters {
         return SimpleDateFormat("MMM d, yyyy", Locale.US).format(Date(millis))
     }
 
+    fun formatMonthYear(millis: Long): String {
+        if (millis <= 0L) return ""
+        return SimpleDateFormat("MMM yyyy", Locale.getDefault()).format(Date(millis))
+    }
+
     fun formatTimestamp(millis: Long): String {
         if (millis <= 0L) return "Never"
         return SimpleDateFormat("MMM d • h:mm a", Locale.US).format(Date(millis))

@@ -1,5 +1,6 @@
 ## What's New
 
+- **Fast-scroll timeline scrubber:** Drag the right-edge thumb to fly through hundreds or thousands of photos with a floating Month/Year date bubble and subtle haptic ticks as you cross each month.
 - **Instant gallery sync:** New photos and screenshots now pop into your gallery right away without waiting on OCR or Cloud AI indexing.
 - **Cleaner top header and pinned "+" button:** Removed the extra badges and subtitle clutter so your photos start higher on screen, and pinned the new collection "+" button right onto the categories bar.
 - **Compact floating bottom bar:** Slimmed down the bottom nav into a rounded pill that floats over your gallery, plus a new "Floating Bottom Bar" switch in Settings -> Appearance if you prefer it docked.

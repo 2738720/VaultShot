@@ -35,11 +35,13 @@ import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.staggeredgrid.LazyVerticalStaggeredGrid
 import androidx.compose.foundation.lazy.staggeredgrid.StaggeredGridCells
 import androidx.compose.foundation.lazy.staggeredgrid.StaggeredGridItemSpan
 import androidx.compose.foundation.lazy.staggeredgrid.items
+import androidx.compose.foundation.lazy.staggeredgrid.rememberLazyStaggeredGridState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -144,6 +146,7 @@ import com.example.ui.components.CollectionVisuals
 import com.example.ui.components.CountdownPill
 import com.example.ui.components.DynamicCategoryBadgePill
 import com.example.ui.components.ExportSelectionSheet
+import com.example.ui.components.GalleryFastScroller
 import com.example.ui.components.GuidedAiSetupBottomSheet
 import com.example.ui.components.IndexingBanner
 import com.example.ui.navigation.LocalBottomNavContentPadding
@@ -1153,13 +1156,24 @@ fun VaultScreen(
                         uiState.searchQuery.isBlank() &&
                         uiState.isAllSelected &&
                         !uiState.isMultiSelectMode
+                    val headerItemCount = if (showOnThisDay) 1 else 0
+                    val fastScrollDateLabel: (Int) -> String = remember(uiState.screenshots) {
+                        { index ->
+                            uiState.screenshots.getOrNull(index)
+                                ?.capturedAtMillis
+                                ?.let { DateFormatters.formatMonthYear(it) }
+                                .orEmpty()
+                        }
+                    }
 
                     BoxWithConstraints(modifier = Modifier.weight(1f)) {
                         val isWide = maxWidth >= 680.dp
                         when (currentLayout) {
                             VaultGridLayout.MASONRY_2 -> {
                                 val columns = if (isWide) 3 else 2
+                                val masonryGridState = rememberLazyStaggeredGridState()
                                 LazyVerticalStaggeredGrid(
+                                    state = masonryGridState,
                                     columns = StaggeredGridCells.Fixed(columns),
                                     contentPadding = PaddingValues(
                                         start = 16.dp,
@@ -1205,11 +1219,21 @@ fun VaultScreen(
                                         )
                                     }
                                 }
+                                GalleryFastScroller(
+                                    staggeredGridState = masonryGridState,
+                                    itemCount = uiState.screenshots.size,
+                                    headerItemCount = headerItemCount,
+                                    labelForPhotoIndex = fastScrollDateLabel,
+                                    topInsetPadding = 8.dp,
+                                    bottomInsetPadding = 12.dp + bottomNavPadding
+                                )
                             }
 
                             VaultGridLayout.COMFORTABLE_3 -> {
                                 val columns = if (isWide) 4 else 3
+                                val comfortableGridState = rememberLazyGridState()
                                 LazyVerticalGrid(
+                                    state = comfortableGridState,
                                     columns = GridCells.Fixed(columns),
                                     contentPadding = PaddingValues(
                                         start = 10.dp,
@@ -1257,11 +1281,21 @@ fun VaultScreen(
                                         )
                                     }
                                 }
+                                GalleryFastScroller(
+                                    gridState = comfortableGridState,
+                                    itemCount = uiState.screenshots.size,
+                                    headerItemCount = headerItemCount,
+                                    labelForPhotoIndex = fastScrollDateLabel,
+                                    topInsetPadding = 8.dp,
+                                    bottomInsetPadding = 12.dp + bottomNavPadding
+                                )
                             }
 
                             VaultGridLayout.COMPACT_4 -> {
                                 val columns = if (isWide) 6 else 4
+                                val compactGridState = rememberLazyGridState()
                                 LazyVerticalGrid(
+                                    state = compactGridState,
                                     columns = GridCells.Fixed(columns),
                                     contentPadding = PaddingValues(
                                         start = 2.dp,
@@ -1309,6 +1343,14 @@ fun VaultScreen(
                                         )
                                     }
                                 }
+                                GalleryFastScroller(
+                                    gridState = compactGridState,
+                                    itemCount = uiState.screenshots.size,
+                                    headerItemCount = headerItemCount,
+                                    labelForPhotoIndex = fastScrollDateLabel,
+                                    topInsetPadding = 6.dp,
+                                    bottomInsetPadding = 12.dp + bottomNavPadding
+                                )
                             }
                         }
                     }
