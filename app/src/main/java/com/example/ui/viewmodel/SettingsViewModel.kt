@@ -1,18 +1,20 @@
 package com.example.ui.viewmodel
 
-import android.net.Uri
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
 import androidx.work.WorkInfo
+import com.example.data.preferences.AiProviderMode
 import com.example.data.preferences.BackgroundIndexFrequency
 import com.example.data.preferences.ExpiredHandlingMode
+import com.example.data.preferences.OtherAiProviderPreset
 import com.example.data.preferences.VaultSettingsState
 import com.example.data.repository.IndexingProgress
 import com.example.data.repository.ScreenshotRepository
-import com.example.domain.ai.ModelStatus
+import com.example.domain.ai.CloudAiConfig
 import com.example.domain.translate.OnDeviceTranslateEngine
 import com.example.domain.update.GitHubUpdateManager
+import com.example.domain.worker.CloudAiIndexStatus
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -22,32 +24,36 @@ import kotlinx.coroutines.launch
 
 data class SettingsUiState(
     val settings: VaultSettingsState = VaultSettingsState(),
-    val modelStatus: ModelStatus = ModelStatus.NOT_INSTALLED,
-    val loadedModelName: String? = null,
-    val modelStatusMessage: String? = null,
-    val isImportingModel: Boolean = false,
     val indexingProgress: IndexingProgress = IndexingProgress(),
+    val cloudAiIndexStatus: CloudAiIndexStatus = CloudAiIndexStatus(),
     val totalIndexedCount: Int = 0,
+    val aiIndexedCount: Int = 0,
     val archivedCount: Int = 0,
+    val hasInpaintingModel: Boolean = false,
     val hasMediaPermission: Boolean = false,
     val hasVideoPermission: Boolean = false,
     val installedTranslateLanguagesCount: Int = 0,
     val isCheckingForUpdates: Boolean = false,
     val snackbarMessage: String? = null
-)
+) {
+    val unindexedAiCount: Int
+        get() = (totalIndexedCount - aiIndexedCount).coerceAtLeast(0)
+}
 
 class SettingsViewModel(
     private val repository: ScreenshotRepository,
     private val updateManager: GitHubUpdateManager
 ) : ViewModel() {
 
-    private val isImportingModel = MutableStateFlow(false)
     private val snackbarMessage = MutableStateFlow<String?>(null)
     private val permissionRefreshTrigger = MutableStateFlow(0)
     private val installedTranslateLanguagesCount = MutableStateFlow(0)
 
     init {
         refreshInstalledTranslateLanguages()
+        viewModelScope.launch {
+            repository.refreshDownloadedModels()
+        }
         viewModelScope.launch {
             updateManager.statusMessages.collect { message ->
                 snackbarMessage.value = message
@@ -82,43 +88,55 @@ class SettingsViewModel(
         }
     }
 
+    private val countsBundleFlow = combine(
+        repository.activeMediaCount,
+        repository.aiIndexedCount,
+        repository.archivedScreenshots,
+        repository.downloadedModels
+    ) { activeCount, aiIndexed, archived, downloadedModels ->
+        CountsBundle(
+            activeCount = activeCount,
+            aiIndexedCount = aiIndexed,
+            archivedCount = archived.size,
+            hasInpaintingModel = downloadedModels.containsKey(
+                com.example.domain.models.ModelCatalog.LAMA_DILATED_INPAINTING.fileName
+            )
+        )
+    }
+
+    private data class CountsBundle(
+        val activeCount: Int,
+        val aiIndexedCount: Int,
+        val archivedCount: Int,
+        val hasInpaintingModel: Boolean
+    )
+
     val uiState: StateFlow<SettingsUiState> = combine(
         repository.settings,
-        repository.aiAnalyzer.modelStatus,
-        repository.aiAnalyzer.loadedModelName,
-        repository.aiAnalyzer.statusMessage,
-        isImportingModel,
         repository.indexingProgress,
-        repository.activeScreenshots,
-        repository.archivedScreenshots,
+        repository.cloudAiIndexStatus,
+        countsBundleFlow,
         permissionRefreshTrigger,
         installedTranslateLanguagesCount,
         updateManager.isChecking,
         snackbarMessage
     ) { values ->
         val settings = values[0] as VaultSettingsState
-        val status = values[1] as ModelStatus
-        val modelName = values[2] as String?
-        val statusMsg = values[3] as String?
-        val importing = values[4] as Boolean
-        val progress = values[5] as IndexingProgress
-        @Suppress("UNCHECKED_CAST")
-        val active = values[6] as List<*>
-        @Suppress("UNCHECKED_CAST")
-        val archived = values[7] as List<*>
-        val translatePackCount = values[9] as Int
-        val checkingUpdates = values[10] as Boolean
-        val message = values[11] as String?
+        val progress = values[1] as IndexingProgress
+        val cloudAiStatus = values[2] as CloudAiIndexStatus
+        val counts = values[3] as CountsBundle
+        val translatePackCount = values[5] as Int
+        val checkingUpdates = values[6] as Boolean
+        val message = values[7] as String?
 
         SettingsUiState(
             settings = settings,
-            modelStatus = status,
-            loadedModelName = modelName ?: settings.installedModelName,
-            modelStatusMessage = statusMsg,
-            isImportingModel = importing,
             indexingProgress = progress,
-            totalIndexedCount = active.size,
-            archivedCount = archived.size,
+            cloudAiIndexStatus = cloudAiStatus,
+            totalIndexedCount = counts.activeCount,
+            aiIndexedCount = counts.aiIndexedCount,
+            archivedCount = counts.archivedCount,
+            hasInpaintingModel = counts.hasInpaintingModel,
             hasMediaPermission = repository.hasPermissionForEnabledSources(settings),
             hasVideoPermission = repository.hasVideoPermission(),
             installedTranslateLanguagesCount = translatePackCount,
@@ -140,6 +158,70 @@ class SettingsViewModel(
             installedTranslateLanguagesCount.value =
                 OnDeviceTranslateEngine.getDownloadedLanguageCodes().size
         }
+    }
+
+    suspend fun testAndSaveCloudAi(config: CloudAiConfig): Result<String> {
+        val result = repository.testCloudAiConnection(config)
+        if (result.isSuccess) {
+            repository.saveCloudAiConfiguration(
+                mode = config.mode,
+                otherPreset = config.otherPreset,
+                apiKey = config.apiKey,
+                verified = true,
+                indexingModel = config.effectiveIndexingModel,
+                askModel = config.effectiveAskModel,
+                customBaseUrl = config.customBaseUrl
+            )
+            snackbarMessage.value = "Connected to ${config.providerDisplayLabel}!"
+        }
+        return result
+    }
+
+    suspend fun saveOfflineOnlyAi() {
+        val current = uiState.value.settings
+        repository.saveCloudAiConfiguration(
+            mode = AiProviderMode.OFFLINE_ONLY,
+            otherPreset = current.otherAiProviderPreset,
+            apiKey = current.aiApiKey,
+            verified = false,
+            indexingModel = current.aiIndexingModel,
+            askModel = current.aiAskModel,
+            customBaseUrl = current.aiCustomBaseUrl
+        )
+        snackbarMessage.value = "Switched to 100% Offline Only mode"
+    }
+
+    fun setSmartAiIndexingEnabled(enabled: Boolean) {
+        viewModelScope.launch {
+            repository.updateSmartAiIndexingEnabled(enabled)
+            if (!enabled) {
+                snackbarMessage.value = "Smart AI Indexing turned off"
+            }
+        }
+    }
+
+    fun startCloudAiIndexing() {
+        viewModelScope.launch {
+            val state = uiState.value
+            if (!state.settings.isCloudAiConfigured) {
+                snackbarMessage.value = "Connect an AI API key above first"
+                return@launch
+            }
+            if (state.unindexedAiCount == 0) {
+                snackbarMessage.value = "All ${state.totalIndexedCount} photos are already AI indexed"
+                return@launch
+            }
+            if (!state.settings.smartAiIndexingEnabled) {
+                repository.updateSmartAiIndexingEnabled(true)
+            }
+            repository.startCloudAiIndexing()
+            snackbarMessage.value = "Smart AI Indexing started in background…"
+        }
+    }
+
+    fun cancelCloudAiIndexing() {
+        repository.cancelCloudAiIndexing()
+        snackbarMessage.value = "Smart AI Indexing paused"
     }
 
     fun setIndexScreenshots(enabled: Boolean) {
@@ -258,50 +340,6 @@ class SettingsViewModel(
 
     fun checkForUpdatesManually() {
         updateManager.checkForUpdateManually()
-    }
-
-    fun importLocalModel(uri: Uri) {
-        viewModelScope.launch {
-            isImportingModel.value = true
-            try {
-                val result = repository.importAndLoadModelFromUri(uri)
-                snackbarMessage.value = result.fold(
-                    onSuccess = { name -> "LiteRT-LM model ready: $name" },
-                    onFailure = { err ->
-                        "Model saved, but init failed (${err.message ?: "check format"}). Heuristic NLP remains active."
-                    }
-                )
-            } finally {
-                isImportingModel.value = false
-            }
-        }
-    }
-
-    fun removeLocalModel() {
-        viewModelScope.launch {
-            repository.removeInstalledModel()
-            snackbarMessage.value = "Removed local .litertlm model"
-        }
-    }
-
-    fun reindexLibraryWithActiveModel() {
-        viewModelScope.launch {
-            if (uiState.value.indexingProgress.isRunning) return@launch
-            if (uiState.value.modelStatus != ModelStatus.READY) {
-                snackbarMessage.value = "Download and activate a local AI model first"
-                return@launch
-            }
-            if (uiState.value.totalIndexedCount == 0) {
-                snackbarMessage.value = "No indexed items in your vault yet"
-                return@launch
-            }
-            val count = repository.reindexLibraryWithActiveModel()
-            snackbarMessage.value = if (count > 0) {
-                "Re-indexed $count item${if (count == 1) "" else "s"} with local AI"
-            } else {
-                "Nothing to re-index"
-            }
-        }
     }
 
     fun cancelIndexing() {

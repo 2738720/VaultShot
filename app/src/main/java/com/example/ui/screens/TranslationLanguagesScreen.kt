@@ -29,7 +29,9 @@ import androidx.compose.material.icons.rounded.Info
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Storage
+import androidx.compose.material.icons.rounded.WarningAmber
 import androidx.compose.material.icons.rounded.Wifi
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -41,6 +43,7 @@ import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -267,6 +270,29 @@ fun TranslationLanguagesScreen(
                 .align(Alignment.BottomCenter)
                 .navigationBarsPadding()
                 .padding(bottom = 12.dp)
+        )
+    }
+
+    uiState.timeoutDialogMessage?.let { dialogMsg ->
+        AlertDialog(
+            onDismissRequest = { viewModel.dismissTimeoutDialog() },
+            icon = {
+                Icon(
+                    imageVector = Icons.Rounded.WarningAmber,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.tertiary
+                )
+            },
+            title = { Text("Download Timed Out") },
+            text = { Text(dialogMsg) },
+            confirmButton = {
+                TextButton(
+                    onClick = { viewModel.dismissTimeoutDialog() },
+                    modifier = Modifier.testTag("translation_timeout_ok_button")
+                ) {
+                    Text("OK")
+                }
+            }
         )
     }
 }

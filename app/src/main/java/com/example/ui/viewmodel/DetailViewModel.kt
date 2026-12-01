@@ -9,10 +9,12 @@ import com.example.data.local.CustomCollectionEntity
 import com.example.data.local.ScreenshotEntity
 import com.example.data.model.QuickAction
 import com.example.data.model.ScreenshotCategory
+import com.example.data.preferences.AiProviderMode
+import com.example.data.preferences.OtherAiProviderPreset
 import com.example.data.preferences.VaultSettingsState
 import com.example.data.repository.ScreenshotRepository
 import com.example.domain.ai.AskImageMessage
-import com.example.domain.ai.ModelStatus
+import com.example.domain.ai.CloudAiConfig
 import com.example.domain.ai.QuickActionExtractor
 import com.example.domain.cleanup.SelfDestructPreset
 import com.example.domain.live.BarcodePassScanner
@@ -44,14 +46,17 @@ data class DetailUiState(
     val lockboxAutoPromptEnabled: Boolean = true,
     val isReanalyzing: Boolean = false,
     val isLockboxBusy: Boolean = false,
-    val modelStatus: ModelStatus = ModelStatus.NOT_INSTALLED,
+    val settings: VaultSettingsState = VaultSettingsState(),
     val askMessages: List<AskImageMessage> = emptyList(),
     val isAskingAi: Boolean = false,
     val customCollections: List<CustomCollectionEntity> = emptyList(),
     val assignedCollectionIds: Set<Long> = emptySet(),
     val snackbarMessage: String? = null,
     val shouldNavigateBack: Boolean = false
-)
+) {
+    val isCloudAiConfigured: Boolean get() = settings.isCloudAiConfigured
+    val aiProviderLabel: String get() = settings.aiProviderDisplayLabel
+}
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class DetailViewModel(
@@ -175,7 +180,6 @@ class DetailViewModel(
         repository.settings,
         isReanalyzing,
         isLockboxBusy,
-        repository.aiAnalyzer.modelStatus,
         barcodePass,
         askStateFlow,
         collectionsStateFlow,
@@ -189,14 +193,13 @@ class DetailViewModel(
         val settings = values[3] as VaultSettingsState
         val reanalyzing = values[4] as Boolean
         val lockboxBusy = values[5] as Boolean
-        val modelStatus = values[6] as ModelStatus
-        val pass = values[7] as DetectedBarcodePass?
+        val pass = values[6] as DetectedBarcodePass?
         @Suppress("UNCHECKED_CAST")
-        val askPair = values[8] as Pair<List<AskImageMessage>, Boolean>
+        val askPair = values[7] as Pair<List<AskImageMessage>, Boolean>
         @Suppress("UNCHECKED_CAST")
-        val collectionsPair = values[9] as Pair<List<CustomCollectionEntity>, Set<Long>>
-        val message = values[10] as String?
-        val navBack = values[11] as Boolean
+        val collectionsPair = values[8] as Pair<List<CustomCollectionEntity>, Set<Long>>
+        val message = values[9] as String?
+        val navBack = values[10] as Boolean
 
         val entity = items.firstOrNull { it.id == currentId } ?: directEntity ?: items.firstOrNull()
         val resolvedId = entity?.id ?: currentId
@@ -227,7 +230,7 @@ class DetailViewModel(
             lockboxAutoPromptEnabled = settings.lockboxAutoPromptEnabled,
             isReanalyzing = reanalyzing,
             isLockboxBusy = lockboxBusy,
-            modelStatus = modelStatus,
+            settings = settings,
             askMessages = askPair.first,
             isAskingAi = askPair.second,
             customCollections = collectionsPair.first,
@@ -316,7 +319,7 @@ class DetailViewModel(
                         }
                     },
                     onFailure = { err ->
-                        val errorText = err.message ?: "Could not generate an answer on-device."
+                        val errorText = err.message ?: "Could not generate an answer."
                         askMessagesByItemId.update { current ->
                             val existing = current[targetId].orEmpty()
                             current + (
@@ -477,7 +480,7 @@ class DetailViewModel(
     }
 
     /**
-     * Explicit 1-tap on-demand AI summary generation (runs LiteRT-LM only when requested by user).
+     * Explicit 1-tap on-demand AI summary generation using the user's configured Cloud AI key.
      */
     fun generateAiSummary() {
         val targetId = uiState.value.screenshot?.id ?: return
@@ -485,16 +488,49 @@ class DetailViewModel(
         viewModelScope.launch {
             isReanalyzing.value = true
             try {
-                repository.reanalyzeScreenshot(targetId)
-                snackbarMessage.value = if (repository.aiAnalyzer.modelStatus.value == ModelStatus.READY) {
-                    "Summary updated with local AI"
-                } else {
-                    "Refreshed with local rules (install a model in Settings for AI summaries)"
-                }
+                val result = repository.reanalyzeScreenshot(targetId)
+                result.fold(
+                    onSuccess = {
+                        snackbarMessage.value = "Summary updated with ${uiState.value.aiProviderLabel}"
+                    },
+                    onFailure = { err ->
+                        snackbarMessage.value = err.message ?: "Could not generate AI summary"
+                    }
+                )
             } finally {
                 isReanalyzing.value = false
             }
         }
+    }
+
+    suspend fun testAndSaveCloudAi(config: CloudAiConfig): Result<String> {
+        val result = repository.testCloudAiConnection(config)
+        if (result.isSuccess) {
+            repository.saveCloudAiConfiguration(
+                mode = config.mode,
+                otherPreset = config.otherPreset,
+                apiKey = config.apiKey,
+                verified = true,
+                indexingModel = config.indexingModel,
+                askModel = config.askModel,
+                customBaseUrl = config.customBaseUrl
+            )
+            snackbarMessage.value = "Connected! Ready to use AI."
+        }
+        return result
+    }
+
+    suspend fun saveOfflineOnlyAi() {
+        repository.saveCloudAiConfiguration(
+            mode = AiProviderMode.OFFLINE_ONLY,
+            otherPreset = OtherAiProviderPreset.OPENAI,
+            apiKey = "",
+            verified = false,
+            indexingModel = "",
+            askModel = "",
+            customBaseUrl = ""
+        )
+        snackbarMessage.value = "Switched to 100% Offline Only mode"
     }
 
     fun moveToLockbox(
@@ -589,13 +625,8 @@ class DetailViewModel(
         snackbarMessage.value = null
     }
 
-    fun releaseAiEngineOnExit() {
-        repository.releaseAiEngineAsync()
-    }
-
     override fun onCleared() {
         super.onCleared()
-        repository.releaseAiEngineAsync()
         barcodePass.value?.croppedBitmap?.let { bmp ->
             if (!bmp.isRecycled) bmp.recycle()
         }

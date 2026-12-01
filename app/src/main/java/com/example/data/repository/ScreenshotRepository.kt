@@ -12,16 +12,20 @@ import com.example.data.local.CustomCollectionEntity
 import com.example.data.local.ScreenshotDao
 import com.example.data.local.ScreenshotEntity
 import com.example.data.model.ScreenshotCategory
+import com.example.data.preferences.AiProviderMode
 import com.example.data.preferences.BackgroundIndexFrequency
 import com.example.data.preferences.ExpiredHandlingMode
+import com.example.data.preferences.OtherAiProviderPreset
 import com.example.data.preferences.VaultGridLayout
 import com.example.data.preferences.VaultPreferences
 import com.example.data.preferences.VaultSettingsState
 import android.content.IntentSender
 import com.example.domain.ai.AskImagePromptBuilder
+import com.example.domain.ai.CloudAiBatchItemResult
+import com.example.domain.ai.CloudAiClient
+import com.example.domain.ai.CloudAiConfig
 import com.example.domain.ai.HeuristicScreenshotAnalyzer
-import com.example.domain.ai.LocalAiAnalyzer
-import com.example.domain.ai.ModelStatus
+import com.example.domain.ai.toCloudAiConfig
 import com.example.domain.cleanup.BatchDeletePreparation
 import com.example.domain.cleanup.ItemLifespan
 import com.example.domain.cleanup.LifespanClassifier
@@ -40,6 +44,8 @@ import com.example.domain.ocr.MlKitOcrEngine
 import com.example.domain.redaction.RedactionRenderer
 import com.example.domain.search.SemanticSearchRanker
 import com.example.domain.worker.BackgroundScanSnapshot
+import com.example.domain.worker.CloudAiIndexManager
+import com.example.domain.worker.CloudAiIndexStatus
 import com.example.domain.worker.MediaIndexWorker
 import com.example.domain.worker.ReminderScheduler
 import com.example.widget.VaultShotWidgetUpdater
@@ -72,7 +78,7 @@ class ScreenshotRepository(
     private val ocrEngine: MlKitOcrEngine,
     private val imageLabeler: MlKitImageLabeler,
     private val heuristicAnalyzer: HeuristicScreenshotAnalyzer,
-    val aiAnalyzer: LocalAiAnalyzer,
+    private val cloudAiClient: CloudAiClient,
     private val mediaScanner: MediaStoreScreenshotScanner,
     private val appScope: CoroutineScope
 ) {
@@ -80,6 +86,8 @@ class ScreenshotRepository(
     val archivedScreenshots: Flow<List<ScreenshotEntity>> = dao.observeArchivedScreenshots()
     val lockedScreenshots: Flow<List<ScreenshotEntity>> = dao.observeLockedScreenshots()
     val lockedCount: Flow<Int> = dao.observeLockedCount()
+    val activeMediaCount: Flow<Int> = dao.observeActiveCount()
+    val aiIndexedCount: Flow<Int> = dao.observeAiIndexedCount()
     val expiringScreenshots: Flow<List<ScreenshotEntity>> = dao.observeExpiringScreenshots()
     val cleanupCandidates: Flow<List<ScreenshotEntity>> = dao.observeCleanupCandidates()
     val customCollections: Flow<List<CustomCollectionEntity>> = collectionDao.observeAllCollections()
@@ -89,16 +97,11 @@ class ScreenshotRepository(
     private val lockboxStorage = LockboxStorageManager(context)
     private val cleanupManager = MediaCleanupManager(context)
 
-    private val _aiReindexProgress = MutableStateFlow(IndexingProgress())
-    @Volatile
-    private var aiReindexCancelRequested: Boolean = false
+    val indexingProgress: Flow<IndexingProgress> =
+        MediaIndexWorker.observeIndexingProgress(context)
 
-    val indexingProgress: Flow<IndexingProgress> = combine(
-        MediaIndexWorker.observeIndexingProgress(context),
-        _aiReindexProgress
-    ) { workerProgress, manualAiProgress ->
-        if (manualAiProgress.isRunning) manualAiProgress else workerProgress
-    }
+    val cloudAiIndexStatus: Flow<CloudAiIndexStatus> =
+        CloudAiIndexManager.observeStatus(context)
 
     val backgroundScanSnapshots: Flow<BackgroundScanSnapshot> =
         MediaIndexWorker.observeImmediateScanSnapshot(context)
@@ -127,8 +130,7 @@ class ScreenshotRepository(
         val files = dir.listFiles()
             ?.filter {
                 it.isFile &&
-                    (it.name.endsWith(".litertlm", ignoreCase = true) ||
-                        it.name.endsWith(".tflite", ignoreCase = true)) &&
+                    it.name.endsWith(".tflite", ignoreCase = true) &&
                     it.length() > 0L
             }
             ?.associate { it.name to it.length() }
@@ -143,34 +145,6 @@ class ScreenshotRepository(
 
     suspend fun onCatalogModelDownloaded(file: File) = withContext(Dispatchers.IO) {
         refreshDownloadedModels()
-        if (!file.name.endsWith(".litertlm", ignoreCase = true)) {
-            return@withContext
-        }
-        val currentSettings = preferences.settingsFlow.first()
-        if (currentSettings.installedModelPath == null && file.exists()) {
-            aiAnalyzer.registerInstalledModel(file)
-            preferences.setInstalledModel(file.absolutePath, file.name)
-        }
-    }
-
-    suspend fun selectModel(fileName: String): Result<String> = withContext(Dispatchers.IO) {
-        val file = File(modelsDirectory(), fileName)
-        if (!file.exists() || file.length() == 0L) {
-            refreshDownloadedModels()
-            return@withContext Result.failure(IllegalArgumentException("Model file not found on disk"))
-        }
-        val loadResult = aiAnalyzer.loadModel(file)
-        if (loadResult.isSuccess) {
-            preferences.setInstalledModel(file.absolutePath, file.name)
-            Result.success(file.name)
-        } else {
-            aiAnalyzer.registerInstalledModel(file)
-            preferences.setInstalledModel(file.absolutePath, file.name)
-            Result.failure(
-                loadResult.exceptionOrNull()
-                    ?: IllegalStateException("Model saved, but native verification reported an error")
-            )
-        }
     }
 
     suspend fun deleteModel(fileName: String): Long = withContext(Dispatchers.IO) {
@@ -179,15 +153,6 @@ class ScreenshotRepository(
         val partFile = File(dir, "$fileName.part")
         val freedBytes = (if (file.exists()) file.length() else 0L) +
             (if (partFile.exists()) partFile.length() else 0L)
-
-        val currentSettings = preferences.settingsFlow.first()
-        val wasActive = currentSettings.installedModelName == fileName ||
-            currentSettings.installedModelPath == file.absolutePath
-
-        if (wasActive) {
-            aiAnalyzer.unloadModel()
-            preferences.setInstalledModel(null, null)
-        }
 
         if (file.exists()) file.delete()
         if (partFile.exists()) partFile.delete()
@@ -791,10 +756,9 @@ class ScreenshotRepository(
     }
 
     /**
-     * Cancels any active background media indexing job (and any on-demand AI re-index).
+     * Cancels any active background media indexing job.
      */
     fun cancelIndexing() {
-        aiReindexCancelRequested = true
         MediaIndexWorker.cancelIndexing(context)
     }
 
@@ -1357,177 +1321,187 @@ class ScreenshotRepository(
             .joinToString(", ")
     }
 
-    suspend fun reanalyzeScreenshot(id: Long): Boolean = withContext(Dispatchers.IO) {
-        val current = dao.getById(id) ?: return@withContext false
-        try {
-            val visualLabelsList = if (current.visualLabelList.isNotEmpty()) {
-                current.visualLabelList
-            } else {
-                extractVisualLabelsForEntity(current)
-            }
-            val analysis = aiAnalyzer.analyze(
-                ocrText = current.ocrText,
-                displayName = current.displayName,
-                capturedAtMillis = current.capturedAtMillis
-            )
-            val sensitive = SensitiveContentClassifier.evaluate(
-                ocrText = current.ocrText,
-                displayName = current.displayName,
-                summary = analysis.summary
-            ).isSensitive
-            val resolvedExpiry = analysis.expirationDateMillis ?: current.expirationDateMillis
-            val lifespan = LifespanClassifier.classify(
-                ocrText = current.ocrText,
-                displayName = current.displayName,
-                summary = analysis.summary,
-                category = analysis.category,
-                detectedExpirationMillis = resolvedExpiry,
-                capturedAtMillis = current.capturedAtMillis
-            )
-            dao.update(
-                current.copy(
-                    aiSummary = analysis.summary,
-                    category = analysis.category.name,
-                    tags = (analysis.tags + visualLabelsList.take(4)).distinct().take(10).joinToString(", "),
-                    expirationDateMillis = resolvedExpiry,
-                    expirationLabel = analysis.expirationLabel ?: current.expirationLabel,
-                    analyzedByLlm = analysis.analyzedByLlm,
-                    isSensitive = sensitive || current.isSensitive,
-                    lifespanType = lifespan.lifespan.name,
-                    selfDestructAtMillis = lifespan.selfDestructAtMillis,
-                    visualLabels = visualLabelsList.joinToString(", ")
-                )
-            )
-            VaultShotWidgetUpdater.requestRefreshAll(context)
-            true
-        } finally {
-            aiAnalyzer.releaseEngine()
+    suspend fun testCloudAiConnection(config: CloudAiConfig): Result<String> {
+        return cloudAiClient.testConnection(config)
+    }
+
+    suspend fun saveCloudAiConfiguration(
+        mode: AiProviderMode,
+        otherPreset: OtherAiProviderPreset,
+        apiKey: String,
+        verified: Boolean,
+        indexingModel: String,
+        askModel: String,
+        customBaseUrl: String
+    ) {
+        preferences.saveAiConfiguration(
+            mode = mode,
+            otherPreset = otherPreset,
+            apiKey = apiKey,
+            verified = verified,
+            indexingModel = indexingModel,
+            askModel = askModel,
+            customBaseUrl = customBaseUrl
+        )
+        if (mode == AiProviderMode.OFFLINE_ONLY) {
+            CloudAiIndexManager.cancel(context)
         }
     }
 
-    /**
-     * Re-analyzes all active items in the vault with the currently active local AI model.
-     * Closes/releases the LiteRT-LM engine immediately after completion to protect RAM.
-     */
-    suspend fun reindexLibraryWithActiveModel(): Int = withContext(Dispatchers.IO) {
-        if (aiAnalyzer.modelStatus.value != ModelStatus.READY) {
-            return@withContext 0
+    suspend fun updateSmartAiIndexingEnabled(enabled: Boolean) {
+        preferences.setSmartAiIndexingEnabled(enabled)
+        if (!enabled) {
+            CloudAiIndexManager.cancel(context)
         }
-        val items = dao.getAllActiveOnce()
-        if (items.isEmpty()) return@withContext 0
+    }
 
-        aiReindexCancelRequested = false
-        _aiReindexProgress.value = IndexingProgress(
-            isRunning = true,
-            label = "Re-indexing library with AI…",
-            processed = 0,
-            total = items.size
-        )
+    suspend fun updateDismissedVaultAiBanner(dismissed: Boolean) {
+        preferences.setDismissedVaultAiBanner(dismissed)
+    }
 
-        var updatedCount = 0
-        try {
-            items.forEachIndexed { index, current ->
-                if (aiReindexCancelRequested) {
-                    throw CancellationException("AI re-index cancelled by user")
-                }
-                _aiReindexProgress.value = IndexingProgress(
-                    isRunning = true,
-                    label = "AI re-indexing ${index + 1} of ${items.size}…",
-                    processed = index,
-                    total = items.size
-                )
-                val visualLabelsList = if (current.visualLabelList.isNotEmpty()) {
-                    current.visualLabelList
-                } else {
-                    extractVisualLabelsForEntity(current)
-                }
-                val ocrInput = current.ocrText.ifBlank {
-                    if (visualLabelsList.isNotEmpty()) {
-                        "Media ${current.displayName} showing ${visualLabelsList.take(5).joinToString(", ")}"
-                    } else {
-                        current.displayName
-                    }
-                }
-                val analysis = aiAnalyzer.analyze(
-                    ocrText = ocrInput,
-                    displayName = current.displayName,
-                    capturedAtMillis = current.capturedAtMillis
-                )
+    fun startCloudAiIndexing() {
+        CloudAiIndexManager.start(context)
+    }
+
+    fun cancelCloudAiIndexing() {
+        CloudAiIndexManager.cancel(context)
+    }
+
+    suspend fun applyCloudAiBatchResults(
+        batch: List<ScreenshotEntity>,
+        results: List<CloudAiBatchItemResult>
+    ) = withContext(Dispatchers.IO) {
+        if (batch.isEmpty()) return@withContext
+        val resultByIndex = results.associateBy { it.index }
+        val activeCollections = collectionDao.getAllCollectionsOnce()
+        var anyUpdated = false
+
+        batch.forEachIndexed { idx, current ->
+            val aiRes = resultByIndex[idx]
+            val updated = if (aiRes != null) {
+                val mergedTags = buildList {
+                    if (current.isVideo) add("video")
+                    addAll(aiRes.tags)
+                    addAll(current.visualLabelList.take(4))
+                }.distinct().take(10)
+                val resolvedSummary = aiRes.summary.ifBlank { current.aiSummary }
                 val sensitive = SensitiveContentClassifier.evaluate(
                     ocrText = current.ocrText,
                     displayName = current.displayName,
-                    summary = analysis.summary
+                    summary = resolvedSummary
                 ).isSensitive
-                val resolvedExpiry = analysis.expirationDateMillis ?: current.expirationDateMillis
-                val lifespan = LifespanClassifier.classify(
-                    ocrText = current.ocrText,
-                    displayName = current.displayName,
-                    summary = analysis.summary,
-                    category = analysis.category,
-                    detectedExpirationMillis = resolvedExpiry,
-                    capturedAtMillis = current.capturedAtMillis
+                current.copy(
+                    aiSummary = resolvedSummary,
+                    category = aiRes.category.name,
+                    tags = mergedTags.joinToString(", "),
+                    analyzedByLlm = true,
+                    aiIndexed = true,
+                    isSensitive = sensitive || current.isSensitive
                 )
-                val mergedTags = buildList {
-                    if (current.isVideo) add("video")
-                    addAll(analysis.tags)
-                    addAll(visualLabelsList.take(4))
-                }.distinct().take(10)
+            } else {
+                // Mark as indexed so an unreadable/unmatched item doesn't stall the queue forever
+                current.copy(aiIndexed = true)
+            }
+            dao.update(updated)
+            autoSortItemIntoCollections(updated.id, updated, activeCollections)
+            anyUpdated = true
+        }
 
-                dao.update(
-                    current.copy(
-                        aiSummary = analysis.summary,
-                        category = analysis.category.name,
-                        tags = mergedTags.joinToString(", "),
-                        expirationDateMillis = resolvedExpiry,
-                        expirationLabel = analysis.expirationLabel ?: current.expirationLabel,
-                        analyzedByLlm = analysis.analyzedByLlm,
-                        isSensitive = sensitive || current.isSensitive,
-                        lifespanType = lifespan.lifespan.name,
-                        selfDestructAtMillis = lifespan.selfDestructAtMillis,
-                        visualLabels = visualLabelsList.joinToString(", ")
-                    )
-                )
-                updatedCount++
-            }
+        if (anyUpdated) {
             VaultShotWidgetUpdater.requestRefreshAll(context)
-            updatedCount
-        } catch (_: CancellationException) {
-            if (updatedCount > 0) {
-                VaultShotWidgetUpdater.requestRefreshAll(context)
-            }
-            updatedCount
-        } finally {
-            aiAnalyzer.releaseEngine()
-            _aiReindexProgress.value = IndexingProgress(isRunning = false)
         }
     }
 
+    suspend fun reanalyzeScreenshot(id: Long): Result<Unit> = withContext(Dispatchers.IO) {
+        val current = dao.getById(id)
+            ?: return@withContext Result.failure(IllegalArgumentException("Item not found"))
+        val config = preferences.settingsFlow.first().toCloudAiConfig()
+        if (!config.isConfigured) {
+            return@withContext Result.failure(IllegalStateException("Cloud AI is not configured."))
+        }
+
+        val visualLabelsList = if (current.visualLabelList.isNotEmpty()) {
+            current.visualLabelList
+        } else {
+            extractVisualLabelsForEntity(current)
+        }
+        val jpegBytes = CloudAiClient.encodeCompressedJpeg(
+            context = context,
+            uriString = current.previewUri,
+            maxDimensionPx = ASK_AI_MAX_IMAGE_PX,
+            quality = 80
+        )
+
+        val aiResult = cloudAiClient.summarizeSingleItem(
+            config = config,
+            displayName = current.displayName,
+            ocrText = current.ocrText,
+            jpegBytes = jpegBytes
+        )
+        val parsed = aiResult.getOrElse { err ->
+            return@withContext Result.failure(err)
+        }
+
+        val resolvedSummary = parsed.summary.ifBlank { current.aiSummary }
+        val sensitive = SensitiveContentClassifier.evaluate(
+            ocrText = current.ocrText,
+            displayName = current.displayName,
+            summary = resolvedSummary
+        ).isSensitive
+        val lifespan = LifespanClassifier.classify(
+            ocrText = current.ocrText,
+            displayName = current.displayName,
+            summary = resolvedSummary,
+            category = parsed.category,
+            detectedExpirationMillis = current.expirationDateMillis,
+            capturedAtMillis = current.capturedAtMillis
+        )
+        val mergedTags = buildList {
+            if (current.isVideo) add("video")
+            addAll(parsed.tags)
+            addAll(visualLabelsList.take(4))
+        }.distinct().take(10)
+
+        val updated = current.copy(
+            aiSummary = resolvedSummary,
+            category = parsed.category.name,
+            tags = mergedTags.joinToString(", "),
+            analyzedByLlm = true,
+            aiIndexed = true,
+            isSensitive = sensitive || current.isSensitive,
+            lifespanType = lifespan.lifespan.name,
+            selfDestructAtMillis = lifespan.selfDestructAtMillis,
+            visualLabels = visualLabelsList.joinToString(", ")
+        )
+        dao.update(updated)
+        autoSortItemIntoCollections(updated.id, updated, collectionDao.getAllCollectionsOnce())
+        VaultShotWidgetUpdater.requestRefreshAll(context)
+        Result.success(Unit)
+    }
+
     /**
-     * Runs an offline "Ask This Image" query through the active local LiteRT-LM model on CPU
-     * using Dispatchers.Default. LiteRtLmAnalyzer closes the Conversation after every turn to wipe
-     * the KV-cache, and DetailScreen releases the Engine when leaving the screen.
+     * Runs an "Ask AI" query via the user's configured BYOK cloud provider.
+     * Sends a compressed max-1024px JPEG alongside OCR text when visual context helps
+     * so receipts, charts, and fine print stay sharp and readable.
      */
     suspend fun askAboutMedia(
         entity: ScreenshotEntity,
         question: String,
         recentTurns: List<Pair<String, String>> = emptyList()
-    ): Result<String> = withContext(Dispatchers.Default) {
-        if (aiAnalyzer.modelStatus.value != ModelStatus.READY) {
+    ): Result<String> = withContext(Dispatchers.IO) {
+        val config = preferences.settingsFlow.first().toCloudAiConfig()
+        if (!config.isConfigured) {
             return@withContext Result.failure(
-                IllegalStateException("No local AI model installed.")
+                IllegalStateException("Connect an AI provider to use Ask AI.")
             )
         }
 
         val resolvedLabels = if (entity.visualLabelList.isNotEmpty()) {
             entity.visualLabelList
         } else {
-            val extracted = withContext(Dispatchers.IO) {
-                extractVisualLabelsForEntity(entity)
-            }
+            val extracted = extractVisualLabelsForEntity(entity)
             if (extracted.isNotEmpty()) {
-                withContext(Dispatchers.IO) {
-                    dao.updateVisualLabels(entity.id, extracted.joinToString(", "))
-                }
+                dao.updateVisualLabels(entity.id, extracted.joinToString(", "))
             }
             extracted
         }
@@ -1539,21 +1513,43 @@ class ScreenshotRepository(
             recentTurns = recentTurns
         )
 
-        try {
-            val answer = aiAnalyzer.generateText(
-                systemInstruction = AskImagePromptBuilder.SYSTEM_INSTRUCTION,
-                prompt = prompt
+        val isPureTextRewrite = entity.ocrText.length > 500 &&
+            listOf("rewrite", "proofread", "grammar", "summarize text", "bullet points")
+                .any { question.lowercase().contains(it) }
+
+        val jpegBytes = if (isPureTextRewrite || (entity.isVideo && entity.thumbnailUri.isNullOrBlank())) {
+            null
+        } else {
+            CloudAiClient.encodeCompressedJpeg(
+                context = context,
+                uriString = entity.previewUri,
+                maxDimensionPx = ASK_AI_MAX_IMAGE_PX,
+                quality = 82
             )
-            if (answer.isNullOrBlank()) {
-                Result.failure(
-                    IllegalStateException("Local model returned an empty response. Try a shorter question.")
-                )
-            } else {
-                Result.success(answer)
-            }
-        } catch (e: Throwable) {
-            Result.failure(e)
         }
+
+        cloudAiClient.askImage(
+            config = config,
+            systemInstruction = AskImagePromptBuilder.SYSTEM_INSTRUCTION,
+            prompt = prompt,
+            jpegBytes = jpegBytes
+        )
+    }
+
+    suspend fun generateCloudText(
+        systemInstruction: String,
+        prompt: String
+    ): Result<String> = withContext(Dispatchers.IO) {
+        val config = preferences.settingsFlow.first().toCloudAiConfig()
+        if (!config.isConfigured) {
+            return@withContext Result.failure(IllegalStateException("Cloud AI is not configured."))
+        }
+        cloudAiClient.askImage(
+            config = config,
+            systemInstruction = systemInstruction,
+            prompt = prompt,
+            jpegBytes = null
+        )
     }
 
     private suspend fun extractVisualLabelsForEntity(entity: ScreenshotEntity): List<String> {
@@ -1633,15 +1629,7 @@ class ScreenshotRepository(
         VaultShotWidgetUpdater.requestRefreshAll(context)
     }
 
-    suspend fun releaseAiEngine() {
-        aiAnalyzer.releaseEngine()
-    }
 
-    fun releaseAiEngineAsync() {
-        appScope.launch {
-            aiAnalyzer.releaseEngine()
-        }
-    }
 
     suspend fun setReminder(id: Long, enabled: Boolean, leadHours: Int? = null) =
         withContext(Dispatchers.IO) {
@@ -1773,59 +1761,7 @@ class ScreenshotRepository(
         VaultShotWidgetUpdater.requestRefreshAll(context)
     }
 
-    suspend fun importAndLoadModelFromUri(uri: Uri): Result<String> = withContext(Dispatchers.IO) {
-        val modelsDir = modelsDirectory()
-        val fileName = resolveDisplayName(uri) ?: "local_model.litertlm"
-        val rawSafe = fileName.replace(Regex("[^A-Za-z0-9._-]"), "_")
-        val safeName = if (rawSafe.endsWith(".litertlm", ignoreCase = true)) rawSafe else "$rawSafe.litertlm"
-        val destFile = File(modelsDir, safeName)
-        val tempFile = File(modelsDir, "$safeName.part")
 
-        try {
-            context.contentResolver.openInputStream(uri)?.use { input ->
-                FileOutputStream(tempFile).use { output ->
-                    input.copyTo(output, bufferSize = 64 * 1024)
-                }
-            } ?: return@withContext Result.failure(IllegalStateException("Unable to read selected file"))
-
-            if (destFile.exists()) destFile.delete()
-            if (!tempFile.renameTo(destFile)) {
-                tempFile.copyTo(destFile, overwrite = true)
-                tempFile.delete()
-            }
-
-            refreshDownloadedModels()
-            val loadResult = aiAnalyzer.loadModel(destFile)
-            preferences.setInstalledModel(destFile.absolutePath, safeName)
-            if (loadResult.isSuccess) {
-                Result.success(safeName)
-            } else {
-                Result.failure(
-                    loadResult.exceptionOrNull()
-                        ?: IllegalStateException("Failed to initialize LiteRT-LM model")
-                )
-            }
-        } catch (e: Exception) {
-            if (tempFile.exists()) tempFile.delete()
-            Result.failure(e)
-        }
-    }
-
-    suspend fun restoreSavedModelIfPresent() = withContext(Dispatchers.IO) {
-        val currentSettings = preferences.settingsFlow.first()
-        val path = currentSettings.installedModelPath ?: return@withContext
-        val file = File(path)
-        if (file.exists()) {
-            aiAnalyzer.registerInstalledModel(file)
-        } else {
-            preferences.setInstalledModel(null, null)
-        }
-    }
-
-    suspend fun removeInstalledModel() = withContext(Dispatchers.IO) {
-        aiAnalyzer.unloadModel()
-        preferences.setInstalledModel(null, null)
-    }
 
     suspend fun updateIndexScreenshots(enabled: Boolean) {
         preferences.setIndexScreenshots(enabled)
@@ -1913,10 +1849,7 @@ class ScreenshotRepository(
         preferences.setTranslateWifiOnly(enabled)
     }
 
-    suspend fun updateLowRamCoolCpuMode(enabled: Boolean) {
-        preferences.setLowRamCoolCpuMode(enabled)
-        aiAnalyzer.setLowRamMode(enabled)
-    }
+
 
     suspend fun updateAutoCheckUpdates(enabled: Boolean) {
         preferences.setAutoCheckUpdates(enabled)
@@ -1985,6 +1918,7 @@ class ScreenshotRepository(
 
     companion object {
         private const val FAST_INDEX_MAX_DIMENSION = 1400
+        private const val ASK_AI_MAX_IMAGE_PX = 1024
         const val EXTERNAL_VIEW_ITEM_ID = -1001L
     }
 }

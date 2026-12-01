@@ -73,7 +73,9 @@ data class ScreenshotEntity(
     @ColumnInfo(name = "user_note")
     val userNote: String? = null,
     @ColumnInfo(name = "bucket_id")
-    val bucketId: String? = null
+    val bucketId: String? = null,
+    @ColumnInfo(name = "ai_indexed")
+    val aiIndexed: Boolean = false
 ) {
     val categoryEnum: ScreenshotCategory
         get() = ScreenshotCategory.fromStored(category)

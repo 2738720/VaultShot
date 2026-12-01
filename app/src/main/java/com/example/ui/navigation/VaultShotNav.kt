@@ -567,14 +567,12 @@ fun VaultShotApp(
                         val vm: ModelManagerViewModel = viewModel(
                             factory = ModelManagerViewModel.Factory(
                                 appContext = appContext,
-                                repository = container.repository,
-                                capabilityDetector = container.deviceCapabilityDetector
+                                repository = container.repository
                             )
                         )
                         ModelManagerScreen(
                             viewModel = vm,
-                            onNavigateBack = { navController.popBackStack() },
-                            onStartIndexingAfterSetup = { navController.popBackStack() }
+                            onNavigateBack = { navController.popBackStack() }
                         )
                     }
 
@@ -606,9 +604,6 @@ fun VaultShotApp(
                             },
                             onSmartTranslate = { activeId ->
                                 navController.navigate(SmartTranslateRoute(activeId))
-                            },
-                            onOpenModelManager = {
-                                navController.navigate(ModelsRoute)
                             }
                         )
                     }
@@ -629,9 +624,6 @@ fun VaultShotApp(
                             onOpenItem = { id ->
                                 container.repository.setDetailBrowseIds(ids)
                                 navController.navigate(DetailRoute(id))
-                            },
-                            onOpenModelManager = {
-                                navController.navigate(ModelsRoute)
                             }
                         )
                     }

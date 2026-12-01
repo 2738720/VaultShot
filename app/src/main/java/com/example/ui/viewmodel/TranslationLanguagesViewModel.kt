@@ -7,6 +7,7 @@ import com.example.data.repository.ScreenshotRepository
 import com.example.domain.translate.OnDeviceTranslateEngine
 import com.example.domain.translate.SupportedLanguage
 import com.example.domain.translate.TranslateLanguageCatalog
+import com.example.domain.translate.TranslationDownloadTimeoutException
 import com.google.mlkit.nl.translate.TranslateLanguage
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -24,6 +25,7 @@ data class TranslationLanguagesUiState(
     val searchQuery: String = "",
     val wifiOnly: Boolean = false,
     val isLoadingInstalled: Boolean = true,
+    val timeoutDialogMessage: String? = null,
     val snackbarMessage: String? = null
 ) {
     val installedCount: Int
@@ -70,6 +72,7 @@ class TranslationLanguagesViewModel(
     private val deletingCodes = MutableStateFlow<Set<String>>(emptySet())
     private val searchQuery = MutableStateFlow("")
     private val isLoadingInstalled = MutableStateFlow(true)
+    private val timeoutDialogMessage = MutableStateFlow<String?>(null)
     private val snackbarMessage = MutableStateFlow<String?>(null)
 
     init {
@@ -83,6 +86,7 @@ class TranslationLanguagesViewModel(
         deletingCodes,
         searchQuery,
         isLoadingInstalled,
+        timeoutDialogMessage,
         snackbarMessage
     ) { values ->
         val settings = values[0] as com.example.data.preferences.VaultSettingsState
@@ -94,7 +98,8 @@ class TranslationLanguagesViewModel(
         val deleting = values[3] as Set<String>
         val query = values[4] as String
         val loading = values[5] as Boolean
-        val message = values[6] as String?
+        val timeoutMsg = values[6] as String?
+        val message = values[7] as String?
 
         TranslationLanguagesUiState(
             allLanguages = TranslateLanguageCatalog.allLanguages,
@@ -104,6 +109,7 @@ class TranslationLanguagesViewModel(
             searchQuery = query,
             wifiOnly = settings.translateWifiOnly,
             isLoadingInstalled = loading,
+            timeoutDialogMessage = timeoutMsg,
             snackbarMessage = message
         )
     }.stateIn(
@@ -147,7 +153,6 @@ class TranslationLanguagesViewModel(
                 )
                 result.fold(
                     onSuccess = {
-                        // Immediately re-query RemoteModelManager so UI moves pack to Downloaded
                         val refreshed = OnDeviceTranslateEngine.getDownloadedLanguageCodes()
                         downloadedCodes.value = refreshed + code
                         snackbarMessage.value =
@@ -155,22 +160,23 @@ class TranslationLanguagesViewModel(
                     },
                     onFailure = { error ->
                         downloadedCodes.value = OnDeviceTranslateEngine.getDownloadedLanguageCodes()
-                        val rawError = error.localizedMessage?.takeIf { it.isNotBlank() }
-                            ?: error.message?.takeIf { it.isNotBlank() }
-                            ?: "Download timed out — check network / Google Play Services"
-                        val wifiSuffix = if (requireWifi) {
-                            " (Wi-Fi only is ON)"
+                        if (error is TranslationDownloadTimeoutException) {
+                            timeoutDialogMessage.value = error.message
+                                ?: OnDeviceTranslateEngine.TIMEOUT_USER_MESSAGE
                         } else {
-                            ""
+                            val rawError = error.localizedMessage?.takeIf { it.isNotBlank() }
+                                ?: error.message?.takeIf { it.isNotBlank() }
+                                ?: "Unknown error"
+                            val wifiSuffix = if (requireWifi) " (Wi-Fi only is ON)" else ""
+                            snackbarMessage.value = "Download error: $rawError$wifiSuffix"
                         }
-                        snackbarMessage.value = "${language.displayName}: $rawError$wifiSuffix"
                     }
                 )
             } catch (e: Exception) {
                 val msg = e.localizedMessage?.takeIf { it.isNotBlank() }
                     ?: e.message?.takeIf { it.isNotBlank() }
                     ?: "Download failed"
-                snackbarMessage.value = "${language.displayName}: $msg"
+                snackbarMessage.value = "Download error: $msg"
             } finally {
                 downloadingCodes.update { it - code }
             }
@@ -211,6 +217,10 @@ class TranslationLanguagesViewModel(
     fun showEnglishPivotInfo() {
         snackbarMessage.value =
             "English is required as ML Kit's pivot language while other offline packs are installed."
+    }
+
+    fun dismissTimeoutDialog() {
+        timeoutDialogMessage.value = null
     }
 
     fun clearSnackbar() {

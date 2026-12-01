@@ -1,8 +1,6 @@
 package com.example.domain.live
 
 import com.example.data.local.ScreenshotEntity
-import com.example.domain.ai.LocalAiAnalyzer
-import com.example.domain.ai.ModelStatus
 import com.example.ui.util.DateFormatters
 
 data class ComparisonColumn(
@@ -87,11 +85,12 @@ object CompareEngine {
         return ComparisonAnalysis(columns = columns)
     }
 
-    suspend fun enhanceWithLocalLlm(
+    suspend fun enhanceWithCloudAi(
         base: ComparisonAnalysis,
-        aiAnalyzer: LocalAiAnalyzer
+        providerLabel: String,
+        generateText: suspend (systemInstruction: String, prompt: String) -> Result<String>
     ): ComparisonAnalysis {
-        if (aiAnalyzer.modelStatus.value != ModelStatus.READY || base.columns.size < 2) {
+        if (base.columns.size < 2) {
             return base
         }
 
@@ -100,7 +99,7 @@ object CompareEngine {
             appendLine("Focus on concrete differences: prices, specs, pros, and cons.")
             appendLine("Reply strictly using this format:")
             appendLine("SUMMARY: <1-2 concise sentences comparing the items>")
-            base.columns.forEachIndexed { idx, col ->
+            base.columns.forEachIndexed { idx, _ ->
                 val n = idx + 1
                 appendLine("ITEM_${n}_PROS: <short comma-separated pros for Item $n>")
                 appendLine("ITEM_${n}_CONS: <short comma-separated cons for Item $n>")
@@ -113,14 +112,10 @@ object CompareEngine {
             }
         }
 
-        val raw = try {
-            aiAnalyzer.generateText(
-                systemInstruction = "You are a concise, factual offline comparison assistant. Only cite details present in the provided OCR text.",
-                prompt = prompt
-            )
-        } finally {
-            aiAnalyzer.releaseEngine()
-        }
+        val raw = generateText(
+            "You are a concise, factual comparison assistant. Only cite details present in the provided OCR text.",
+            prompt
+        ).getOrNull()
 
         if (raw.isNullOrBlank()) return base
 
@@ -147,7 +142,7 @@ object CompareEngine {
             return base.copy(
                 llmSummary = raw.take(420),
                 poweredByLlm = true,
-                modelName = aiAnalyzer.loadedModelName.value
+                modelName = providerLabel
             )
         }
 
@@ -156,7 +151,7 @@ object CompareEngine {
             llmProsCons = prosCons,
             llmVerdict = verdict,
             poweredByLlm = true,
-            modelName = aiAnalyzer.loadedModelName.value
+            modelName = providerLabel
         )
     }
 }

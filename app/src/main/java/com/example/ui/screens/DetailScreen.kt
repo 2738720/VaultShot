@@ -91,7 +91,6 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
@@ -133,6 +132,7 @@ import com.example.ui.components.CollectionEditorDialog
 import com.example.ui.components.DetailAskAiSheet
 import com.example.ui.components.DetailInfoSheet
 import com.example.ui.components.DetailSheetMode
+import com.example.ui.components.GuidedAiSetupBottomSheet
 import com.example.ui.components.InlineExoVideoPlayer
 import com.example.ui.components.ShowPassFullScreenModal
 import com.example.ui.viewmodel.DetailViewModel
@@ -150,7 +150,6 @@ fun DetailScreen(
     onShareSafe: (Long) -> Unit,
     onSmartCrop: (Long) -> Unit,
     onSmartTranslate: (Long) -> Unit,
-    onOpenModelManager: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
@@ -169,17 +168,13 @@ fun DetailScreen(
     var showAssignCollectionsSheet by remember { mutableStateOf(false) }
     var showCollectionEditor by remember { mutableStateOf(false) }
     var editingCollection by remember { mutableStateOf<CustomCollectionEntity?>(null) }
+    var showAiSetupSheet by remember { mutableStateOf(false) }
+    var pendingAiActionAfterSetup by remember { mutableStateOf<String?>(null) }
 
     var activeScale by remember { mutableFloatStateOf(1f) }
     var activeOffset by remember { mutableStateOf(Offset.Zero) }
     var videoPlayToggleNonce by remember { mutableIntStateOf(0) }
     var isActiveVideoPlaying by remember { mutableStateOf(false) }
-
-    DisposableEffect(Unit) {
-        onDispose {
-            viewModel.releaseAiEngineOnExit()
-        }
-    }
 
     BackHandler(enabled = sheetMode != DetailSheetMode.NONE) {
         sheetMode = DetailSheetMode.NONE
@@ -861,7 +856,14 @@ fun DetailScreen(
                                 )
                             },
                             onToggleVideoPlay = { videoPlayToggleNonce += 1 },
-                            onAskAi = { sheetMode = DetailSheetMode.ASK_AI },
+                            onAskAi = {
+                                if (uiState.isCloudAiConfigured) {
+                                    sheetMode = DetailSheetMode.ASK_AI
+                                } else {
+                                    pendingAiActionAfterSetup = "ask"
+                                    showAiSetupSheet = true
+                                }
+                            },
                             onInfo = { sheetMode = DetailSheetMode.INFO }
                         )
                     }
@@ -880,7 +882,8 @@ fun DetailScreen(
                 sensitiveReason = uiState.sensitiveReason,
                 isReanalyzing = uiState.isReanalyzing,
                 isLockboxBusy = uiState.isLockboxBusy,
-                modelStatus = uiState.modelStatus,
+                isCloudAiConfigured = uiState.isCloudAiConfigured,
+                aiProviderLabel = uiState.aiProviderLabel,
                 customCollections = uiState.customCollections,
                 assignedCollectionIds = uiState.assignedCollectionIds,
                 onManageCollections = { showAssignCollectionsSheet = true },
@@ -894,7 +897,10 @@ fun DetailScreen(
                 onToggleChecklistItem = { idx -> viewModel.toggleChecklistItem(idx) },
                 onResetChecklist = { viewModel.resetChecklist() },
                 onMoveToLockbox = { triggerMoveToLockbox() },
-                onOpenModelManager = onOpenModelManager,
+                onSetupCloudAi = {
+                    pendingAiActionAfterSetup = "summary"
+                    showAiSetupSheet = true
+                },
                 onDismiss = { sheetMode = DetailSheetMode.NONE }
             )
         }
@@ -905,13 +911,17 @@ fun DetailScreen(
                 itemId = screenshot.id,
                 isVideo = screenshot.isVideo,
                 maxSheetHeight = maxSheetHeight,
-                modelStatus = uiState.modelStatus,
+                isCloudAiConfigured = uiState.isCloudAiConfigured,
+                aiProviderLabel = uiState.aiProviderLabel,
                 messages = uiState.askMessages,
                 isGenerating = uiState.isAskingAi,
                 onAskQuestion = { q -> viewModel.askQuestion(q) },
                 onCopyAnswer = { answer -> copyToClipboard("Answer", answer) },
                 onClearChat = { viewModel.clearAskChat() },
-                onOpenModelManager = onOpenModelManager,
+                onSetupCloudAi = {
+                    pendingAiActionAfterSetup = "ask"
+                    showAiSetupSheet = true
+                },
                 onDismiss = { sheetMode = DetailSheetMode.NONE }
             )
         }
@@ -1136,6 +1146,29 @@ fun DetailScreen(
             onDismiss = {
                 showCollectionEditor = false
                 editingCollection = null
+            }
+        )
+    }
+
+    if (showAiSetupSheet) {
+        GuidedAiSetupBottomSheet(
+            settings = uiState.settings,
+            headline = "Connect Free AI in 30 Seconds",
+            subtitle = "Use a free Google Gemini key (no credit card) or your own provider for instant visual Ask AI and smart summaries.",
+            onTestAndSave = { config -> viewModel.testAndSaveCloudAi(config) },
+            onSaveOfflineOnly = { viewModel.saveOfflineOnlyAi() },
+            onDismiss = {
+                showAiSetupSheet = false
+                pendingAiActionAfterSetup = null
+            },
+            onConnected = {
+                val nextAction = pendingAiActionAfterSetup
+                showAiSetupSheet = false
+                pendingAiActionAfterSetup = null
+                when (nextAction) {
+                    "ask" -> sheetMode = DetailSheetMode.ASK_AI
+                    "summary" -> viewModel.generateAiSummary()
+                }
             }
         )
     }

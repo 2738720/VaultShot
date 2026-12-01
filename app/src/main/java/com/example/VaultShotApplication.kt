@@ -4,14 +4,14 @@ import android.app.Application
 import com.example.data.local.VaultShotDatabase
 import com.example.data.preferences.VaultPreferences
 import com.example.data.repository.ScreenshotRepository
+import com.example.domain.ai.CloudAiClient
 import com.example.domain.ai.HeuristicScreenshotAnalyzer
-import com.example.domain.ai.LiteRtLmAnalyzer
 import com.example.domain.media.MediaStoreScreenshotScanner
-import com.example.domain.models.DeviceCapabilityDetector
 import com.example.domain.models.ModelDownloadManager
 import com.example.domain.ocr.MlKitImageLabeler
 import com.example.domain.ocr.MlKitOcrEngine
 import com.example.domain.update.GitHubUpdateManager
+import com.example.domain.worker.CloudAiIndexManager
 import com.example.domain.worker.MediaIndexWorker
 import com.example.domain.worker.ReminderScheduler
 import kotlinx.coroutines.CoroutineScope
@@ -29,12 +29,8 @@ class AppContainer(
     val ocrEngine: MlKitOcrEngine = MlKitOcrEngine(application)
     val imageLabeler: MlKitImageLabeler = MlKitImageLabeler(application)
     val heuristicAnalyzer: HeuristicScreenshotAnalyzer = HeuristicScreenshotAnalyzer()
-    val aiAnalyzer: LiteRtLmAnalyzer = LiteRtLmAnalyzer(
-        context = application,
-        fallback = heuristicAnalyzer
-    )
+    val cloudAiClient: CloudAiClient = CloudAiClient()
     val mediaScanner: MediaStoreScreenshotScanner = MediaStoreScreenshotScanner(application)
-    val deviceCapabilityDetector: DeviceCapabilityDetector = DeviceCapabilityDetector(application)
 
     val repository: ScreenshotRepository = ScreenshotRepository(
         context = application,
@@ -44,7 +40,7 @@ class AppContainer(
         ocrEngine = ocrEngine,
         imageLabeler = imageLabeler,
         heuristicAnalyzer = heuristicAnalyzer,
-        aiAnalyzer = aiAnalyzer,
+        cloudAiClient = cloudAiClient,
         mediaScanner = mediaScanner,
         appScope = appScope
     )
@@ -68,6 +64,7 @@ class VaultShotApplication : Application() {
         ReminderScheduler.ensureChannel(this)
         ModelDownloadManager.ensureChannel(this)
         MediaIndexWorker.ensureChannel(this)
+        CloudAiIndexManager.ensureChannel(this)
 
         appScope.launch {
             val settings = container.preferences.settingsFlow.first()
@@ -85,9 +82,7 @@ class VaultShotApplication : Application() {
                 requiresCharging = settings.chargeOnlyIndexing,
                 requiresBatteryNotLow = settings.pauseOnLowBattery
             )
-            container.aiAnalyzer.setLowRamMode(settings.lowRamCoolCpuMode)
             container.repository.applyExpiredHandlingPolicy()
-            container.repository.restoreSavedModelIfPresent()
             container.repository.refreshDownloadedModels()
         }
     }

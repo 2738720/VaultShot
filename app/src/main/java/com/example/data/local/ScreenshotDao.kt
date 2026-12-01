@@ -65,6 +65,25 @@ interface ScreenshotDao {
     @Query("SELECT * FROM screenshots WHERE is_archived = 0 AND is_locked = 0")
     suspend fun getAllActiveOnce(): List<ScreenshotEntity>
 
+    @Query("SELECT COUNT(*) FROM screenshots WHERE is_archived = 0 AND is_locked = 0")
+    fun observeActiveCount(): Flow<Int>
+
+    @Query("SELECT COUNT(*) FROM screenshots WHERE is_archived = 0 AND is_locked = 0 AND ai_indexed = 1")
+    fun observeAiIndexedCount(): Flow<Int>
+
+    @Query(
+        """
+        SELECT * FROM screenshots
+        WHERE is_archived = 0 AND is_locked = 0 AND ai_indexed = 0
+        ORDER BY captured_at_millis DESC
+        LIMIT :limit
+        """
+    )
+    suspend fun getUnindexedActiveBatch(limit: Int): List<ScreenshotEntity>
+
+    @Query("SELECT COUNT(*) FROM screenshots WHERE is_archived = 0 AND is_locked = 0 AND ai_indexed = 0")
+    suspend fun getUnindexedActiveCountOnce(): Int
+
     @Query(
         """
         SELECT * FROM screenshots

@@ -91,12 +91,18 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.compose.material.icons.rounded.AutoFixHigh
+import androidx.compose.material.icons.rounded.Pause
+import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.rounded.WarningAmber
+import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.ui.draw.clip
 import com.example.BuildConfig
 import com.example.R
 import com.example.data.preferences.BackgroundIndexFrequency
 import com.example.data.preferences.ExpiredHandlingMode
-import com.example.domain.ai.ModelStatus
 import com.example.domain.media.MediaStoreScreenshotScanner
+import com.example.ui.components.GuidedAiSetupWizard
 import com.example.ui.components.IndexingBanner
 import com.example.ui.components.PrivacyBadgePill
 import com.example.ui.util.DateFormatters
@@ -153,13 +159,6 @@ fun SettingsScreen(
         }
     }
 
-    val modelFilePicker = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.OpenDocument()
-    ) { uri ->
-        if (uri != null) {
-            viewModel.importLocalModel(uri)
-        }
-    }
 
     val mediaPermissionLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestMultiplePermissions()
@@ -281,12 +280,12 @@ fun SettingsScreen(
                         )
                         Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                             Text(
-                                text = "Zero-Cloud Architecture",
+                                text = "Private by Default",
                                 style = MaterialTheme.typography.titleMedium,
                                 color = MaterialTheme.colorScheme.onSurface
                             )
                             Text(
-                                text = "All screenshots, ML Kit OCR, Room FTS4 search, LiteRT-LM inference, and reminders run 100% on-device. Internet is only used when you download local models or check GitHub Releases for app updates.",
+                                text = "Screenshots, ML Kit OCR, Room FTS4 search, and reminders run 100% on-device. Cloud AI is strictly opt-in using your own API key, and can be switched to Offline Only anytime.",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
@@ -626,164 +625,220 @@ fun SettingsScreen(
                 }
 
                 SettingsSectionCard(
-                    title = "Local AI Model (LiteRT-LM)",
-                    icon = Icons.Rounded.Memory
+                    title = "AI Assistant",
+                    icon = Icons.Rounded.AutoAwesome,
+                    modifier = Modifier.testTag("settings_ai_assistant_section")
                 ) {
-                    val (statusText, statusColor) = when (uiState.modelStatus) {
-                        ModelStatus.NOT_INSTALLED -> "Not Installed" to MaterialTheme.colorScheme.onSurfaceVariant
-                        ModelStatus.INITIALIZING -> "Initializing…" to MaterialTheme.colorScheme.tertiary
-                        ModelStatus.READY -> "Ready" to MaterialTheme.colorScheme.primary
-                        ModelStatus.ERROR -> "Load Error" to MaterialTheme.colorScheme.error
-                    }
+                    GuidedAiSetupWizard(
+                        settings = uiState.settings,
+                        onTestAndSave = { config -> viewModel.testAndSaveCloudAi(config) },
+                        onSaveOfflineOnly = { viewModel.saveOfflineOnlyAi() }
+                    )
 
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = "Engine Status",
-                                style = MaterialTheme.typography.titleSmall
-                            )
-                            Text(
-                                text = uiState.loadedModelName ?: "Heuristic NLP Fallback Active",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
+                    if (uiState.settings.isCloudAiConfigured) {
+                        Spacer(modifier = Modifier.height(14.dp))
+                        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                        Spacer(modifier = Modifier.height(8.dp))
+
+                        SettingsSwitchRow(
+                            title = "Smart AI Indexing",
+                            subtitle = "Opt-in: sends tiny compressed thumbnails (max 384px) & OCR snippets to ${uiState.settings.aiProviderDisplayLabel} for smarter summaries & tags. Turn off anytime to stay 100% offline.",
+                            icon = Icons.Rounded.AutoAwesome,
+                            checked = uiState.settings.smartAiIndexingEnabled,
+                            onCheckedChange = { viewModel.setSmartAiIndexingEnabled(it) },
+                            testTag = "switch_smart_ai_indexing"
+                        )
+
+                        Spacer(modifier = Modifier.height(8.dp))
+
+                        val totalCount = uiState.totalIndexedCount
+                        val aiCount = uiState.aiIndexedCount.coerceAtMost(totalCount)
+                        val progressFraction = if (totalCount > 0) {
+                            (aiCount.toFloat() / totalCount.toFloat()).coerceIn(0f, 1f)
+                        } else {
+                            0f
                         }
 
                         Surface(
-                            shape = RoundedCornerShape(999.dp),
-                            color = statusColor.copy(alpha = 0.16f),
-                            border = BorderStroke(1.dp, statusColor.copy(alpha = 0.5f))
+                            shape = RoundedCornerShape(14.dp),
+                            color = MaterialTheme.colorScheme.surfaceContainer,
+                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                            modifier = Modifier.fillMaxWidth()
                         ) {
-                            Text(
-                                text = statusText,
-                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
-                                color = statusColor,
-                                modifier = Modifier
-                                    .padding(horizontal = 10.dp, vertical = 5.dp)
-                                    .testTag("model_status_badge")
-                            )
+                            Column(
+                                modifier = Modifier.padding(12.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Text(
+                                        text = "AI Indexed: $aiCount / $totalCount",
+                                        style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
+                                        color = MaterialTheme.colorScheme.onSurface,
+                                        modifier = Modifier.testTag("settings_ai_indexed_progress_text")
+                                    )
+                                    if (uiState.cloudAiIndexStatus.isRunning) {
+                                        Text(
+                                            text = "Running…",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.primary
+                                        )
+                                    } else if (totalCount > 0 && uiState.unindexedAiCount == 0) {
+                                        Text(
+                                            text = "Complete",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.primary
+                                        )
+                                    }
+                                }
+
+                                LinearProgressIndicator(
+                                    progress = { progressFraction },
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .height(6.dp)
+                                        .clip(RoundedCornerShape(4.dp))
+                                )
+
+                                if (uiState.cloudAiIndexStatus.statusMessage.isNotBlank()) {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                    ) {
+                                        if (uiState.cloudAiIndexStatus.rateLimitPaused) {
+                                            Icon(
+                                                imageVector = Icons.Rounded.WarningAmber,
+                                                contentDescription = null,
+                                                tint = MaterialTheme.colorScheme.tertiary,
+                                                modifier = Modifier.size(16.dp)
+                                            )
+                                        }
+                                        Text(
+                                            text = uiState.cloudAiIndexStatus.statusMessage,
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = if (uiState.cloudAiIndexStatus.rateLimitPaused) {
+                                                MaterialTheme.colorScheme.tertiary
+                                            } else {
+                                                MaterialTheme.colorScheme.onSurfaceVariant
+                                            }
+                                        )
+                                    }
+                                }
+
+                                uiState.cloudAiIndexStatus.errorMessage?.let { err ->
+                                    Text(
+                                        text = err,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.error
+                                    )
+                                }
+
+                                if (uiState.cloudAiIndexStatus.isRunning) {
+                                    OutlinedButton(
+                                        onClick = { viewModel.cancelCloudAiIndexing() },
+                                        shape = RoundedCornerShape(12.dp),
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .height(48.dp)
+                                            .testTag("settings_pause_cloud_ai_index_button")
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.Pause,
+                                            contentDescription = null,
+                                            modifier = Modifier.size(18.dp)
+                                        )
+                                        Spacer(modifier = Modifier.width(6.dp))
+                                        Text("Pause / Cancel Indexing")
+                                    }
+                                } else {
+                                    FilledTonalButton(
+                                        onClick = { viewModel.startCloudAiIndexing() },
+                                        enabled = uiState.unindexedAiCount > 0,
+                                        shape = RoundedCornerShape(12.dp),
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .height(48.dp)
+                                            .testTag("settings_index_unindexed_ai_button")
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.PlayArrow,
+                                            contentDescription = null,
+                                            modifier = Modifier.size(18.dp)
+                                        )
+                                        Spacer(modifier = Modifier.width(6.dp))
+                                        Text(
+                                            text = when {
+                                                uiState.unindexedAiCount == 0 && totalCount > 0 ->
+                                                    "All Photos AI Indexed"
+                                                uiState.cloudAiIndexStatus.rateLimitPaused ->
+                                                    "Resume AI Indexing (${uiState.unindexedAiCount} left)"
+                                                else ->
+                                                    "Index Unindexed Photos with AI (${uiState.unindexedAiCount})"
+                                            }
+                                        )
+                                    }
+                                }
+                            }
                         }
                     }
 
-                    uiState.modelStatusMessage?.let { msg ->
-                        Spacer(modifier = Modifier.height(6.dp))
-                        Text(
-                            text = msg,
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    }
+                    Spacer(modifier = Modifier.height(14.dp))
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                    Spacer(modifier = Modifier.height(10.dp))
 
-                    Spacer(modifier = Modifier.height(8.dp))
                     Surface(
-                        shape = RoundedCornerShape(10.dp),
-                        color = MaterialTheme.colorScheme.surfaceContainer,
-                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
-                    ) {
-                        Text(
-                            text = "4GB RAM Profile: Forced CPU Backend • Qwen3 Thinking Disabled • Engine Closes After Indexing",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.primary,
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = 10.dp, vertical = 8.dp)
-                                .testTag("litertlm_ram_profile_note")
-                        )
-                    }
-
-                    Spacer(modifier = Modifier.height(12.dp))
-
-                    Button(
                         onClick = onOpenModelManager,
                         shape = RoundedCornerShape(14.dp),
+                        color = MaterialTheme.colorScheme.surfaceContainer,
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
                         modifier = Modifier
                             .fillMaxWidth()
-                            .height(50.dp)
                             .testTag("open_local_ai_models_button")
                     ) {
-                        Icon(
-                            imageVector = Icons.Rounded.Download,
-                            contentDescription = null,
-                            modifier = Modifier.size(19.dp)
-                        )
-                        Spacer(modifier = Modifier.width(8.dp))
-                        Text("Manage & Download Local AI Models")
-                    }
-
-                    Spacer(modifier = Modifier.height(10.dp))
-
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(10.dp)
-                    ) {
-                        OutlinedButton(
-                            onClick = { modelFilePicker.launch(arrayOf("*/*")) },
-                            enabled = !uiState.isImportingModel,
-                            shape = RoundedCornerShape(14.dp),
+                        Row(
                             modifier = Modifier
-                                .weight(1f)
-                                .height(48.dp)
-                                .testTag("import_litertlm_button")
+                                .fillMaxWidth()
+                                .padding(horizontal = 14.dp, vertical = 12.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
                         ) {
-                            if (uiState.isImportingModel) {
-                                CircularProgressIndicator(
-                                    modifier = Modifier.size(18.dp),
-                                    strokeWidth = 2.dp
-                                )
-                            } else {
+                            Row(
+                                modifier = Modifier.weight(1f),
+                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
                                 Icon(
-                                    imageVector = Icons.Rounded.FolderOpen,
+                                    imageVector = Icons.Rounded.AutoFixHigh,
                                     contentDescription = null,
-                                    modifier = Modifier.size(18.dp)
+                                    tint = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.size(20.dp)
                                 )
+                                Column {
+                                    Text(
+                                        text = "Photo Studio AI (LaMa-Dilated)",
+                                        style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
+                                        color = MaterialTheme.colorScheme.onSurface
+                                    )
+                                    Text(
+                                        text = if (uiState.hasInpaintingModel) {
+                                            "Installed (~174 MB) • 100% offline AI Retouch & Magic Eraser"
+                                        } else {
+                                            "Optional ~174 MB offline model for AI Retouch & Magic Eraser"
+                                        },
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
                             }
-                            Spacer(modifier = Modifier.width(8.dp))
-                            Text(
-                                text = if (uiState.isImportingModel) "Loading…" else "Import .litertlm"
+                            Icon(
+                                imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowRight,
+                                contentDescription = "Open Photo Studio AI Models",
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant
                             )
                         }
-
-                        if (uiState.loadedModelName != null) {
-                            OutlinedButton(
-                                onClick = { viewModel.removeLocalModel() },
-                                shape = RoundedCornerShape(14.dp),
-                                colors = ButtonDefaults.outlinedButtonColors(
-                                    contentColor = MaterialTheme.colorScheme.error
-                                ),
-                                border = BorderStroke(1.dp, MaterialTheme.colorScheme.error.copy(alpha = 0.5f)),
-                                modifier = Modifier
-                                    .height(48.dp)
-                                    .testTag("remove_litertlm_button")
-                            ) {
-                                Text("Deactivate")
-                            }
-                        }
-                    }
-
-                    Spacer(modifier = Modifier.height(10.dp))
-
-                    FilledTonalButton(
-                        onClick = { viewModel.reindexLibraryWithActiveModel() },
-                        enabled = !uiState.indexingProgress.isRunning &&
-                            uiState.modelStatus == ModelStatus.READY &&
-                            uiState.totalIndexedCount > 0,
-                        shape = RoundedCornerShape(14.dp),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(48.dp)
-                            .testTag("reindex_with_ai_button")
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.AutoAwesome,
-                            contentDescription = null,
-                            modifier = Modifier.size(18.dp)
-                        )
-                        Spacer(modifier = Modifier.width(8.dp))
-                        Text("Re-index Library with Active AI Model")
                     }
                 }
 

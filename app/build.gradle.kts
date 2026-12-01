@@ -19,8 +19,8 @@ android {
     targetSdk = 36
     val cliVersionCode = (project.findProperty("appVersionCode") as? String)?.toIntOrNull()
     val cliVersionName = (project.findProperty("appVersionName") as? String)?.takeIf { it.isNotBlank() }
-    versionCode = cliVersionCode ?: 2
-    versionName = cliVersionName ?: "1.1.0"
+    versionCode = cliVersionCode ?: 3
+    versionName = cliVersionName ?: "2.0.0"
 
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
   }
@@ -128,8 +128,8 @@ dependencies {
   implementation(libs.mlkit.image.labeling)
   implementation(libs.mlkit.translate)
   implementation(libs.mlkit.language.id)
+  implementation(libs.play.services.base)
   implementation(libs.play.services.mlkit.subject.segmentation)
-  implementation(libs.litertlm.android)
   implementation(libs.litert)
   implementation(libs.litert.gpu)
   implementation(libs.kotlinx.serialization.json)

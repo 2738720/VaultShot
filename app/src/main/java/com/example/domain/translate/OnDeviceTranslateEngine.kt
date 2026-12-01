@@ -17,6 +17,8 @@ import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlin.coroutines.resume
 
+class TranslationDownloadTimeoutException(message: String) : Exception(message)
+
 /**
  * 100% on-device Language Identification & ML Kit Translation engine with
  * automatic RemoteModelManager download checks and lifecycle-safe cleanup.
@@ -24,8 +26,10 @@ import kotlin.coroutines.resume
 object OnDeviceTranslateEngine {
 
     private const val TAG = "OnDeviceTranslateEngine"
-    private const val MODEL_DOWNLOAD_TIMEOUT_MS = 45_000L
+    private const val MODEL_DOWNLOAD_TIMEOUT_MS = 35_000L
     private const val MODEL_QUERY_TIMEOUT_MS = 12_000L
+    const val TIMEOUT_USER_MESSAGE =
+        "Download took too long. If this persists, verify Google Play Services is enabled and connected to cellular/Wi-Fi."
 
     suspend fun detectLanguage(combinedText: String): String? = withContext(Dispatchers.Default) {
         val cleaned = combinedText.trim()
@@ -96,6 +100,12 @@ object OnDeviceTranslateEngine {
     ): Result<Unit> = withContext(Dispatchers.IO) {
         val manager = RemoteModelManager.getInstance()
         val model = TranslateRemoteModel.Builder(languageCode).build()
+
+        // Check whether the pack is already downloaded before triggering a network download.
+        if (isLanguageModelDownloaded(languageCode)) {
+            return@withContext Result.success(Unit)
+        }
+
         val conditions = DownloadConditions.Builder().apply {
             if (requireWifi) {
                 requireWifi()
@@ -105,43 +115,30 @@ object OnDeviceTranslateEngine {
         val timedResult = withTimeoutOrNull(MODEL_DOWNLOAD_TIMEOUT_MS) {
             suspendCancellableCoroutine<Result<Unit>> { continuation ->
                 manager.download(model, conditions)
-                    .addOnCompleteListener { task ->
-                        if (!continuation.isActive) return@addOnCompleteListener
-                        when {
-                            task.isSuccessful -> continuation.resume(Result.success(Unit))
-                            task.isCanceled -> {
-                                Log.w(TAG, "Download canceled for language pack '$languageCode'")
-                                continuation.resume(
-                                    Result.failure(IllegalStateException("Download was canceled by the system"))
-                                )
-                            }
-                            else -> {
-                                val error = task.exception
-                                    ?: IllegalStateException("Download failed for '$languageCode'")
-                                Log.w(TAG, "Failed downloading language pack '$languageCode': ${error.message}", error)
-                                continuation.resume(Result.failure(error))
-                            }
+                    .addOnSuccessListener {
+                        if (continuation.isActive) {
+                            continuation.resume(Result.success(Unit))
+                        }
+                    }
+                    .addOnFailureListener { exception ->
+                        Log.w(TAG, "Download error for '$languageCode': ${exception.localizedMessage}", exception)
+                        if (continuation.isActive) {
+                            continuation.resume(Result.failure(exception))
                         }
                     }
                     .addOnCanceledListener {
+                        Log.w(TAG, "Download canceled for language pack '$languageCode'")
                         if (continuation.isActive) {
-                            Log.w(TAG, "Download canceled listener for language pack '$languageCode'")
                             continuation.resume(
                                 Result.failure(IllegalStateException("Download was canceled by the system"))
                             )
-                        }
-                    }
-                    .addOnFailureListener { error ->
-                        if (continuation.isActive) {
-                            Log.w(TAG, "Download failure listener for '$languageCode': ${error.message}", error)
-                            continuation.resume(Result.failure(error))
                         }
                     }
             }
         }
 
         timedResult ?: Result.failure(
-            TimeoutException("Download timed out — check network / Google Play Services")
+            TranslationDownloadTimeoutException(TIMEOUT_USER_MESSAGE)
         )
     }
 
@@ -270,18 +267,14 @@ object OnDeviceTranslateEngine {
         val timedResult = withTimeoutOrNull(MODEL_DOWNLOAD_TIMEOUT_MS) {
             suspendCancellableCoroutine<Result<Unit>> { continuation ->
                 translator.downloadModelIfNeeded(conditions)
-                    .addOnCompleteListener { task ->
-                        if (!continuation.isActive) return@addOnCompleteListener
-                        when {
-                            task.isSuccessful -> continuation.resume(Result.success(Unit))
-                            task.isCanceled -> continuation.resume(
-                                Result.failure(IllegalStateException("Download was canceled by the system"))
-                            )
-                            else -> continuation.resume(
-                                Result.failure(
-                                    task.exception ?: IllegalStateException("Offline model download failed")
-                                )
-                            )
+                    .addOnSuccessListener {
+                        if (continuation.isActive) {
+                            continuation.resume(Result.success(Unit))
+                        }
+                    }
+                    .addOnFailureListener { exception ->
+                        if (continuation.isActive) {
+                            continuation.resume(Result.failure(exception))
                         }
                     }
                     .addOnCanceledListener {
@@ -291,15 +284,10 @@ object OnDeviceTranslateEngine {
                             )
                         }
                     }
-                    .addOnFailureListener { error ->
-                        if (continuation.isActive) {
-                            continuation.resume(Result.failure(error))
-                        }
-                    }
             }
         }
         return timedResult ?: Result.failure(
-            TimeoutException("Download timed out — check network / Google Play Services")
+            TranslationDownloadTimeoutException(TIMEOUT_USER_MESSAGE)
         )
     }
 

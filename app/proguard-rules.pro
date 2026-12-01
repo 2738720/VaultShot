@@ -70,9 +70,8 @@
 -dontwarn com.google.android.gms.**
 
 # =====================================================================
-# LiteRT-LM / LiteRT Runtime / On-Device Models
+# LiteRT Runtime / On-Device Models (LaMa-Dilated Photo Studio)
 # =====================================================================
--keep class com.google.ai.edge.litertlm.** { *; }
 -keep class com.google.ai.edge.litert.** { *; }
 -keep class com.google.ai.edge.** { *; }
 -keep class org.tensorflow.lite.** { *; }

@@ -24,8 +24,6 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.AutoAwesome
-import androidx.compose.material.icons.rounded.CompareArrows
-import androidx.compose.material.icons.rounded.Memory
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.TableChart
 import androidx.compose.material3.Card
@@ -35,11 +33,13 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -55,6 +55,7 @@ import coil.compose.AsyncImage
 import coil.request.ImageRequest
 import com.example.domain.live.ComparisonAnalysis
 import com.example.domain.live.ComparisonColumn
+import com.example.ui.components.GuidedAiSetupBottomSheet
 import com.example.ui.theme.JetBrainsMonoFontFamily
 import com.example.ui.theme.SafeExpiryColor
 import com.example.ui.theme.UrgentExpiryColor
@@ -65,10 +66,10 @@ fun CompareScreen(
     viewModel: CompareViewModel,
     onNavigateBack: () -> Unit,
     onOpenItem: (Long) -> Unit,
-    onOpenModelManager: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
+    var showAiSetupSheet by remember { mutableStateOf(false) }
 
     Column(
         modifier = modifier
@@ -107,9 +108,9 @@ fun CompareScreen(
                     )
                     Text(
                         text = if (uiState.analysis?.poweredByLlm == true) {
-                            "On-device LLM + Side-by-Side Table"
+                            "AI Insights + Side-by-Side Table"
                         } else {
-                            "Offline Side-by-Side Comparison"
+                            "Side-by-Side Comparison"
                         },
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
@@ -117,14 +118,14 @@ fun CompareScreen(
                 }
             }
 
-            if (uiState.hasLocalLlmInstalled && !uiState.isGeneratingLlm) {
+            if (uiState.isCloudAiConfigured && !uiState.isGeneratingLlm) {
                 IconButton(
                     onClick = { viewModel.regenerate() },
                     modifier = Modifier.testTag("compare_refresh_button")
                 ) {
                     Icon(
                         imageVector = Icons.Rounded.Refresh,
-                        contentDescription = "Re-run local comparison"
+                        contentDescription = "Re-run AI comparison"
                     )
                 }
             }
@@ -192,7 +193,7 @@ fun CompareScreen(
                                     strokeWidth = 2.dp
                                 )
                                 Text(
-                                    text = "Running local LiteRT-LM to compare prices, specs & pros/cons…",
+                                    text = "Comparing prices, specs & pros/cons with ${uiState.aiProviderLabel}…",
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onSurface
                                 )
@@ -202,7 +203,7 @@ fun CompareScreen(
                         LlmComparisonCard(analysis = analysis)
                     } else {
                         Surface(
-                            onClick = onOpenModelManager,
+                            onClick = { showAiSetupSheet = true },
                             shape = RoundedCornerShape(14.dp),
                             color = MaterialTheme.colorScheme.surfaceContainer,
                             border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
@@ -215,13 +216,13 @@ fun CompareScreen(
                                 horizontalArrangement = Arrangement.spacedBy(10.dp)
                             ) {
                                 Icon(
-                                    imageVector = Icons.Rounded.Memory,
+                                    imageVector = Icons.Rounded.AutoAwesome,
                                     contentDescription = null,
                                     tint = MaterialTheme.colorScheme.primary,
                                     modifier = Modifier.size(18.dp)
                                 )
                                 Text(
-                                    text = "No local LLM installed — showing extracted key-details table. Tap to install Qwen3 for AI pros/cons.",
+                                    text = "No cloud AI connected — showing extracted key-details table. Tap to connect free Gemini for AI pros/cons & verdict.",
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                     modifier = Modifier.weight(1f)
@@ -236,6 +237,21 @@ fun CompareScreen(
                 }
             }
         }
+    }
+
+    if (showAiSetupSheet) {
+        GuidedAiSetupBottomSheet(
+            settings = uiState.settings,
+            headline = "Connect Free AI for Comparisons",
+            subtitle = "Use a free Google Gemini key (no credit card) or another provider to generate side-by-side pros, cons, and verdicts.",
+            onTestAndSave = { config -> viewModel.testAndSaveCloudAi(config) },
+            onSaveOfflineOnly = { viewModel.saveOfflineOnlyAi() },
+            onDismiss = { showAiSetupSheet = false },
+            onConnected = {
+                showAiSetupSheet = false
+                viewModel.regenerate()
+            }
+        )
     }
 }
 
@@ -345,7 +361,7 @@ private fun LlmComparisonCard(analysis: ComparisonAnalysis) {
                     modifier = Modifier.size(18.dp)
                 )
                 Text(
-                    text = "ON-DEVICE COMPARISON${analysis.modelName?.let { " • $it" } ?: ""}",
+                    text = "AI COMPARISON${analysis.modelName?.let { " • $it" } ?: ""}",
                     style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
                     color = MaterialTheme.colorScheme.primary,
                     maxLines = 1,

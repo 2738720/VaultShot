@@ -9,11 +9,13 @@ import com.example.data.local.CollectionMediaCrossRef
 import com.example.data.local.CustomCollectionEntity
 import com.example.data.local.ScreenshotEntity
 import com.example.data.model.VaultFilter
+import com.example.data.preferences.AiProviderMode
 import com.example.data.preferences.VaultGridLayout
 import com.example.data.preferences.VaultSettingsState
 import com.example.data.repository.IndexingProgress
 import com.example.data.repository.ScreenshotRepository
-import com.example.domain.ai.ModelStatus
+import com.example.domain.ai.CloudAiConfig
+import com.example.domain.worker.CloudAiIndexStatus
 import com.example.ui.util.DateFormatters
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -35,14 +37,17 @@ data class VaultUiState(
     val screenshots: List<ScreenshotEntity> = emptyList(),
     val selectedIds: List<Long> = emptyList(),
     val totalVaultCount: Int = 0,
+    val aiIndexedCount: Int = 0,
     val indexingProgress: IndexingProgress = IndexingProgress(),
-    val modelStatus: ModelStatus = ModelStatus.NOT_INSTALLED,
+    val cloudAiIndexStatus: CloudAiIndexStatus = CloudAiIndexStatus(),
     val settings: VaultSettingsState = VaultSettingsState(),
     val hasMediaPermission: Boolean = false,
     val isDeletingSelection: Boolean = false,
     val isExporting: Boolean = false,
     val snackbarMessage: String? = null
 ) {
+    val unindexedAiCount: Int
+        get() = (totalVaultCount - aiIndexedCount).coerceAtLeast(0)
     val isMultiSelectMode: Boolean
         get() = selectedIds.isNotEmpty()
 
@@ -149,7 +154,7 @@ class VaultViewModel(
         searchResultsFlow,
         repository.activeScreenshots,
         repository.indexingProgress,
-        repository.aiAnalyzer.modelStatus,
+        repository.cloudAiIndexStatus,
         repository.settings,
         permissionRefreshTrigger,
         actionFlagsFlow
@@ -163,7 +168,7 @@ class VaultViewModel(
         @Suppress("UNCHECKED_CAST")
         val allActive = values[4] as List<ScreenshotEntity>
         val progress = values[5] as IndexingProgress
-        val modelStatus = values[6] as ModelStatus
+        val cloudAiStatus = values[6] as CloudAiIndexStatus
         val settings = values[7] as VaultSettingsState
         val flags = values[9] as ActionFlags
 
@@ -227,8 +232,9 @@ class VaultViewModel(
             screenshots = filtered,
             selectedIds = validSelection,
             totalVaultCount = folderFilteredAllActive.size,
+            aiIndexedCount = folderFilteredAllActive.count { it.aiIndexed },
             indexingProgress = progress,
-            modelStatus = modelStatus,
+            cloudAiIndexStatus = cloudAiStatus,
             settings = settings,
             hasMediaPermission = repository.hasPermissionForEnabledSources(settings),
             isDeletingSelection = flags.isDeleting,
@@ -428,6 +434,58 @@ class VaultViewModel(
     fun cancelIndexing() {
         repository.cancelIndexing()
         snackbarMessage.value = "Indexing stopped"
+    }
+
+    suspend fun testAndSaveCloudAi(config: CloudAiConfig): Result<String> {
+        val result = repository.testCloudAiConnection(config)
+        if (result.isSuccess) {
+            repository.saveCloudAiConfiguration(
+                mode = config.mode,
+                otherPreset = config.otherPreset,
+                apiKey = config.apiKey,
+                verified = true,
+                indexingModel = config.effectiveIndexingModel,
+                askModel = config.effectiveAskModel,
+                customBaseUrl = config.customBaseUrl
+            )
+            snackbarMessage.value = "Connected to ${config.providerDisplayLabel}!"
+        }
+        return result
+    }
+
+    suspend fun saveOfflineOnlyAi() {
+        val current = uiState.value.settings
+        repository.saveCloudAiConfiguration(
+            mode = AiProviderMode.OFFLINE_ONLY,
+            otherPreset = current.otherAiProviderPreset,
+            apiKey = current.aiApiKey,
+            verified = false,
+            indexingModel = current.aiIndexingModel,
+            askModel = current.aiAskModel,
+            customBaseUrl = current.aiCustomBaseUrl
+        )
+    }
+
+    fun startCloudAiIndexing() {
+        viewModelScope.launch {
+            if (!uiState.value.settings.isCloudAiConfigured) return@launch
+            if (!uiState.value.settings.smartAiIndexingEnabled) {
+                repository.updateSmartAiIndexingEnabled(true)
+            }
+            repository.startCloudAiIndexing()
+            snackbarMessage.value = "Smart AI Indexing started in background…"
+        }
+    }
+
+    fun cancelCloudAiIndexing() {
+        repository.cancelCloudAiIndexing()
+        snackbarMessage.value = "Smart AI Indexing paused"
+    }
+
+    fun dismissVaultAiBanner() {
+        viewModelScope.launch {
+            repository.updateDismissedVaultAiBanner(true)
+        }
     }
 
     fun scanDeviceScreenshots() {

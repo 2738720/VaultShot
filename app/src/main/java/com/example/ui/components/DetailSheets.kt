@@ -35,7 +35,6 @@ import androidx.compose.material.icons.rounded.Call
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.CreateNewFolder
-import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.EditNote
 import androidx.compose.material.icons.rounded.Email
 import androidx.compose.material.icons.rounded.Event
@@ -43,7 +42,6 @@ import androidx.compose.material.icons.rounded.LocalParking
 import androidx.compose.material.icons.rounded.LocalShipping
 import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.Map
-import androidx.compose.material.icons.rounded.Memory
 import androidx.compose.material.icons.rounded.NotificationsActive
 import androidx.compose.material.icons.rounded.OpenInNew
 import androidx.compose.material.icons.rounded.Password
@@ -92,7 +90,6 @@ import com.example.data.model.QuickActionType
 import com.example.data.repository.ScreenshotRepository
 import com.example.domain.ai.AskImageMessage
 import com.example.domain.ai.AskImagePromptBuilder
-import com.example.domain.ai.ModelStatus
 import com.example.domain.cleanup.ItemLifespan
 import com.example.domain.cleanup.SelfDestructPreset
 import com.example.domain.live.ChecklistItem
@@ -122,7 +119,8 @@ fun DetailInfoSheet(
     sensitiveReason: String?,
     isReanalyzing: Boolean,
     isLockboxBusy: Boolean,
-    modelStatus: ModelStatus,
+    isCloudAiConfigured: Boolean,
+    aiProviderLabel: String,
     customCollections: List<CustomCollectionEntity>,
     assignedCollectionIds: Set<Long>,
     onManageCollections: () -> Unit,
@@ -136,7 +134,7 @@ fun DetailInfoSheet(
     onToggleChecklistItem: (Int) -> Unit,
     onResetChecklist: () -> Unit,
     onMoveToLockbox: () -> Unit,
-    onOpenModelManager: () -> Unit,
+    onSetupCloudAi: () -> Unit,
     onDismiss: () -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -561,7 +559,7 @@ fun DetailInfoSheet(
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             Text(
-                                text = "ON-DEVICE SUMMARY",
+                                text = if (screenshot.aiIndexed || screenshot.analyzedByLlm) "AI SUMMARY" else "SUMMARY",
                                 style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
                                 color = MaterialTheme.colorScheme.primary
                             )
@@ -578,10 +576,10 @@ fun DetailInfoSheet(
                                 }
                                 FilledTonalButton(
                                     onClick = {
-                                        if (modelStatus == ModelStatus.READY) {
+                                        if (isCloudAiConfigured) {
                                             onGenerateWithAi()
                                         } else {
-                                            onOpenModelManager()
+                                            onSetupCloudAi()
                                         }
                                     },
                                     enabled = !isReanalyzing,
@@ -905,18 +903,18 @@ fun DetailAskAiSheet(
     itemId: Long,
     isVideo: Boolean,
     maxSheetHeight: Dp,
-    modelStatus: ModelStatus,
+    isCloudAiConfigured: Boolean,
+    aiProviderLabel: String,
     messages: List<AskImageMessage>,
     isGenerating: Boolean,
     onAskQuestion: (String) -> Unit,
     onCopyAnswer: (String) -> Unit,
     onClearChat: () -> Unit,
-    onOpenModelManager: () -> Unit,
+    onSetupCloudAi: () -> Unit,
     onDismiss: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     var inputText by rememberSaveable(itemId) { mutableStateOf("") }
-    val modelReady = modelStatus == ModelStatus.READY
     val chatScrollState = rememberScrollState()
 
     LaunchedEffect(messages.size, isGenerating) {
@@ -927,7 +925,7 @@ fun DetailAskAiSheet(
 
     fun submitCurrentInput() {
         val trimmed = inputText.trim()
-        if (trimmed.isNotEmpty() && !isGenerating && modelReady) {
+        if (trimmed.isNotEmpty() && !isGenerating && isCloudAiConfigured) {
             onAskQuestion(trimmed)
             inputText = ""
         }
@@ -967,7 +965,7 @@ fun DetailAskAiSheet(
                 )
                 Surface(
                     shape = RoundedCornerShape(999.dp),
-                    color = if (modelReady) {
+                    color = if (isCloudAiConfigured) {
                         MaterialTheme.colorScheme.primaryContainer
                     } else {
                         MaterialTheme.colorScheme.surfaceContainerHigh
@@ -979,9 +977,9 @@ fun DetailAskAiSheet(
                         horizontalArrangement = Arrangement.spacedBy(4.dp)
                     ) {
                         Icon(
-                            imageVector = Icons.Rounded.Memory,
+                            imageVector = Icons.Rounded.AutoAwesome,
                             contentDescription = null,
-                            tint = if (modelReady) {
+                            tint = if (isCloudAiConfigured) {
                                 MaterialTheme.colorScheme.onPrimaryContainer
                             } else {
                                 MaterialTheme.colorScheme.onSurfaceVariant
@@ -989,9 +987,11 @@ fun DetailAskAiSheet(
                             modifier = Modifier.size(11.dp)
                         )
                         Text(
-                            text = if (modelReady) "Offline" else "No Model",
+                            text = if (isCloudAiConfigured) aiProviderLabel else "Setup AI",
                             style = MaterialTheme.typography.labelSmall,
-                            color = if (modelReady) {
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            color = if (isCloudAiConfigured) {
                                 MaterialTheme.colorScheme.onPrimaryContainer
                             } else {
                                 MaterialTheme.colorScheme.onSurfaceVariant
@@ -1026,7 +1026,7 @@ fun DetailAskAiSheet(
             }
         }
 
-        if (!modelReady) {
+        if (!isCloudAiConfigured) {
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -1035,25 +1035,25 @@ fun DetailAskAiSheet(
                 verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
                 Text(
-                    text = "Download an offline LiteRT-LM model to ask questions about text, visual tags, and dates completely on-device.",
+                    text = "Connect a free Google Gemini key (no credit card) or another AI provider to ask visual questions about this item instantly.",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
                 Button(
-                    onClick = onOpenModelManager,
+                    onClick = onSetupCloudAi,
                     shape = RoundedCornerShape(14.dp),
                     modifier = Modifier
                         .fillMaxWidth()
                         .height(48.dp)
-                        .testTag("detail_ask_open_models_button")
+                        .testTag("detail_ask_setup_ai_button")
                 ) {
                     Icon(
-                        imageVector = Icons.Rounded.Download,
+                        imageVector = Icons.Rounded.AutoAwesome,
                         contentDescription = null,
                         modifier = Modifier.size(18.dp)
                     )
                     Spacer(modifier = Modifier.width(8.dp))
-                    Text("Open Local AI Models", style = MaterialTheme.typography.labelLarge)
+                    Text("Connect Free AI (30s Setup)", style = MaterialTheme.typography.labelLarge)
                 }
             }
         } else {
@@ -1191,7 +1191,7 @@ fun DetailAskAiSheet(
                                     color = MaterialTheme.colorScheme.primary
                                 )
                                 Text(
-                                    text = "Thinking offline on CPU…",
+                                    text = "Thinking with $aiProviderLabel…",
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )

@@ -120,12 +120,15 @@ import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import coil.compose.AsyncImage
 import coil.request.ImageRequest
+import androidx.compose.material.icons.rounded.Pause
+import androidx.compose.material.icons.rounded.WarningAmber
+import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.LinearProgressIndicator
 import com.example.R
 import com.example.data.local.CustomCollectionEntity
 import com.example.data.local.ScreenshotEntity
 import com.example.data.model.VaultFilter
 import com.example.data.preferences.VaultGridLayout
-import com.example.domain.ai.ModelStatus
 import com.example.domain.export.VaultMediaExporter
 import com.example.domain.media.MediaClipboardHelper
 import com.example.domain.media.MediaStoreScreenshotScanner
@@ -135,6 +138,7 @@ import com.example.ui.components.CollectionEditorDialog
 import com.example.ui.components.CollectionVisuals
 import com.example.ui.components.CountdownPill
 import com.example.ui.components.ExportSelectionSheet
+import com.example.ui.components.GuidedAiSetupBottomSheet
 import com.example.ui.components.IndexingBanner
 import com.example.ui.components.PrivacyBadgePill
 import com.example.ui.util.DateFormatters
@@ -166,7 +170,7 @@ fun VaultScreen(
     val coroutineScope = rememberCoroutineScope()
     val snackbarHostState = remember { SnackbarHostState() }
     var searchExpanded by rememberSaveable { mutableStateOf(false) }
-    var dismissedModelBanner by rememberSaveable { mutableStateOf(false) }
+    var showAiSetupSheet by rememberSaveable { mutableStateOf(false) }
     var showLayoutMenu by remember { mutableStateOf(false) }
     var showExportSheet by remember { mutableStateOf(false) }
     var showBulkCollectionsSheet by remember { mutableStateOf(false) }
@@ -843,21 +847,148 @@ fun VaultScreen(
                 onCancel = { viewModel.cancelIndexing() }
             )
 
+            val showCloudIndexingBanner = uiState.settings.isCloudAiConfigured &&
+                !uiState.isMultiSelectMode &&
+                uiState.totalVaultCount > 0 &&
+                (uiState.cloudAiIndexStatus.isRunning ||
+                    uiState.cloudAiIndexStatus.rateLimitPaused ||
+                    (!uiState.settings.dismissedVaultAiBanner && uiState.unindexedAiCount > 0))
+
+            AnimatedVisibility(visible = showCloudIndexingBanner) {
+                val total = uiState.totalVaultCount
+                val indexed = uiState.aiIndexedCount.coerceAtMost(total)
+                val progressFraction = if (total > 0) {
+                    (indexed.toFloat() / total.toFloat()).coerceIn(0f, 1f)
+                } else {
+                    0f
+                }
+
+                Surface(
+                    shape = RoundedCornerShape(16.dp),
+                    color = MaterialTheme.colorScheme.surfaceContainer,
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.4f)),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 6.dp)
+                        .testTag("home_smart_ai_indexing_banner")
+                ) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 14.dp, vertical = 12.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            Icon(
+                                imageVector = if (uiState.cloudAiIndexStatus.rateLimitPaused) {
+                                    Icons.Rounded.WarningAmber
+                                } else {
+                                    Icons.Rounded.AutoAwesome
+                                },
+                                contentDescription = null,
+                                tint = if (uiState.cloudAiIndexStatus.rateLimitPaused) {
+                                    MaterialTheme.colorScheme.tertiary
+                                } else {
+                                    MaterialTheme.colorScheme.primary
+                                },
+                                modifier = Modifier.size(20.dp)
+                            )
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = "Smart AI Indexing • $indexed / $total",
+                                    style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
+                                    color = MaterialTheme.colorScheme.onSurface
+                                )
+                                Text(
+                                    text = when {
+                                        uiState.cloudAiIndexStatus.rateLimitPaused ->
+                                            uiState.cloudAiIndexStatus.statusMessage
+                                        uiState.cloudAiIndexStatus.isRunning ->
+                                            uiState.cloudAiIndexStatus.statusMessage.ifBlank { "Indexing in batches of 5…" }
+                                        else ->
+                                            "${uiState.unindexedAiCount} photos ready for smart tags & summaries (${uiState.settings.aiProviderDisplayLabel})"
+                                    },
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = if (uiState.cloudAiIndexStatus.rateLimitPaused) {
+                                        MaterialTheme.colorScheme.tertiary
+                                    } else {
+                                        MaterialTheme.colorScheme.onSurfaceVariant
+                                    },
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+
+                            if (uiState.cloudAiIndexStatus.isRunning) {
+                                OutlinedButton(
+                                    onClick = { viewModel.cancelCloudAiIndexing() },
+                                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                                    shape = RoundedCornerShape(10.dp),
+                                    modifier = Modifier.testTag("home_pause_ai_indexing_button")
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Pause,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                    Spacer(modifier = Modifier.width(4.dp))
+                                    Text("Pause")
+                                }
+                            } else {
+                                FilledTonalButton(
+                                    onClick = { viewModel.startCloudAiIndexing() },
+                                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                                    shape = RoundedCornerShape(10.dp),
+                                    modifier = Modifier.testTag("home_start_ai_indexing_button")
+                                ) {
+                                    Text(if (uiState.cloudAiIndexStatus.rateLimitPaused) "Resume" else "Index AI")
+                                }
+                                IconButton(
+                                    onClick = { viewModel.dismissVaultAiBanner() },
+                                    modifier = Modifier.size(34.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Close,
+                                        contentDescription = "Dismiss AI indexing banner",
+                                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                }
+                            }
+                        }
+
+                        if (uiState.cloudAiIndexStatus.isRunning || indexed > 0) {
+                            LinearProgressIndicator(
+                                progress = { progressFraction },
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(5.dp)
+                                    .clip(RoundedCornerShape(4.dp))
+                            )
+                        }
+                    }
+                }
+            }
+
             AnimatedVisibility(
-                visible = uiState.modelStatus == ModelStatus.NOT_INSTALLED &&
-                    !dismissedModelBanner &&
+                visible = !uiState.settings.isCloudAiConfigured &&
+                    !uiState.settings.dismissedVaultAiBanner &&
                     !uiState.isMultiSelectMode &&
                     (uiState.settings.hasCompletedInitialSetup || uiState.totalVaultCount > 0)
             ) {
                 Surface(
-                    onClick = onOpenModelManager,
+                    onClick = { showAiSetupSheet = true },
                     shape = RoundedCornerShape(16.dp),
                     color = MaterialTheme.colorScheme.surfaceContainer,
                     border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.35f)),
                     modifier = Modifier
                         .fillMaxWidth()
                         .padding(horizontal = 16.dp, vertical = 6.dp)
-                        .testTag("home_setup_local_ai_card")
+                        .testTag("home_setup_cloud_ai_card")
                 ) {
                     Row(
                         modifier = Modifier
@@ -873,7 +1004,7 @@ fun VaultScreen(
                         ) {
                             Box(contentAlignment = Alignment.Center) {
                                 Icon(
-                                    imageVector = Icons.Rounded.Memory,
+                                    imageVector = Icons.Rounded.AutoAwesome,
                                     contentDescription = null,
                                     tint = MaterialTheme.colorScheme.primary,
                                     modifier = Modifier.size(20.dp)
@@ -882,12 +1013,12 @@ fun VaultScreen(
                         }
                         Column(modifier = Modifier.weight(1f)) {
                             Text(
-                                text = "Enable On-Device AI (Local Models)",
+                                text = "Connect Free AI (Google Gemini)",
                                 style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
                                 color = MaterialTheme.colorScheme.onSurface
                             )
                             Text(
-                                text = "Auto-detect & download a local LLM right in the app",
+                                text = "30-second setup for instant Ask AI & smart summaries — or stay 100% offline",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 maxLines = 1,
@@ -896,11 +1027,11 @@ fun VaultScreen(
                         }
                         Icon(
                             imageVector = Icons.Rounded.ChevronRight,
-                            contentDescription = "Open Local AI Models",
+                            contentDescription = "Set up AI Assistant",
                             tint = MaterialTheme.colorScheme.primary
                         )
                         IconButton(
-                            onClick = { dismissedModelBanner = true },
+                            onClick = { viewModel.dismissVaultAiBanner() },
                             modifier = Modifier.size(36.dp)
                         ) {
                             Icon(
@@ -920,9 +1051,9 @@ fun VaultScreen(
                 uiState.totalVaultCount == 0 && !uiState.indexingProgress.isRunning -> {
                     if (uiState.hasMediaPermission && !uiState.settings.hasCompletedInitialSetup) {
                         InitialIndexingSetupState(
-                            hasLocalModelReady = uiState.modelStatus == ModelStatus.READY,
-                            activeModelName = uiState.settings.installedModelName,
-                            onDownloadModelFirst = onOpenModelManager,
+                            isCloudAiConfigured = uiState.settings.isCloudAiConfigured,
+                            providerLabel = uiState.settings.aiProviderDisplayLabel,
+                            onSetupFreeAi = { showAiSetupSheet = true },
                             onStartNow = { viewModel.completeSetupAndStartIndexing() },
                             modifier = Modifier.weight(1f)
                         )
@@ -1077,6 +1208,16 @@ fun VaultScreen(
             modifier = Modifier
                 .align(Alignment.BottomCenter)
                 .padding(bottom = 12.dp)
+        )
+    }
+
+    if (showAiSetupSheet) {
+        GuidedAiSetupBottomSheet(
+            settings = uiState.settings,
+            onTestAndSave = { config -> viewModel.testAndSaveCloudAi(config) },
+            onSaveOfflineOnly = { viewModel.saveOfflineOnlyAi() },
+            onDismiss = { showAiSetupSheet = false },
+            onConnected = { showAiSetupSheet = false }
         )
     }
 
@@ -1780,9 +1921,9 @@ private fun ScreenshotMasonryCard(
 
 @Composable
 private fun InitialIndexingSetupState(
-    hasLocalModelReady: Boolean,
-    activeModelName: String?,
-    onDownloadModelFirst: () -> Unit,
+    isCloudAiConfigured: Boolean,
+    providerLabel: String,
+    onSetupFreeAi: () -> Unit,
     onStartNow: () -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -1821,10 +1962,10 @@ private fun InitialIndexingSetupState(
                 ) {
                     Box(contentAlignment = Alignment.Center) {
                         Icon(
-                            imageVector = if (hasLocalModelReady) {
+                            imageVector = if (isCloudAiConfigured) {
                                 Icons.Rounded.CheckCircle
                             } else {
-                                Icons.Rounded.Memory
+                                Icons.Rounded.AutoAwesome
                             },
                             contentDescription = null,
                             tint = MaterialTheme.colorScheme.primary,
@@ -1834,17 +1975,17 @@ private fun InitialIndexingSetupState(
                 }
 
                 Text(
-                    text = "Ready to Index Your Vault",
+                    text = "Ready to Scan Your Vault",
                     style = MaterialTheme.typography.headlineSmall.copy(fontWeight = FontWeight.Bold),
                     color = MaterialTheme.colorScheme.onSurface,
                     textAlign = TextAlign.Center
                 )
 
                 Text(
-                    text = if (hasLocalModelReady) {
-                        "Local AI model (${activeModelName ?: "LiteRT-LM"}) is ready. Start indexing your screenshots with full on-device summaries, smart categories, and offline Q&A."
+                    text = if (isCloudAiConfigured) {
+                        "$providerLabel is connected. Start scanning your screenshots for instant offline OCR search, smart categories, and Ask AI."
                     } else {
-                        "Indexing is paused so you can optionally download a local AI model first for richer summaries and offline Q&A—or start immediately in Fast Mode and re-index anytime from Settings."
+                        "VaultShot indexes your screenshots 100% offline with fast ML Kit OCR. You can also connect a free Google Gemini API key anytime for instant Ask AI and visual summaries."
                     },
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -1853,94 +1994,46 @@ private fun InitialIndexingSetupState(
 
                 Spacer(modifier = Modifier.height(4.dp))
 
-                if (hasLocalModelReady) {
-                    Button(
-                        onClick = onStartNow,
-                        shape = RoundedCornerShape(16.dp),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(52.dp)
-                            .testTag("initial_setup_start_now_button")
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.PlayArrow,
-                            contentDescription = null,
-                            modifier = Modifier.size(20.dp)
-                        )
-                        Spacer(modifier = Modifier.width(8.dp))
-                        Text(
-                            text = "Start Indexing Now",
-                            style = MaterialTheme.typography.labelLarge
-                        )
-                    }
+                Button(
+                    onClick = onStartNow,
+                    shape = RoundedCornerShape(16.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(52.dp)
+                        .testTag("initial_setup_start_now_button")
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.PlayArrow,
+                        contentDescription = null,
+                        modifier = Modifier.size(20.dp)
+                    )
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text(
+                        text = "Start Scanning Vault",
+                        style = MaterialTheme.typography.labelLarge
+                    )
+                }
 
+                if (!isCloudAiConfigured) {
                     OutlinedButton(
-                        onClick = onDownloadModelFirst,
-                        shape = RoundedCornerShape(16.dp),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(48.dp)
-                            .testTag("initial_setup_manage_models_button")
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.Memory,
-                            contentDescription = null,
-                            modifier = Modifier.size(18.dp)
-                        )
-                        Spacer(modifier = Modifier.width(8.dp))
-                        Text("Manage Local AI Models")
-                    }
-                } else {
-                    Button(
-                        onClick = onDownloadModelFirst,
-                        shape = RoundedCornerShape(16.dp),
-                        colors = ButtonDefaults.buttonColors(
-                            containerColor = MaterialTheme.colorScheme.primary,
-                            contentColor = MaterialTheme.colorScheme.onPrimary
-                        ),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(52.dp)
-                            .testTag("initial_setup_download_model_button")
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.Download,
-                            contentDescription = null,
-                            modifier = Modifier.size(20.dp)
-                        )
-                        Spacer(modifier = Modifier.width(8.dp))
-                        Text(
-                            text = "Download Local AI Model First",
-                            style = MaterialTheme.typography.labelLarge
-                        )
-                    }
-
-                    OutlinedButton(
-                        onClick = onStartNow,
+                        onClick = onSetupFreeAi,
                         shape = RoundedCornerShape(16.dp),
                         modifier = Modifier
                             .fillMaxWidth()
                             .height(50.dp)
-                            .testTag("initial_setup_fast_mode_button")
+                            .testTag("initial_setup_free_ai_button")
                     ) {
                         Icon(
-                            imageVector = Icons.Rounded.Bolt,
+                            imageVector = Icons.Rounded.AutoAwesome,
                             contentDescription = null,
                             modifier = Modifier.size(18.dp)
                         )
                         Spacer(modifier = Modifier.width(8.dp))
                         Text(
-                            text = "Start Now (Fast Mode)",
+                            text = "Connect Free AI (Optional)",
                             style = MaterialTheme.typography.labelLarge
                         )
                     }
-
-                    Text(
-                        text = "Fast Mode uses ML Kit OCR & local heuristics. You can download a local LLM and re-index your library anytime from Settings.",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        textAlign = TextAlign.Center
-                    )
                 }
             }
         }

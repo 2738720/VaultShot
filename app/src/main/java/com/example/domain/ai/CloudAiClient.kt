@@ -1,0 +1,719 @@
+package com.example.domain.ai
+
+import android.content.Context
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.net.Uri
+import android.util.Base64
+import android.util.Log
+import com.example.data.model.ScreenshotCategory
+import com.example.data.preferences.AiProviderMode
+import com.example.data.preferences.OtherAiProviderPreset
+import com.example.data.preferences.VaultSettingsState
+import java.io.ByteArrayOutputStream
+import java.io.File
+import java.io.IOException
+import java.net.SocketTimeoutException
+import java.net.UnknownHostException
+import java.util.concurrent.TimeUnit
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.buildJsonArray
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.intOrNull
+import kotlinx.serialization.json.jsonArray
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
+import kotlinx.serialization.json.put
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import okhttp3.RequestBody.Companion.toRequestBody
+
+data class CloudAiConfig(
+    val mode: AiProviderMode,
+    val otherPreset: OtherAiProviderPreset,
+    val apiKey: String,
+    val indexingModel: String,
+    val askModel: String,
+    val customBaseUrl: String
+) {
+    val isConfigured: Boolean
+        get() = mode != AiProviderMode.OFFLINE_ONLY && apiKey.isNotBlank()
+
+    val effectiveIndexingModel: String
+        get() = indexingModel.trim().ifBlank {
+            when (mode) {
+                AiProviderMode.GEMINI -> com.example.data.preferences.AiDefaults.GEMINI_INDEXING_MODEL
+                AiProviderMode.OTHER_PROVIDER -> otherPreset.defaultIndexingModel
+                AiProviderMode.OFFLINE_ONLY -> ""
+            }
+        }
+
+    val effectiveAskModel: String
+        get() = askModel.trim().ifBlank {
+            when (mode) {
+                AiProviderMode.GEMINI -> com.example.data.preferences.AiDefaults.GEMINI_ASK_MODEL
+                AiProviderMode.OTHER_PROVIDER -> otherPreset.defaultAskModel
+                AiProviderMode.OFFLINE_ONLY -> ""
+            }
+        }
+
+    val effectiveBaseUrl: String
+        get() = customBaseUrl.trim().ifBlank { otherPreset.defaultBaseUrl }
+
+    val providerDisplayLabel: String
+        get() = when (mode) {
+            AiProviderMode.GEMINI -> "Google Gemini"
+            AiProviderMode.OTHER_PROVIDER -> otherPreset.label
+            AiProviderMode.OFFLINE_ONLY -> "Offline Only"
+        }
+}
+
+fun VaultSettingsState.toCloudAiConfig(): CloudAiConfig = CloudAiConfig(
+    mode = aiProviderMode,
+    otherPreset = otherAiProviderPreset,
+    apiKey = aiApiKey.trim(),
+    indexingModel = effectiveIndexingModel,
+    askModel = effectiveAskModel,
+    customBaseUrl = aiCustomBaseUrl.trim()
+)
+
+class CloudAiRateLimitException(message: String) : Exception(message)
+
+data class CloudAiBatchItemInput(
+    val index: Int,
+    val entityId: Long,
+    val displayName: String,
+    val ocrSnippet: String,
+    val jpegBytes: ByteArray?
+)
+
+data class CloudAiBatchItemResult(
+    val index: Int,
+    val summary: String,
+    val tags: List<String>,
+    val category: ScreenshotCategory
+)
+
+private sealed interface MultimodalPart {
+    data class Text(val text: String) : MultimodalPart
+    data class JpegImage(val bytes: ByteArray) : MultimodalPart
+}
+
+class CloudAiClient {
+
+    private val json = Json {
+        ignoreUnknownKeys = true
+        isLenient = true
+    }
+
+    private val httpClient: OkHttpClient by lazy {
+        OkHttpClient.Builder()
+            .connectTimeout(25, TimeUnit.SECONDS)
+            .readTimeout(60, TimeUnit.SECONDS)
+            .writeTimeout(45, TimeUnit.SECONDS)
+            .build()
+    }
+
+    suspend fun testConnection(config: CloudAiConfig): Result<String> = withContext(Dispatchers.IO) {
+        if (!config.isConfigured) {
+            return@withContext Result.failure(
+                IllegalStateException("Enter an API key first before testing.")
+            )
+        }
+        val testModel = config.effectiveAskModel
+        runCatching {
+            val response = sendRequest(
+                config = config,
+                model = testModel,
+                systemInstruction = "Reply with OK.",
+                parts = listOf(MultimodalPart.Text("Reply with OK.")),
+                maxOutputTokens = 16,
+                jsonMode = false
+            )
+            if (response.isBlank()) {
+                throw IOException("Received an empty response from ${config.providerDisplayLabel}.")
+            }
+            "Connected to ${config.providerDisplayLabel} ($testModel)"
+        }
+    }
+
+    suspend fun indexImageBatch(
+        config: CloudAiConfig,
+        items: List<CloudAiBatchItemInput>
+    ): Result<List<CloudAiBatchItemResult>> = withContext(Dispatchers.IO) {
+        if (!config.isConfigured || items.isEmpty()) {
+            return@withContext Result.success(emptyList())
+        }
+
+        val validCategories = ScreenshotCategory.entries.joinToString(", ") { it.name }
+        val systemInstruction = """
+            You are VaultShot's visual media indexer. For each numbered item below, inspect its image (if provided) and OCR text snippet, then return ONLY a valid JSON array with one object per item:
+            [{"index": 0, "summary": "Short 1-2 sentence plain-English description of what is in the image", "tags": ["tag1", "tag2", "tag3"], "category": "RECEIPTS"}]
+            Rules:
+            - "index" MUST match the item number (0..${items.lastIndex}).
+            - "summary" MUST be concise, natural, and factual (max 180 chars).
+            - "tags" MUST have 3 to 6 short lowercase searchable keywords (objects, brands, topics, colors, places).
+            - "category" MUST be exactly one of: $validCategories
+            - Output ONLY raw JSON array. No markdown fences, no commentary.
+        """.trimIndent()
+
+        val parts = mutableListOf<MultimodalPart>()
+        parts += MultimodalPart.Text("Analyze these ${items.size} items and return the JSON array:")
+        items.forEach { item ->
+            val snippet = item.ocrSnippet.take(600).ifBlank { "(none)" }
+            parts += MultimodalPart.Text(
+                "\n--- Item #${item.index} ---\nFilename: ${item.displayName}\nOCR text: $snippet"
+            )
+            item.jpegBytes?.let { bytes ->
+                parts += MultimodalPart.JpegImage(bytes)
+            }
+        }
+
+        runCatching {
+            val raw = sendRequest(
+                config = config,
+                model = config.effectiveIndexingModel,
+                systemInstruction = systemInstruction,
+                parts = parts,
+                maxOutputTokens = 1400,
+                jsonMode = true
+            )
+            parseBatchJson(raw, items.size)
+        }
+    }
+
+    suspend fun summarizeSingleItem(
+        config: CloudAiConfig,
+        displayName: String,
+        ocrText: String,
+        jpegBytes: ByteArray?
+    ): Result<CloudAiBatchItemResult> = withContext(Dispatchers.IO) {
+        if (!config.isConfigured) {
+            return@withContext Result.failure(IllegalStateException("Cloud AI is not configured."))
+        }
+        val validCategories = ScreenshotCategory.entries.joinToString(", ") { it.name }
+        val systemInstruction = """
+            You are VaultShot's visual assistant. Summarize the image and OCR text, then return ONLY a JSON object:
+            {"summary": "Clear 1-2 sentence summary highlighting key facts, amounts, dates, or visual content", "tags": ["tag1", "tag2", "tag3", "tag4"], "category": "NOTES"}
+            Valid categories: $validCategories. Output ONLY valid JSON.
+        """.trimIndent()
+
+        val parts = mutableListOf<MultimodalPart>()
+        parts += MultimodalPart.Text(
+            "Filename: $displayName\nOCR text:\n${ocrText.take(2500).ifBlank { "(none)" }}"
+        )
+        jpegBytes?.let { parts += MultimodalPart.JpegImage(it) }
+
+        runCatching {
+            val raw = sendRequest(
+                config = config,
+                model = config.effectiveAskModel,
+                systemInstruction = systemInstruction,
+                parts = parts,
+                maxOutputTokens = 512,
+                jsonMode = true
+            )
+            parseSingleJson(raw)
+        }
+    }
+
+    suspend fun askImage(
+        config: CloudAiConfig,
+        systemInstruction: String,
+        prompt: String,
+        jpegBytes: ByteArray?
+    ): Result<String> = withContext(Dispatchers.IO) {
+        if (!config.isConfigured) {
+            return@withContext Result.failure(IllegalStateException("Cloud AI is not configured."))
+        }
+        val parts = mutableListOf<MultimodalPart>()
+        parts += MultimodalPart.Text(prompt)
+        jpegBytes?.let { parts += MultimodalPart.JpegImage(it) }
+
+        runCatching {
+            sendRequest(
+                config = config,
+                model = config.effectiveAskModel,
+                systemInstruction = systemInstruction,
+                parts = parts,
+                maxOutputTokens = 768,
+                jsonMode = false
+            ).trim()
+        }
+    }
+
+    private fun sendRequest(
+        config: CloudAiConfig,
+        model: String,
+        systemInstruction: String,
+        parts: List<MultimodalPart>,
+        maxOutputTokens: Int,
+        jsonMode: Boolean
+    ): String {
+        return when {
+            config.mode == AiProviderMode.GEMINI ->
+                callGemini(config.apiKey, model, systemInstruction, parts, maxOutputTokens, jsonMode)
+
+            config.mode == AiProviderMode.OTHER_PROVIDER &&
+                config.otherPreset == OtherAiProviderPreset.CLAUDE ->
+                callAnthropic(config, model, systemInstruction, parts, maxOutputTokens)
+
+            else ->
+                callOpenAiCompatible(config, model, systemInstruction, parts, maxOutputTokens)
+        }
+    }
+
+    private fun callGemini(
+        apiKey: String,
+        model: String,
+        systemInstruction: String,
+        parts: List<MultimodalPart>,
+        maxOutputTokens: Int,
+        jsonMode: Boolean
+    ): String {
+        val cleanModel = model.removePrefix("models/").trim()
+        val url = "https://generativelanguage.googleapis.com/v1beta/models/$cleanModel:generateContent"
+
+        val payload = buildJsonObject {
+            if (systemInstruction.isNotBlank()) {
+                put(
+                    "system_instruction",
+                    buildJsonObject {
+                        put(
+                            "parts",
+                            buildJsonArray {
+                                add(buildJsonObject { put("text", systemInstruction) })
+                            }
+                        )
+                    }
+                )
+            }
+            put(
+                "contents",
+                buildJsonArray {
+                    add(
+                        buildJsonObject {
+                            put("role", "user")
+                            put(
+                                "parts",
+                                buildJsonArray {
+                                    parts.forEach { part ->
+                                        when (part) {
+                                            is MultimodalPart.Text -> add(
+                                                buildJsonObject { put("text", part.text) }
+                                            )
+                                            is MultimodalPart.JpegImage -> add(
+                                                buildJsonObject {
+                                                    put(
+                                                        "inline_data",
+                                                        buildJsonObject {
+                                                            put("mime_type", "image/jpeg")
+                                                            put(
+                                                                "data",
+                                                                Base64.encodeToString(
+                                                                    part.bytes,
+                                                                    Base64.NO_WRAP
+                                                                )
+                                                            )
+                                                        }
+                                                    )
+                                                }
+                                            )
+                                        }
+                                    }
+                                }
+                            )
+                        }
+                    )
+                }
+            )
+            put(
+                "generationConfig",
+                buildJsonObject {
+                    put("temperature", 0.2)
+                    put("maxOutputTokens", maxOutputTokens)
+                    if (jsonMode) {
+                        put("responseMimeType", "application/json")
+                    }
+                }
+            )
+        }
+
+        val request = Request.Builder()
+            .url(url)
+            .header("x-goog-api-key", apiKey)
+            .header("Content-Type", "application/json")
+            .post(payload.toString().toRequestBody(JSON_MEDIA_TYPE))
+            .build()
+
+        val bodyString = executeRequest(request, "Google Gemini", cleanModel)
+        val root = json.parseToJsonElement(bodyString).jsonObject
+        val candidates = root["candidates"]?.jsonArray
+        val firstContent = candidates?.firstOrNull()?.jsonObject?.get("content")?.jsonObject
+        val outParts = firstContent?.get("parts")?.jsonArray
+        val text = outParts
+            ?.mapNotNull { it.jsonObject["text"]?.jsonPrimitive?.contentOrNull }
+            ?.joinToString("\n")
+            ?.trim()
+            .orEmpty()
+
+        if (text.isBlank()) {
+            throw IOException("Gemini returned an empty response.")
+        }
+        return text
+    }
+
+    private fun callAnthropic(
+        config: CloudAiConfig,
+        model: String,
+        systemInstruction: String,
+        parts: List<MultimodalPart>,
+        maxOutputTokens: Int
+    ): String {
+        val url = config.effectiveBaseUrl.ifBlank { OtherAiProviderPreset.CLAUDE.defaultBaseUrl }
+        val payload = buildJsonObject {
+            put("model", model)
+            put("max_tokens", maxOutputTokens)
+            if (systemInstruction.isNotBlank()) {
+                put("system", systemInstruction)
+            }
+            put(
+                "messages",
+                buildJsonArray {
+                    add(
+                        buildJsonObject {
+                            put("role", "user")
+                            put(
+                                "content",
+                                buildJsonArray {
+                                    parts.forEach { part ->
+                                        when (part) {
+                                            is MultimodalPart.Text -> add(
+                                                buildJsonObject {
+                                                    put("type", "text")
+                                                    put("text", part.text)
+                                                }
+                                            )
+                                            is MultimodalPart.JpegImage -> add(
+                                                buildJsonObject {
+                                                    put("type", "image")
+                                                    put(
+                                                        "source",
+                                                        buildJsonObject {
+                                                            put("type", "base64")
+                                                            put("media_type", "image/jpeg")
+                                                            put(
+                                                                "data",
+                                                                Base64.encodeToString(
+                                                                    part.bytes,
+                                                                    Base64.NO_WRAP
+                                                                )
+                                                            )
+                                                        }
+                                                    )
+                                                }
+                                            )
+                                        }
+                                    }
+                                }
+                            )
+                        }
+                    )
+                }
+            )
+        }
+
+        val request = Request.Builder()
+            .url(url)
+            .header("x-api-key", config.apiKey)
+            .header("anthropic-version", "2023-06-01")
+            .header("Content-Type", "application/json")
+            .post(payload.toString().toRequestBody(JSON_MEDIA_TYPE))
+            .build()
+
+        val bodyString = executeRequest(request, "Claude", model)
+        val root = json.parseToJsonElement(bodyString).jsonObject
+        val contentArr = root["content"]?.jsonArray
+        val text = contentArr
+            ?.mapNotNull { it.jsonObject["text"]?.jsonPrimitive?.contentOrNull }
+            ?.joinToString("\n")
+            ?.trim()
+            .orEmpty()
+        if (text.isBlank()) {
+            throw IOException("Claude returned an empty response.")
+        }
+        return text
+    }
+
+    private fun callOpenAiCompatible(
+        config: CloudAiConfig,
+        model: String,
+        systemInstruction: String,
+        parts: List<MultimodalPart>,
+        maxOutputTokens: Int
+    ): String {
+        val rawBase = config.effectiveBaseUrl.trim().trimEnd('/')
+        if (rawBase.isBlank()) {
+            throw IllegalArgumentException(
+                "Enter a Custom Base URL in Advanced Settings (for example https://api.openai.com/v1)."
+            )
+        }
+        val url = if (rawBase.endsWith("/chat/completions")) {
+            rawBase
+        } else {
+            "$rawBase/chat/completions"
+        }
+
+        val payload = buildJsonObject {
+            put("model", model)
+            put("temperature", 0.2)
+            put("max_tokens", maxOutputTokens)
+            put(
+                "messages",
+                buildJsonArray {
+                    if (systemInstruction.isNotBlank()) {
+                        add(
+                            buildJsonObject {
+                                put("role", "system")
+                                put("content", systemInstruction)
+                            }
+                        )
+                    }
+                    add(
+                        buildJsonObject {
+                            put("role", "user")
+                            put(
+                                "content",
+                                buildJsonArray {
+                                    parts.forEach { part ->
+                                        when (part) {
+                                            is MultimodalPart.Text -> add(
+                                                buildJsonObject {
+                                                    put("type", "text")
+                                                    put("text", part.text)
+                                                }
+                                            )
+                                            is MultimodalPart.JpegImage -> add(
+                                                buildJsonObject {
+                                                    put("type", "image_url")
+                                                    put(
+                                                        "image_url",
+                                                        buildJsonObject {
+                                                            put(
+                                                                "url",
+                                                                "data:image/jpeg;base64," +
+                                                                    Base64.encodeToString(
+                                                                        part.bytes,
+                                                                        Base64.NO_WRAP
+                                                                    )
+                                                            )
+                                                        }
+                                                    )
+                                                }
+                                            )
+                                        }
+                                    }
+                                }
+                            )
+                        }
+                    )
+                }
+            )
+        }
+
+        val reqBuilder = Request.Builder()
+            .url(url)
+            .header("Authorization", "Bearer ${config.apiKey}")
+            .header("Content-Type", "application/json")
+            .post(payload.toString().toRequestBody(JSON_MEDIA_TYPE))
+
+        if (config.otherPreset == OtherAiProviderPreset.OPENROUTER) {
+            reqBuilder.header("HTTP-Referer", "https://github.com/2738720/VaultShot")
+            reqBuilder.header("X-Title", "VaultShot")
+        }
+
+        val bodyString = executeRequest(request = reqBuilder.build(), providerName = config.providerDisplayLabel, model = model)
+        val root = json.parseToJsonElement(bodyString).jsonObject
+        val messageObj = root["choices"]?.jsonArray?.firstOrNull()?.jsonObject?.get("message")?.jsonObject
+        val contentEl = messageObj?.get("content")
+        val text = when (contentEl) {
+            is JsonPrimitive -> contentEl.contentOrNull.orEmpty()
+            is JsonArray -> contentEl.mapNotNull {
+                it.jsonObject["text"]?.jsonPrimitive?.contentOrNull
+            }.joinToString("\n")
+            else -> ""
+        }.trim()
+
+        if (text.isBlank()) {
+            throw IOException("${config.providerDisplayLabel} returned an empty response.")
+        }
+        return text
+    }
+
+    private fun executeRequest(request: Request, providerName: String, model: String): String {
+        try {
+            httpClient.newCall(request).execute().use { response ->
+                val body = response.body?.string().orEmpty()
+                if (response.isSuccessful) return body
+
+                val apiErrorMsg = extractApiErrorMessage(body)
+                Log.w(TAG, "$providerName HTTP ${response.code}: $apiErrorMsg")
+                when (response.code) {
+                    429 -> throw CloudAiRateLimitException(
+                        "Daily or per-minute rate limit reached (HTTP 429)."
+                    )
+                    401, 403 -> throw IOException(
+                        "Your API key looks invalid or unauthorized. Double-check your key and try again."
+                    )
+                    404 -> throw IOException(
+                        "Model \"$model\" wasn't found on $providerName. Check the Model ID in Advanced Settings."
+                    )
+                    in 500..599 -> throw IOException(
+                        "$providerName is temporarily busy (HTTP ${response.code}). Try again in a moment."
+                    )
+                    else -> throw IOException(
+                        apiErrorMsg.ifBlank { "$providerName returned HTTP ${response.code}." }
+                    )
+                }
+            }
+        } catch (rate: CloudAiRateLimitException) {
+            throw rate
+        } catch (e: UnknownHostException) {
+            throw IOException("No internet connection — couldn't reach $providerName.")
+        } catch (e: SocketTimeoutException) {
+            throw IOException("Connection to $providerName timed out. Check your signal and try again.")
+        } catch (e: IOException) {
+            throw e
+        } catch (e: Exception) {
+            throw IOException(e.message ?: "Unexpected error calling $providerName.")
+        }
+    }
+
+    private fun extractApiErrorMessage(rawBody: String): String {
+        if (rawBody.isBlank()) return ""
+        return runCatching {
+            val obj = json.parseToJsonElement(rawBody).jsonObject
+            val errObj = obj["error"]?.jsonObject
+            errObj?.get("message")?.jsonPrimitive?.contentOrNull
+                ?: obj["message"]?.jsonPrimitive?.contentOrNull
+                ?: ""
+        }.getOrDefault("")
+    }
+
+    private fun parseBatchJson(raw: String, expectedCount: Int): List<CloudAiBatchItemResult> {
+        val cleaned = stripCodeFences(raw)
+        val start = cleaned.indexOf('[')
+        val end = cleaned.lastIndexOf(']')
+        val arrayStr = if (start >= 0 && end > start) cleaned.substring(start, end + 1) else cleaned
+        val arr = json.parseToJsonElement(arrayStr).jsonArray
+        return arr.mapIndexedNotNull { pos, element ->
+            val obj = element as? JsonObject ?: return@mapIndexedNotNull null
+            val idx = obj["index"]?.jsonPrimitive?.intOrNull ?: pos
+            if (idx !in 0 until expectedCount) return@mapIndexedNotNull null
+            parseResultObject(idx, obj)
+        }
+    }
+
+    private fun parseSingleJson(raw: String): CloudAiBatchItemResult {
+        val cleaned = stripCodeFences(raw)
+        val start = cleaned.indexOf('{')
+        val end = cleaned.lastIndexOf('}')
+        val objStr = if (start >= 0 && end > start) cleaned.substring(start, end + 1) else cleaned
+        val obj = json.parseToJsonElement(objStr).jsonObject
+        return parseResultObject(0, obj)
+    }
+
+    private fun parseResultObject(index: Int, obj: JsonObject): CloudAiBatchItemResult {
+        val summary = obj["summary"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
+        val tags = obj["tags"]?.jsonArray
+            ?.mapNotNull { it.jsonPrimitive.contentOrNull?.trim()?.lowercase() }
+            ?.filter { it.isNotBlank() }
+            ?.distinct()
+            ?.take(8)
+            .orEmpty()
+        val rawCat = obj["category"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
+        val category = ScreenshotCategory.fromStored(rawCat.uppercase())
+        return CloudAiBatchItemResult(
+            index = index,
+            summary = summary,
+            tags = tags,
+            category = category
+        )
+    }
+
+    private fun stripCodeFences(raw: String): String {
+        val trimmed = raw.trim()
+        if (!trimmed.startsWith("```")) return trimmed
+        val firstNewline = trimmed.indexOf('\n')
+        val body = if (firstNewline > 0) trimmed.substring(firstNewline + 1) else trimmed.removePrefix("```")
+        return body.removeSuffix("```").trim()
+    }
+
+    companion object {
+        private const val TAG = "CloudAiClient"
+        private val JSON_MEDIA_TYPE = "application/json; charset=utf-8".toMediaType()
+
+        fun encodeCompressedJpeg(
+            context: Context,
+            uriString: String,
+            maxDimensionPx: Int,
+            quality: Int = 78
+        ): ByteArray? {
+            if (uriString.isBlank()) return null
+            return runCatching {
+                val uri = Uri.parse(uriString)
+                val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                openUriStream(context, uri)?.use { stream ->
+                    BitmapFactory.decodeStream(stream, null, bounds)
+                }
+                val rawW = bounds.outWidth
+                val rawH = bounds.outHeight
+                if (rawW <= 0 || rawH <= 0) return null
+
+                var sampleSize = 1
+                val maxSide = maxOf(rawW, rawH)
+                while (maxSide / (sampleSize * 2) >= maxDimensionPx) {
+                    sampleSize *= 2
+                }
+
+                val decodeOpts = BitmapFactory.Options().apply {
+                    inSampleSize = sampleSize
+                    inPreferredConfig = Bitmap.Config.RGB_565
+                }
+                val decoded = openUriStream(context, uri)?.use { stream ->
+                    BitmapFactory.decodeStream(stream, null, decodeOpts)
+                } ?: return null
+
+                val longest = maxOf(decoded.width, decoded.height)
+                val finalBitmap = if (longest > maxDimensionPx) {
+                    val scale = maxDimensionPx.toFloat() / longest.toFloat()
+                    val targetW = (decoded.width * scale).toInt().coerceAtLeast(1)
+                    val targetH = (decoded.height * scale).toInt().coerceAtLeast(1)
+                    Bitmap.createScaledBitmap(decoded, targetW, targetH, true).also {
+                        if (it !== decoded) decoded.recycle()
+                    }
+                } else {
+                    decoded
+                }
+
+                ByteArrayOutputStream().use { out ->
+                    finalBitmap.compress(Bitmap.CompressFormat.JPEG, quality, out)
+                    finalBitmap.recycle()
+                    out.toByteArray()
+                }
+            }.getOrNull()
+        }
+
+        private fun openUriStream(context: Context, uri: Uri) = when (uri.scheme) {
+            "file" -> uri.path?.let { File(it) }?.takeIf { it.exists() }?.inputStream()
+            else -> context.contentResolver.openInputStream(uri)
+        }
+    }
+}

@@ -22,8 +22,6 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.Send
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.ContentCopy
-import androidx.compose.material.icons.rounded.Download
-import androidx.compose.material.icons.rounded.Memory
 import androidx.compose.material.icons.rounded.QuestionAnswer
 import androidx.compose.material3.AssistChip
 import androidx.compose.material3.AssistChipDefaults
@@ -51,28 +49,27 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.unit.dp
 import com.example.domain.ai.AskImageMessage
 import com.example.domain.ai.AskImagePromptBuilder
-import com.example.domain.ai.ModelStatus
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun AskImageSection(
     isVideo: Boolean,
-    modelStatus: ModelStatus,
+    isCloudAiConfigured: Boolean,
+    aiProviderLabel: String,
     visualLabels: List<String>,
     messages: List<AskImageMessage>,
     isGenerating: Boolean,
     onAskQuestion: (String) -> Unit,
     onCopyAnswer: (String) -> Unit,
     onClearChat: () -> Unit,
-    onOpenModelManager: () -> Unit,
+    onSetupCloudAi: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     var inputText by rememberSaveable { mutableStateOf("") }
-    val modelReady = modelStatus == ModelStatus.READY
 
     fun submitCurrentInput() {
         val trimmed = inputText.trim()
-        if (trimmed.isNotEmpty() && !isGenerating && modelReady) {
+        if (trimmed.isNotEmpty() && !isGenerating && isCloudAiConfigured) {
             onAskQuestion(trimmed)
             inputText = ""
         }
@@ -130,7 +127,7 @@ fun AskImageSection(
 
                     Surface(
                         shape = RoundedCornerShape(999.dp),
-                        color = if (modelReady) {
+                        color = if (isCloudAiConfigured) {
                             MaterialTheme.colorScheme.primaryContainer
                         } else {
                             MaterialTheme.colorScheme.surfaceContainerHigh
@@ -142,9 +139,9 @@ fun AskImageSection(
                             horizontalArrangement = Arrangement.spacedBy(4.dp)
                         ) {
                             Icon(
-                                imageVector = Icons.Rounded.Memory,
+                                imageVector = Icons.Rounded.AutoAwesome,
                                 contentDescription = null,
-                                tint = if (modelReady) {
+                                tint = if (isCloudAiConfigured) {
                                     MaterialTheme.colorScheme.onPrimaryContainer
                                 } else {
                                     MaterialTheme.colorScheme.onSurfaceVariant
@@ -152,9 +149,9 @@ fun AskImageSection(
                                 modifier = Modifier.size(12.dp)
                             )
                             Text(
-                                text = if (modelReady) "Offline CPU" else "Model Needed",
+                                text = if (isCloudAiConfigured) aiProviderLabel else "Setup AI",
                                 style = MaterialTheme.typography.labelSmall,
-                                color = if (modelReady) {
+                                color = if (isCloudAiConfigured) {
                                     MaterialTheme.colorScheme.onPrimaryContainer
                                 } else {
                                     MaterialTheme.colorScheme.onSurfaceVariant
@@ -190,7 +187,7 @@ fun AskImageSection(
                 }
             }
 
-            if (!modelReady) {
+            if (!isCloudAiConfigured) {
                 Surface(
                     shape = RoundedCornerShape(14.dp),
                     color = MaterialTheme.colorScheme.surfaceContainerHigh,
@@ -219,12 +216,12 @@ fun AskImageSection(
                             )
                             Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
                                 Text(
-                                    text = "Local AI model needed",
+                                    text = "Connect your AI assistant",
                                     style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
                                     color = MaterialTheme.colorScheme.onSurface
                                 )
                                 Text(
-                                    text = "Download an offline LiteRT-LM model to ask questions about text, visual tags, and dates completely on-device.",
+                                    text = "Connect a free Google Gemini key (no credit card) or another AI provider to ask instant visual questions about this item.",
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
@@ -232,7 +229,7 @@ fun AskImageSection(
                         }
 
                         Button(
-                            onClick = onOpenModelManager,
+                            onClick = onSetupCloudAi,
                             shape = RoundedCornerShape(12.dp),
                             colors = ButtonDefaults.buttonColors(
                                 containerColor = MaterialTheme.colorScheme.primary,
@@ -241,16 +238,16 @@ fun AskImageSection(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .height(48.dp)
-                                .testTag("detail_ask_open_models_button")
+                                .testTag("detail_ask_setup_ai_button")
                         ) {
                             Icon(
-                                imageVector = Icons.Rounded.Download,
+                                imageVector = Icons.Rounded.AutoAwesome,
                                 contentDescription = null,
                                 modifier = Modifier.size(18.dp)
                             )
                             Spacer(modifier = Modifier.width(8.dp))
                             Text(
-                                text = "Open Local AI Models",
+                                text = "Connect Free AI (30s Setup)",
                                 style = MaterialTheme.typography.labelLarge
                             )
                         }
@@ -385,7 +382,7 @@ fun AskImageSection(
                                         color = MaterialTheme.colorScheme.primary
                                     )
                                     Text(
-                                        text = "Generating answer offline on CPU…",
+                                        text = "Thinking with $aiProviderLabel…",
                                         style = MaterialTheme.typography.bodySmall,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant
                                     )

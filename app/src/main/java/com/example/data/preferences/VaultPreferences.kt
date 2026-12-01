@@ -10,7 +10,6 @@ import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.core.stringSetPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
-import com.example.domain.models.DeviceCapabilityDetector
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
 
@@ -42,6 +41,64 @@ enum class BackgroundIndexFrequency(val minutes: Long, val label: String) {
     DAILY(1440L, "Daily")
 }
 
+enum class AiProviderMode(val title: String, val subtitle: String) {
+    GEMINI(
+        title = "Free Google Gemini (Recommended — No credit card)",
+        subtitle = "Fast free tier with vision summaries & Ask AI"
+    ),
+    OTHER_PROVIDER(
+        title = "Other Provider (OpenAI / Claude / OpenRouter)",
+        subtitle = "Bring your own key for OpenAI, Anthropic, or OpenRouter"
+    ),
+    OFFLINE_ONLY(
+        title = "100% Offline Only (Basic ML Kit)",
+        subtitle = "Zero cloud calls — on-device OCR, labels & FTS search"
+    )
+}
+
+enum class OtherAiProviderPreset(
+    val label: String,
+    val defaultBaseUrl: String,
+    val defaultIndexingModel: String,
+    val defaultAskModel: String,
+    val keyHint: String
+) {
+    OPENAI(
+        label = "OpenAI",
+        defaultBaseUrl = "https://api.openai.com/v1",
+        defaultIndexingModel = "gpt-4.1-mini",
+        defaultAskModel = "gpt-4.1",
+        keyHint = "sk-..."
+    ),
+    CLAUDE(
+        label = "Claude",
+        defaultBaseUrl = "https://api.anthropic.com/v1/messages",
+        defaultIndexingModel = "claude-haiku-4-5",
+        defaultAskModel = "claude-sonnet-4-5",
+        keyHint = "sk-ant-..."
+    ),
+    OPENROUTER(
+        label = "OpenRouter",
+        defaultBaseUrl = "https://openrouter.ai/api/v1",
+        defaultIndexingModel = "google/gemini-2.5-flash-lite",
+        defaultAskModel = "google/gemini-2.5-flash",
+        keyHint = "sk-or-..."
+    ),
+    CUSTOM(
+        label = "Custom",
+        defaultBaseUrl = "",
+        defaultIndexingModel = "gpt-4.1-mini",
+        defaultAskModel = "gpt-4.1",
+        keyHint = "API key"
+    )
+}
+
+object AiDefaults {
+    const val GEMINI_INDEXING_MODEL = "gemini-3.5-flash-lite"
+    const val GEMINI_ASK_MODEL = "gemini-3.8-flash"
+    const val GOOGLE_AI_STUDIO_KEYS_URL = "https://aistudio.google.com/api-keys"
+}
+
 data class VaultSettingsState(
     val hasCompletedInitialSetup: Boolean = false,
     val indexScreenshots: Boolean = true,
@@ -57,23 +114,53 @@ data class VaultSettingsState(
     val defaultReminderLeadHours: Int = 24,
     val darkModeEnabled: Boolean = true,
     val dynamicColorEnabled: Boolean = false,
-    val installedModelPath: String? = null,
-    val installedModelName: String? = null,
     val lastScanMillis: Long = 0L,
     val translateWifiOnly: Boolean = false,
-    val lowRamCoolCpuMode: Boolean = true,
     val useMonitoredFolders: Boolean = false,
     val monitoredBucketIds: Set<String> = emptySet(),
     val monitoredFolderNames: Set<String> = emptySet(),
     val autoCheckUpdates: Boolean = true,
-    val skippedUpdateVersion: String = ""
-)
+    val skippedUpdateVersion: String = "",
+    val aiProviderMode: AiProviderMode = AiProviderMode.OFFLINE_ONLY,
+    val otherAiProviderPreset: OtherAiProviderPreset = OtherAiProviderPreset.OPENAI,
+    val aiApiKey: String = "",
+    val aiConnectionVerified: Boolean = false,
+    val aiIndexingModel: String = AiDefaults.GEMINI_INDEXING_MODEL,
+    val aiAskModel: String = AiDefaults.GEMINI_ASK_MODEL,
+    val aiCustomBaseUrl: String = "",
+    val smartAiIndexingEnabled: Boolean = false,
+    val dismissedVaultAiBanner: Boolean = false
+) {
+    val isCloudAiConfigured: Boolean
+        get() = aiProviderMode != AiProviderMode.OFFLINE_ONLY && aiApiKey.isNotBlank()
+
+    val aiProviderDisplayLabel: String
+        get() = when (aiProviderMode) {
+            AiProviderMode.GEMINI -> "Google Gemini"
+            AiProviderMode.OTHER_PROVIDER -> otherAiProviderPreset.label
+            AiProviderMode.OFFLINE_ONLY -> "Offline Only"
+        }
+
+    val effectiveIndexingModel: String
+        get() = aiIndexingModel.trim().ifBlank {
+            when (aiProviderMode) {
+                AiProviderMode.GEMINI -> AiDefaults.GEMINI_INDEXING_MODEL
+                AiProviderMode.OTHER_PROVIDER -> otherAiProviderPreset.defaultIndexingModel
+                AiProviderMode.OFFLINE_ONLY -> ""
+            }
+        }
+
+    val effectiveAskModel: String
+        get() = aiAskModel.trim().ifBlank {
+            when (aiProviderMode) {
+                AiProviderMode.GEMINI -> AiDefaults.GEMINI_ASK_MODEL
+                AiProviderMode.OTHER_PROVIDER -> otherAiProviderPreset.defaultAskModel
+                AiProviderMode.OFFLINE_ONLY -> ""
+            }
+        }
+}
 
 class VaultPreferences(private val context: Context) {
-
-    private val defaultLowRamCoolCpuMode: Boolean by lazy {
-        DeviceCapabilityDetector(context).isLowRamDevice()
-    }
 
     private object Keys {
         val HAS_COMPLETED_INITIAL_SETUP = booleanPreferencesKey("has_completed_initial_setup")
@@ -90,16 +177,23 @@ class VaultPreferences(private val context: Context) {
         val REMINDER_LEAD_HOURS = intPreferencesKey("default_reminder_lead_hours")
         val DARK_MODE = booleanPreferencesKey("dark_mode_enabled")
         val DYNAMIC_COLOR = booleanPreferencesKey("dynamic_color_enabled")
-        val MODEL_PATH = stringPreferencesKey("installed_model_path")
-        val MODEL_NAME = stringPreferencesKey("installed_model_name")
         val LAST_SCAN_MILLIS = longPreferencesKey("last_scan_millis")
         val TRANSLATE_WIFI_ONLY = booleanPreferencesKey("translate_wifi_only")
-        val LOW_RAM_COOL_CPU_MODE = booleanPreferencesKey("low_ram_cool_cpu_mode")
         val USE_MONITORED_FOLDERS = booleanPreferencesKey("use_monitored_folders")
         val MONITORED_BUCKET_IDS = stringSetPreferencesKey("monitored_bucket_ids")
         val MONITORED_FOLDER_NAMES = stringSetPreferencesKey("monitored_folder_names")
         val AUTO_CHECK_UPDATES = booleanPreferencesKey("auto_check_updates")
         val SKIPPED_UPDATE_VERSION = stringPreferencesKey("skipped_update_version")
+
+        val AI_PROVIDER_MODE = stringPreferencesKey("ai_provider_mode")
+        val OTHER_AI_PROVIDER_PRESET = stringPreferencesKey("other_ai_provider_preset")
+        val AI_API_KEY = stringPreferencesKey("ai_api_key")
+        val AI_CONNECTION_VERIFIED = booleanPreferencesKey("ai_connection_verified")
+        val AI_INDEXING_MODEL = stringPreferencesKey("ai_indexing_model")
+        val AI_ASK_MODEL = stringPreferencesKey("ai_ask_model")
+        val AI_CUSTOM_BASE_URL = stringPreferencesKey("ai_custom_base_url")
+        val SMART_AI_INDEXING_ENABLED = booleanPreferencesKey("smart_ai_indexing_enabled")
+        val DISMISSED_VAULT_AI_BANNER = booleanPreferencesKey("dismissed_vault_ai_banner")
     }
 
     val settingsFlow: Flow<VaultSettingsState> = context.vaultDataStore.data.map { prefs ->
@@ -112,6 +206,13 @@ class VaultPreferences(private val context: Context) {
         val freqName = prefs[Keys.INDEX_FREQUENCY] ?: BackgroundIndexFrequency.EVERY_1_HOUR.name
         val freq = BackgroundIndexFrequency.entries.firstOrNull { it.name == freqName }
             ?: BackgroundIndexFrequency.EVERY_1_HOUR
+        val aiModeName = prefs[Keys.AI_PROVIDER_MODE] ?: AiProviderMode.OFFLINE_ONLY.name
+        val aiMode = AiProviderMode.entries.firstOrNull { it.name == aiModeName }
+            ?: AiProviderMode.OFFLINE_ONLY
+        val otherPresetName = prefs[Keys.OTHER_AI_PROVIDER_PRESET] ?: OtherAiProviderPreset.OPENAI.name
+        val otherPreset = OtherAiProviderPreset.entries.firstOrNull { it.name == otherPresetName }
+            ?: OtherAiProviderPreset.OPENAI
+
         VaultSettingsState(
             hasCompletedInitialSetup = prefs[Keys.HAS_COMPLETED_INITIAL_SETUP] ?: false,
             indexScreenshots = prefs[Keys.INDEX_SCREENSHOTS] ?: true,
@@ -127,16 +228,22 @@ class VaultPreferences(private val context: Context) {
             defaultReminderLeadHours = prefs[Keys.REMINDER_LEAD_HOURS] ?: 24,
             darkModeEnabled = prefs[Keys.DARK_MODE] ?: true,
             dynamicColorEnabled = prefs[Keys.DYNAMIC_COLOR] ?: false,
-            installedModelPath = prefs[Keys.MODEL_PATH],
-            installedModelName = prefs[Keys.MODEL_NAME],
             lastScanMillis = prefs[Keys.LAST_SCAN_MILLIS] ?: 0L,
             translateWifiOnly = prefs[Keys.TRANSLATE_WIFI_ONLY] ?: false,
-            lowRamCoolCpuMode = prefs[Keys.LOW_RAM_COOL_CPU_MODE] ?: defaultLowRamCoolCpuMode,
             useMonitoredFolders = prefs[Keys.USE_MONITORED_FOLDERS] ?: false,
             monitoredBucketIds = prefs[Keys.MONITORED_BUCKET_IDS] ?: emptySet(),
             monitoredFolderNames = prefs[Keys.MONITORED_FOLDER_NAMES] ?: emptySet(),
             autoCheckUpdates = prefs[Keys.AUTO_CHECK_UPDATES] ?: true,
-            skippedUpdateVersion = prefs[Keys.SKIPPED_UPDATE_VERSION] ?: ""
+            skippedUpdateVersion = prefs[Keys.SKIPPED_UPDATE_VERSION] ?: "",
+            aiProviderMode = aiMode,
+            otherAiProviderPreset = otherPreset,
+            aiApiKey = prefs[Keys.AI_API_KEY] ?: "",
+            aiConnectionVerified = prefs[Keys.AI_CONNECTION_VERIFIED] ?: false,
+            aiIndexingModel = prefs[Keys.AI_INDEXING_MODEL] ?: AiDefaults.GEMINI_INDEXING_MODEL,
+            aiAskModel = prefs[Keys.AI_ASK_MODEL] ?: AiDefaults.GEMINI_ASK_MODEL,
+            aiCustomBaseUrl = prefs[Keys.AI_CUSTOM_BASE_URL] ?: "",
+            smartAiIndexingEnabled = prefs[Keys.SMART_AI_INDEXING_ENABLED] ?: false,
+            dismissedVaultAiBanner = prefs[Keys.DISMISSED_VAULT_AI_BANNER] ?: false
         )
     }
 
@@ -196,28 +303,12 @@ class VaultPreferences(private val context: Context) {
         context.vaultDataStore.edit { it[Keys.DYNAMIC_COLOR] = enabled }
     }
 
-    suspend fun setInstalledModel(path: String?, name: String?) {
-        context.vaultDataStore.edit { prefs ->
-            if (path == null || name == null) {
-                prefs.remove(Keys.MODEL_PATH)
-                prefs.remove(Keys.MODEL_NAME)
-            } else {
-                prefs[Keys.MODEL_PATH] = path
-                prefs[Keys.MODEL_NAME] = name
-            }
-        }
-    }
-
     suspend fun setLastScanMillis(millis: Long) {
         context.vaultDataStore.edit { it[Keys.LAST_SCAN_MILLIS] = millis }
     }
 
     suspend fun setTranslateWifiOnly(enabled: Boolean) {
         context.vaultDataStore.edit { it[Keys.TRANSLATE_WIFI_ONLY] = enabled }
-    }
-
-    suspend fun setLowRamCoolCpuMode(enabled: Boolean) {
-        context.vaultDataStore.edit { it[Keys.LOW_RAM_COOL_CPU_MODE] = enabled }
     }
 
     suspend fun setMonitoredFolders(
@@ -238,5 +329,39 @@ class VaultPreferences(private val context: Context) {
 
     suspend fun setSkippedUpdateVersion(version: String) {
         context.vaultDataStore.edit { it[Keys.SKIPPED_UPDATE_VERSION] = version }
+    }
+
+    suspend fun saveAiConfiguration(
+        mode: AiProviderMode,
+        otherPreset: OtherAiProviderPreset,
+        apiKey: String,
+        verified: Boolean,
+        indexingModel: String,
+        askModel: String,
+        customBaseUrl: String
+    ) {
+        context.vaultDataStore.edit { prefs ->
+            prefs[Keys.AI_PROVIDER_MODE] = mode.name
+            prefs[Keys.OTHER_AI_PROVIDER_PRESET] = otherPreset.name
+            prefs[Keys.AI_API_KEY] = apiKey.trim()
+            prefs[Keys.AI_CONNECTION_VERIFIED] = verified
+            prefs[Keys.AI_INDEXING_MODEL] = indexingModel.trim()
+            prefs[Keys.AI_ASK_MODEL] = askModel.trim()
+            prefs[Keys.AI_CUSTOM_BASE_URL] = customBaseUrl.trim()
+            if (mode == AiProviderMode.OFFLINE_ONLY) {
+                prefs[Keys.SMART_AI_INDEXING_ENABLED] = false
+            }
+            if (verified && mode != AiProviderMode.OFFLINE_ONLY) {
+                prefs[Keys.DISMISSED_VAULT_AI_BANNER] = false
+            }
+        }
+    }
+
+    suspend fun setSmartAiIndexingEnabled(enabled: Boolean) {
+        context.vaultDataStore.edit { it[Keys.SMART_AI_INDEXING_ENABLED] = enabled }
+    }
+
+    suspend fun setDismissedVaultAiBanner(dismissed: Boolean) {
+        context.vaultDataStore.edit { it[Keys.DISMISSED_VAULT_AI_BANNER] = dismissed }
     }
 }
