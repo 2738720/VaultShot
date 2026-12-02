@@ -47,6 +47,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.ViewList
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Archive
 import androidx.compose.material.icons.rounded.AutoAwesome
@@ -84,6 +85,7 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledTonalIconButton
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.IconButtonDefaults
@@ -96,6 +98,7 @@ import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.SuggestionChip
 import androidx.compose.material3.SuggestionChipDefaults
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -147,9 +150,13 @@ import com.example.ui.components.CollectionVisuals
 import com.example.ui.components.CountdownPill
 import com.example.ui.components.DynamicCategoryBadgePill
 import com.example.ui.components.ExportSelectionSheet
+import com.example.ui.components.GalleryDateSectionHeader
 import com.example.ui.components.GalleryFastScroller
+import com.example.ui.components.GalleryGridEntry
 import com.example.ui.components.GuidedAiSetupBottomSheet
 import com.example.ui.components.IndexingBanner
+import com.example.ui.components.MediaListDetailsRow
+import com.example.ui.components.buildGalleryGridEntries
 import com.example.ui.navigation.LocalBottomNavContentPadding
 import com.example.ui.util.DateFormatters
 import com.example.ui.viewmodel.OnThisDayMemory
@@ -387,6 +394,7 @@ fun VaultScreen(
                                 VaultGridLayout.MASONRY_2 -> Icons.Rounded.Dashboard
                                 VaultGridLayout.COMFORTABLE_3 -> Icons.Rounded.GridView
                                 VaultGridLayout.COMPACT_4 -> Icons.Rounded.ViewComfy
+                                VaultGridLayout.LIST_DETAILS -> Icons.AutoMirrored.Rounded.ViewList
                             }
                             FilledTonalIconButton(
                                 onClick = { showLayoutMenu = true },
@@ -413,6 +421,7 @@ fun VaultScreen(
                                         VaultGridLayout.MASONRY_2 -> Icons.Rounded.Dashboard
                                         VaultGridLayout.COMFORTABLE_3 -> Icons.Rounded.GridView
                                         VaultGridLayout.COMPACT_4 -> Icons.Rounded.ViewComfy
+                                        VaultGridLayout.LIST_DETAILS -> Icons.AutoMirrored.Rounded.ViewList
                                     }
                                     val isSelected = layout == currentLayout
                                     DropdownMenuItem(
@@ -459,6 +468,33 @@ fun VaultScreen(
                                         modifier = Modifier.testTag("layout_option_${layout.name.lowercase()}")
                                     )
                                 }
+
+                                HorizontalDivider(
+                                    modifier = Modifier.padding(vertical = 4.dp),
+                                    color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f)
+                                )
+
+                                DropdownMenuItem(
+                                    text = {
+                                        Text(
+                                            text = "Group by date",
+                                            style = MaterialTheme.typography.bodyMedium
+                                        )
+                                    },
+                                    trailingIcon = {
+                                        Switch(
+                                            checked = uiState.settings.groupByDate,
+                                            onCheckedChange = { enabled ->
+                                                viewModel.updateGroupByDate(enabled)
+                                            },
+                                            modifier = Modifier.testTag("layout_group_by_date_switch")
+                                        )
+                                    },
+                                    onClick = {
+                                        viewModel.updateGroupByDate(!uiState.settings.groupByDate)
+                                    },
+                                    modifier = Modifier.testTag("layout_group_by_date_toggle")
+                                )
                             }
                         }
 
@@ -899,14 +935,14 @@ fun VaultScreen(
             }
             val showCloudIndexingBanner = uiState.settings.isCloudAiConfigured &&
                 !uiState.isMultiSelectMode &&
-                uiState.totalVaultCount > 0 &&
+                uiState.aiIndexableTotalCount > 0 &&
                 (uiState.cloudAiIndexStatus.isRunning ||
                     uiState.cloudAiIndexStatus.rateLimitPaused ||
                     cloudAiError != null ||
                     (!uiState.settings.dismissedVaultAiBanner && uiState.unindexedAiCount > 0))
 
             AnimatedVisibility(visible = showCloudIndexingBanner) {
-                val total = uiState.totalVaultCount
+                val total = uiState.aiIndexableTotalCount
                 val indexed = uiState.aiIndexedCount.coerceAtMost(total)
                 val progressFraction = if (total > 0) {
                     (indexed.toFloat() / total.toFloat()).coerceIn(0f, 1f)
@@ -1171,12 +1207,22 @@ fun VaultScreen(
                         uiState.isAllSelected &&
                         !uiState.isMultiSelectMode
                     val headerItemCount = if (showOnThisDay) 1 else 0
-                    val fastScrollDateLabel: (Int) -> String = remember(uiState.screenshots) {
+                    val groupByDate = uiState.settings.groupByDate
+                    val gridEntries = remember(uiState.screenshots, groupByDate) {
+                        buildGalleryGridEntries(
+                            items = uiState.screenshots,
+                            groupByDate = groupByDate
+                        )
+                    }
+                    val fastScrollDateLabel: (Int) -> String = remember(gridEntries) {
                         { index ->
-                            uiState.screenshots.getOrNull(index)
-                                ?.capturedAtMillis
-                                ?.let { DateFormatters.formatMonthYear(it) }
-                                .orEmpty()
+                            when (val entry = gridEntries.getOrNull(index)) {
+                                is GalleryGridEntry.MediaItem ->
+                                    DateFormatters.formatMonthYear(entry.item.capturedAtMillis)
+                                is GalleryGridEntry.DateHeader ->
+                                    entry.monthYearLabel.ifBlank { entry.title }
+                                null -> ""
+                            }
                         }
                     }
 
@@ -1214,28 +1260,46 @@ fun VaultScreen(
                                         }
                                     }
                                     items(
-                                        items = uiState.screenshots,
-                                        key = { it.id }
-                                    ) { item ->
-                                        val selectedIdx = uiState.selectedIds.indexOf(item.id)
-                                        ScreenshotMasonryCard(
-                                            item = item,
-                                            selectionOrder = if (selectedIdx >= 0) selectedIdx + 1 else null,
-                                            inSelectionMode = uiState.isMultiSelectMode,
-                                            onClick = {
-                                                if (uiState.isMultiSelectMode) {
-                                                    viewModel.toggleSelection(item.id)
-                                                } else {
-                                                    onScreenshotClick(item.id)
-                                                }
-                                            },
-                                            onLongClick = { viewModel.toggleSelection(item.id) }
-                                        )
+                                        items = gridEntries,
+                                        key = { it.key },
+                                        span = { entry ->
+                                            if (entry is GalleryGridEntry.DateHeader) {
+                                                StaggeredGridItemSpan.FullLine
+                                            } else {
+                                                StaggeredGridItemSpan.SingleLane
+                                            }
+                                        }
+                                    ) { entry ->
+                                        when (entry) {
+                                            is GalleryGridEntry.DateHeader -> {
+                                                GalleryDateSectionHeader(
+                                                    title = entry.title,
+                                                    horizontalInset = 0.dp
+                                                )
+                                            }
+                                            is GalleryGridEntry.MediaItem -> {
+                                                val item = entry.item
+                                                val selectedIdx = uiState.selectedIds.indexOf(item.id)
+                                                ScreenshotMasonryCard(
+                                                    item = item,
+                                                    selectionOrder = if (selectedIdx >= 0) selectedIdx + 1 else null,
+                                                    inSelectionMode = uiState.isMultiSelectMode,
+                                                    onClick = {
+                                                        if (uiState.isMultiSelectMode) {
+                                                            viewModel.toggleSelection(item.id)
+                                                        } else {
+                                                            onScreenshotClick(item.id)
+                                                        }
+                                                    },
+                                                    onLongClick = { viewModel.toggleSelection(item.id) }
+                                                )
+                                            }
+                                        }
                                     }
                                 }
                                 GalleryFastScroller(
                                     staggeredGridState = masonryGridState,
-                                    itemCount = uiState.screenshots.size,
+                                    itemCount = gridEntries.size,
                                     headerItemCount = headerItemCount,
                                     labelForPhotoIndex = fastScrollDateLabel,
                                     topInsetPadding = 8.dp,
@@ -1275,29 +1339,47 @@ fun VaultScreen(
                                         }
                                     }
                                     items(
-                                        items = uiState.screenshots,
-                                        key = { it.id }
-                                    ) { item ->
-                                        val selectedIdx = uiState.selectedIds.indexOf(item.id)
-                                        SquareMediaTile(
-                                            item = item,
-                                            isCompact = false,
-                                            selectionOrder = if (selectedIdx >= 0) selectedIdx + 1 else null,
-                                            inSelectionMode = uiState.isMultiSelectMode,
-                                            onClick = {
-                                                if (uiState.isMultiSelectMode) {
-                                                    viewModel.toggleSelection(item.id)
-                                                } else {
-                                                    onScreenshotClick(item.id)
-                                                }
-                                            },
-                                            onLongClick = { viewModel.toggleSelection(item.id) }
-                                        )
+                                        items = gridEntries,
+                                        key = { it.key },
+                                        span = { entry ->
+                                            if (entry is GalleryGridEntry.DateHeader) {
+                                                GridItemSpan(maxLineSpan)
+                                            } else {
+                                                GridItemSpan(1)
+                                            }
+                                        }
+                                    ) { entry ->
+                                        when (entry) {
+                                            is GalleryGridEntry.DateHeader -> {
+                                                GalleryDateSectionHeader(
+                                                    title = entry.title,
+                                                    horizontalInset = 4.dp
+                                                )
+                                            }
+                                            is GalleryGridEntry.MediaItem -> {
+                                                val item = entry.item
+                                                val selectedIdx = uiState.selectedIds.indexOf(item.id)
+                                                SquareMediaTile(
+                                                    item = item,
+                                                    isCompact = false,
+                                                    selectionOrder = if (selectedIdx >= 0) selectedIdx + 1 else null,
+                                                    inSelectionMode = uiState.isMultiSelectMode,
+                                                    onClick = {
+                                                        if (uiState.isMultiSelectMode) {
+                                                            viewModel.toggleSelection(item.id)
+                                                        } else {
+                                                            onScreenshotClick(item.id)
+                                                        }
+                                                    },
+                                                    onLongClick = { viewModel.toggleSelection(item.id) }
+                                                )
+                                            }
+                                        }
                                     }
                                 }
                                 GalleryFastScroller(
                                     gridState = comfortableGridState,
-                                    itemCount = uiState.screenshots.size,
+                                    itemCount = gridEntries.size,
                                     headerItemCount = headerItemCount,
                                     labelForPhotoIndex = fastScrollDateLabel,
                                     topInsetPadding = 8.dp,
@@ -1337,32 +1419,121 @@ fun VaultScreen(
                                         }
                                     }
                                     items(
-                                        items = uiState.screenshots,
-                                        key = { it.id }
-                                    ) { item ->
-                                        val selectedIdx = uiState.selectedIds.indexOf(item.id)
-                                        SquareMediaTile(
-                                            item = item,
-                                            isCompact = true,
-                                            selectionOrder = if (selectedIdx >= 0) selectedIdx + 1 else null,
-                                            inSelectionMode = uiState.isMultiSelectMode,
-                                            onClick = {
-                                                if (uiState.isMultiSelectMode) {
-                                                    viewModel.toggleSelection(item.id)
-                                                } else {
-                                                    onScreenshotClick(item.id)
-                                                }
-                                            },
-                                            onLongClick = { viewModel.toggleSelection(item.id) }
-                                        )
+                                        items = gridEntries,
+                                        key = { it.key },
+                                        span = { entry ->
+                                            if (entry is GalleryGridEntry.DateHeader) {
+                                                GridItemSpan(maxLineSpan)
+                                            } else {
+                                                GridItemSpan(1)
+                                            }
+                                        }
+                                    ) { entry ->
+                                        when (entry) {
+                                            is GalleryGridEntry.DateHeader -> {
+                                                GalleryDateSectionHeader(
+                                                    title = entry.title,
+                                                    horizontalInset = 12.dp
+                                                )
+                                            }
+                                            is GalleryGridEntry.MediaItem -> {
+                                                val item = entry.item
+                                                val selectedIdx = uiState.selectedIds.indexOf(item.id)
+                                                SquareMediaTile(
+                                                    item = item,
+                                                    isCompact = true,
+                                                    selectionOrder = if (selectedIdx >= 0) selectedIdx + 1 else null,
+                                                    inSelectionMode = uiState.isMultiSelectMode,
+                                                    onClick = {
+                                                        if (uiState.isMultiSelectMode) {
+                                                            viewModel.toggleSelection(item.id)
+                                                        } else {
+                                                            onScreenshotClick(item.id)
+                                                        }
+                                                    },
+                                                    onLongClick = { viewModel.toggleSelection(item.id) }
+                                                )
+                                            }
+                                        }
                                     }
                                 }
                                 GalleryFastScroller(
                                     gridState = compactGridState,
-                                    itemCount = uiState.screenshots.size,
+                                    itemCount = gridEntries.size,
                                     headerItemCount = headerItemCount,
                                     labelForPhotoIndex = fastScrollDateLabel,
                                     topInsetPadding = 6.dp,
+                                    bottomInsetPadding = 12.dp + bottomNavPadding
+                                )
+                            }
+
+                            VaultGridLayout.LIST_DETAILS -> {
+                                val listGridState = rememberLazyGridState()
+                                LazyVerticalGrid(
+                                    state = listGridState,
+                                    columns = GridCells.Fixed(1),
+                                    contentPadding = PaddingValues(
+                                        start = 16.dp,
+                                        end = 16.dp,
+                                        top = 6.dp,
+                                        bottom = 24.dp + bottomNavPadding
+                                    ),
+                                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                                    modifier = Modifier
+                                        .fillMaxSize()
+                                        .testTag("vault_list_details_grid")
+                                ) {
+                                    if (showOnThisDay) {
+                                        item(
+                                            key = "on_this_day_strip",
+                                            span = { GridItemSpan(maxLineSpan) }
+                                        ) {
+                                            OnThisDayMemoriesStrip(
+                                                memories = uiState.onThisDayMemories,
+                                                horizontalEdgeInset = 0.dp,
+                                                onMemoryClick = { id -> onScreenshotClick(id) },
+                                                modifier = Modifier.padding(bottom = 4.dp)
+                                            )
+                                        }
+                                    }
+                                    items(
+                                        items = gridEntries,
+                                        key = { it.key },
+                                        span = { GridItemSpan(maxLineSpan) }
+                                    ) { entry ->
+                                        when (entry) {
+                                            is GalleryGridEntry.DateHeader -> {
+                                                GalleryDateSectionHeader(
+                                                    title = entry.title,
+                                                    horizontalInset = 0.dp
+                                                )
+                                            }
+                                            is GalleryGridEntry.MediaItem -> {
+                                                val item = entry.item
+                                                val selectedIdx = uiState.selectedIds.indexOf(item.id)
+                                                MediaListDetailsRow(
+                                                    item = item,
+                                                    selectionOrder = if (selectedIdx >= 0) selectedIdx + 1 else null,
+                                                    inSelectionMode = uiState.isMultiSelectMode,
+                                                    onClick = {
+                                                        if (uiState.isMultiSelectMode) {
+                                                            viewModel.toggleSelection(item.id)
+                                                        } else {
+                                                            onScreenshotClick(item.id)
+                                                        }
+                                                    },
+                                                    onLongClick = { viewModel.toggleSelection(item.id) }
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+                                GalleryFastScroller(
+                                    gridState = listGridState,
+                                    itemCount = gridEntries.size,
+                                    headerItemCount = headerItemCount,
+                                    labelForPhotoIndex = fastScrollDateLabel,
+                                    topInsetPadding = 8.dp,
                                     bottomInsetPadding = 12.dp + bottomNavPadding
                                 )
                             }

@@ -30,7 +30,8 @@ enum class VaultGridLayout(
 ) {
     MASONRY_2("Masonry (2-column)", "Original aspect ratios", 2),
     COMFORTABLE_3("Comfortable (3-column)", "Uniform square thumbnails", 3),
-    COMPACT_4("Compact (4-column)", "Dense Google Photos grid", 4)
+    COMPACT_4("Compact (4-column)", "Compact square grid", 4),
+    LIST_DETAILS("List (Details)", "Thumbnails with summary and date", 1)
 }
 
 enum class BackgroundIndexFrequency(val minutes: Long, val label: String) {
@@ -150,6 +151,7 @@ data class VaultSettingsState(
     val indexVideos: Boolean = false,
     val lockboxAutoPromptEnabled: Boolean = true,
     val gridLayout: VaultGridLayout = VaultGridLayout.MASONRY_2,
+    val groupByDate: Boolean = false,
     val autoIndexEnabled: Boolean = true,
     val indexFrequency: BackgroundIndexFrequency = BackgroundIndexFrequency.EVERY_1_HOUR,
     val chargeOnlyIndexing: Boolean = false,
@@ -217,6 +219,7 @@ class VaultPreferences(private val context: Context) {
         val INDEX_VIDEOS = booleanPreferencesKey("index_videos")
         val LOCKBOX_AUTO_PROMPT = booleanPreferencesKey("lockbox_auto_prompt_enabled")
         val VAULT_GRID_LAYOUT = stringPreferencesKey("vault_grid_layout")
+        val GROUP_BY_DATE = booleanPreferencesKey("vault_group_by_date")
         val AUTO_INDEX = booleanPreferencesKey("auto_index_enabled")
         val INDEX_FREQUENCY = stringPreferencesKey("background_index_frequency")
         val CHARGE_ONLY = booleanPreferencesKey("charge_only_indexing")
@@ -275,6 +278,7 @@ class VaultPreferences(private val context: Context) {
             indexVideos = prefs[Keys.INDEX_VIDEOS] ?: false,
             lockboxAutoPromptEnabled = prefs[Keys.LOCKBOX_AUTO_PROMPT] ?: true,
             gridLayout = layout,
+            groupByDate = prefs[Keys.GROUP_BY_DATE] ?: false,
             autoIndexEnabled = prefs[Keys.AUTO_INDEX] ?: true,
             indexFrequency = freq,
             chargeOnlyIndexing = prefs[Keys.CHARGE_ONLY] ?: false,
@@ -330,6 +334,10 @@ class VaultPreferences(private val context: Context) {
 
     suspend fun setVaultGridLayout(layout: VaultGridLayout) {
         context.vaultDataStore.edit { it[Keys.VAULT_GRID_LAYOUT] = layout.name }
+    }
+
+    suspend fun setGroupByDate(enabled: Boolean) {
+        context.vaultDataStore.edit { it[Keys.GROUP_BY_DATE] = enabled }
     }
 
     suspend fun setAutoIndexEnabled(enabled: Boolean) {

@@ -68,20 +68,55 @@ interface ScreenshotDao {
     @Query("SELECT COUNT(*) FROM screenshots WHERE is_archived = 0 AND is_locked = 0")
     fun observeActiveCount(): Flow<Int>
 
-    @Query("SELECT COUNT(*) FROM screenshots WHERE is_archived = 0 AND is_locked = 0 AND ai_indexed = 1")
+    @Query(
+        """
+        SELECT COUNT(*) FROM screenshots
+        WHERE is_archived = 0 AND is_locked = 0
+          AND (media_type != 'VIDEO' OR (thumbnail_uri IS NOT NULL AND thumbnail_uri != ''))
+        """
+    )
+    fun observeAiIndexableTotalCount(): Flow<Int>
+
+    @Query(
+        """
+        SELECT COUNT(*) FROM screenshots
+        WHERE is_archived = 0 AND is_locked = 0
+          AND (media_type != 'VIDEO' OR (thumbnail_uri IS NOT NULL AND thumbnail_uri != ''))
+          AND ai_indexed = 1
+        """
+    )
     fun observeAiIndexedCount(): Flow<Int>
 
     @Query(
         """
+        SELECT COUNT(*) FROM screenshots
+        WHERE is_archived = 0 AND is_locked = 0
+          AND (media_type != 'VIDEO' OR (thumbnail_uri IS NOT NULL AND thumbnail_uri != ''))
+          AND ai_indexed = 0
+        """
+    )
+    fun observeUnindexedAiCount(): Flow<Int>
+
+    @Query(
+        """
         SELECT * FROM screenshots
-        WHERE is_archived = 0 AND is_locked = 0 AND ai_indexed = 0
+        WHERE is_archived = 0 AND is_locked = 0
+          AND (media_type != 'VIDEO' OR (thumbnail_uri IS NOT NULL AND thumbnail_uri != ''))
+          AND ai_indexed = 0
         ORDER BY captured_at_millis DESC
         LIMIT :limit
         """
     )
     suspend fun getUnindexedActiveBatch(limit: Int): List<ScreenshotEntity>
 
-    @Query("SELECT COUNT(*) FROM screenshots WHERE is_archived = 0 AND is_locked = 0 AND ai_indexed = 0")
+    @Query(
+        """
+        SELECT COUNT(*) FROM screenshots
+        WHERE is_archived = 0 AND is_locked = 0
+          AND (media_type != 'VIDEO' OR (thumbnail_uri IS NOT NULL AND thumbnail_uri != ''))
+          AND ai_indexed = 0
+        """
+    )
     suspend fun getUnindexedActiveCountOnce(): Int
 
     @Query(

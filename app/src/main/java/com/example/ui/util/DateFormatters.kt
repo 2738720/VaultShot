@@ -5,6 +5,7 @@ import com.example.ui.theme.SafeExpiryColor
 import com.example.ui.theme.SoonExpiryColor
 import com.example.ui.theme.UrgentExpiryColor
 import java.text.SimpleDateFormat
+import java.util.Calendar
 import java.util.Date
 import java.util.Locale
 import kotlin.math.abs
@@ -39,6 +40,29 @@ object DateFormatters {
     fun formatMonthYear(millis: Long): String {
         if (millis <= 0L) return ""
         return SimpleDateFormat("MMM yyyy", Locale.getDefault()).format(Date(millis))
+    }
+
+    fun formatGallerySectionHeader(
+        millis: Long,
+        nowMillis: Long = System.currentTimeMillis()
+    ): String {
+        if (millis <= 0L) return "Earlier"
+        val nowCal = Calendar.getInstance().apply { timeInMillis = nowMillis }
+        val itemCal = Calendar.getInstance().apply { timeInMillis = millis }
+
+        val sameYear = nowCal.get(Calendar.YEAR) == itemCal.get(Calendar.YEAR)
+        val sameDay = sameYear && nowCal.get(Calendar.DAY_OF_YEAR) == itemCal.get(Calendar.DAY_OF_YEAR)
+        if (sameDay) return "Today"
+
+        val yesterdayCal = Calendar.getInstance().apply {
+            timeInMillis = nowMillis
+            add(Calendar.DAY_OF_YEAR, -1)
+        }
+        val isYesterday = yesterdayCal.get(Calendar.YEAR) == itemCal.get(Calendar.YEAR) &&
+            yesterdayCal.get(Calendar.DAY_OF_YEAR) == itemCal.get(Calendar.DAY_OF_YEAR)
+        if (isYesterday) return "Yesterday"
+
+        return SimpleDateFormat("MMMM yyyy", Locale.getDefault()).format(Date(millis))
     }
 
     fun formatTimestamp(millis: Long): String {

@@ -589,7 +589,7 @@ fun SettingsScreen(
 
                         SettingsListDivider()
 
-                        val totalCount = uiState.totalIndexedCount
+                        val totalCount = uiState.aiIndexableTotalCount
                         val aiCount = uiState.aiIndexedCount.coerceAtMost(totalCount)
                         val progressFraction = if (totalCount > 0) {
                             (aiCount.toFloat() / totalCount.toFloat()).coerceIn(0f, 1f)

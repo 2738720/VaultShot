@@ -103,7 +103,9 @@ class ScreenshotRepository(
     val lockedScreenshots: Flow<List<ScreenshotEntity>> = dao.observeLockedScreenshots()
     val lockedCount: Flow<Int> = dao.observeLockedCount()
     val activeMediaCount: Flow<Int> = dao.observeActiveCount()
+    val aiIndexableTotalCount: Flow<Int> = dao.observeAiIndexableTotalCount()
     val aiIndexedCount: Flow<Int> = dao.observeAiIndexedCount()
+    val unindexedAiCount: Flow<Int> = dao.observeUnindexedAiCount()
     val expiringScreenshots: Flow<List<ScreenshotEntity>> = dao.observeExpiringScreenshots()
     val cleanupCandidates: Flow<List<ScreenshotEntity>> = dao.observeCleanupCandidates()
     val customCollections: Flow<List<CustomCollectionEntity>> = collectionDao.observeAllCollections()
@@ -2151,6 +2153,10 @@ class ScreenshotRepository(
 
     suspend fun updateVaultGridLayout(layout: VaultGridLayout) {
         preferences.setVaultGridLayout(layout)
+    }
+
+    suspend fun updateGroupByDate(enabled: Boolean) {
+        preferences.setGroupByDate(enabled)
     }
 
     private suspend fun reschedulePeriodicWork() {

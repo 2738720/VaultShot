@@ -50,7 +50,9 @@ data class VaultUiState(
     val screenshots: List<ScreenshotEntity> = emptyList(),
     val selectedIds: List<Long> = emptyList(),
     val totalVaultCount: Int = 0,
+    val aiIndexableTotalCount: Int = 0,
     val aiIndexedCount: Int = 0,
+    val unindexedAiCount: Int = 0,
     val indexingProgress: IndexingProgress = IndexingProgress(),
     val cloudAiIndexStatus: CloudAiIndexStatus = CloudAiIndexStatus(),
     val settings: VaultSettingsState = VaultSettingsState(),
@@ -59,8 +61,6 @@ data class VaultUiState(
     val isExporting: Boolean = false,
     val snackbarMessage: String? = null
 ) {
-    val unindexedAiCount: Int
-        get() = (totalVaultCount - aiIndexedCount).coerceAtLeast(0)
     val isMultiSelectMode: Boolean
         get() = selectedIds.isNotEmpty()
 
@@ -192,6 +192,14 @@ class VaultViewModel(
         val snackbarMessage: String?
     )
 
+    private val aiCountsBundleFlow = combine(
+        repository.aiIndexableTotalCount,
+        repository.aiIndexedCount,
+        repository.unindexedAiCount
+    ) { indexableTotal, indexedCount, unindexedCount ->
+        Triple(indexableTotal, indexedCount, unindexedCount)
+    }
+
     val uiState: StateFlow<VaultUiState> = combine(
         searchQuery,
         selectedCategory,
@@ -202,7 +210,8 @@ class VaultViewModel(
         repository.cloudAiIndexStatus,
         repository.settings,
         permissionRefreshTrigger,
-        actionFlagsFlow
+        actionFlagsFlow,
+        aiCountsBundleFlow
     ) { values ->
         val query = values[0] as String
         val rawSelectedCategory = values[1] as String?
@@ -216,6 +225,8 @@ class VaultViewModel(
         val cloudAiStatus = values[6] as CloudAiIndexStatus
         val settings = values[7] as VaultSettingsState
         val flags = values[9] as ActionFlags
+        @Suppress("UNCHECKED_CAST")
+        val aiCounts = values[10] as Triple<Int, Int, Int>
 
         val (rawSelectedColId, collections, crossRefs) = colBundle
         val activeCollectionId = rawSelectedColId?.takeIf { id -> collections.any { it.id == id } }
@@ -297,7 +308,9 @@ class VaultViewModel(
             screenshots = filtered,
             selectedIds = validSelection,
             totalVaultCount = folderFilteredAllActive.size,
-            aiIndexedCount = folderFilteredAllActive.count { it.aiIndexed },
+            aiIndexableTotalCount = aiCounts.first,
+            aiIndexedCount = aiCounts.second,
+            unindexedAiCount = aiCounts.third,
             indexingProgress = progress,
             cloudAiIndexStatus = cloudAiStatus,
             settings = settings,
@@ -453,6 +466,12 @@ class VaultViewModel(
     fun updateGridLayout(layout: VaultGridLayout) {
         viewModelScope.launch {
             repository.updateVaultGridLayout(layout)
+        }
+    }
+
+    fun updateGroupByDate(enabled: Boolean) {
+        viewModelScope.launch {
+            repository.updateGroupByDate(enabled)
         }
     }
 

@@ -6,8 +6,10 @@ import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
 import android.content.pm.ServiceInfo
+import android.net.Uri
 import android.os.Build
 import android.util.Log
+import java.io.File
 import androidx.core.app.NotificationCompat
 import androidx.work.Constraints
 import androidx.work.CoroutineWorker
@@ -23,6 +25,7 @@ import androidx.work.workDataOf
 import com.example.MainActivity
 import com.example.R
 import com.example.VaultShotApplication
+import com.example.data.local.ScreenshotEntity
 import com.example.domain.ai.CloudAiBatchItemInput
 import com.example.domain.ai.CloudAiClient
 import com.example.domain.ai.CloudAiConfig
@@ -196,7 +199,7 @@ class CloudAiIndexWorker(
                 )
             }
 
-            totalActive = dao.observeActiveCount().first()
+            totalActive = dao.observeAiIndexableTotalCount().first()
             currentIndexed = dao.observeAiIndexedCount().first()
 
             var activeBatchSize = config.effectiveIndexingBatchSize
@@ -237,15 +240,21 @@ class CloudAiIndexWorker(
                     break
                 }
 
-                val encodedInputs = fetchedBatch.mapIndexed { idx, entity ->
-                    val jpeg = CloudAiClient.encodeCompressedJpeg(
-                        context = applicationContext,
-                        uriString = entity.previewUri,
-                        maxDimensionPx = BATCH_MAX_THUMBNAIL_PX,
-                        quality = 72
-                    )
-                    CloudAiBatchItemInput(
-                        index = idx,
+                val validPairs = mutableListOf<Pair<ScreenshotEntity, CloudAiBatchItemInput>>()
+                var markedUnreadable = false
+                for (entity in fetchedBatch) {
+                    val jpeg = decodeIndexableThumbnail(entity)
+                    if (jpeg == null) {
+                        Log.w(
+                            TAG,
+                            "Item id=${entity.id} (${entity.displayName}) is missing, 0 bytes, or failed to decode; marking ai_indexed = 1 so it won't stall indexing."
+                        )
+                        dao.markAiIndexed(entity.id)
+                        markedUnreadable = true
+                        continue
+                    }
+                    validPairs += entity to CloudAiBatchItemInput(
+                        index = validPairs.size,
                         entityId = entity.id,
                         displayName = entity.displayName,
                         ocrSnippet = entity.ocrText.take(600),
@@ -253,8 +262,22 @@ class CloudAiIndexWorker(
                     )
                 }
 
-                var currentBatch = fetchedBatch
-                var currentInputs = encodedInputs
+                if (markedUnreadable) {
+                    totalActive = dao.observeAiIndexableTotalCount().first()
+                    currentIndexed = dao.observeAiIndexedCount().first()
+                    publishProgress(
+                        indexed = currentIndexed,
+                        total = totalActive,
+                        message = "AI Indexed: $currentIndexed / $totalActive"
+                    )
+                }
+
+                if (validPairs.isEmpty()) {
+                    continue
+                }
+
+                var currentBatch = validPairs.map { it.first }
+                var currentInputs = validPairs.map { it.second }
                 var resolvedResults: List<com.example.domain.ai.CloudAiBatchItemResult>? = null
                 var malformedJsonRetries = 0
                 var handledViaFallback = false
@@ -383,9 +406,11 @@ class CloudAiIndexWorker(
                                     isMalformedJsonError(singleError) -> {
                                         Log.w(
                                             TAG,
-                                            "Skipping photo id=${entity.id} after malformed JSON in 1-by-1 safety fallback: ${singleError.message}"
+                                            "Skipping photo id=${entity.id} after malformed JSON in 1-by-1 safety fallback; marking indexed: ${singleError.message}"
                                         )
+                                        dao.markAiIndexed(entity.id)
                                         skippedParseIds.add(entity.id)
+                                        currentIndexed = dao.observeAiIndexedCount().first()
                                     }
                                     else -> {
                                         val errText = singleError.message?.takeIf { it.isNotBlank() }
@@ -503,9 +528,11 @@ class CloudAiIndexWorker(
                                     isMalformedJsonError(singleError) -> {
                                         Log.w(
                                             TAG,
-                                            "Skipping photo id=${entity.id} after malformed JSON in 1-by-1 fallback: ${singleError.message}"
+                                            "Skipping photo id=${entity.id} after malformed JSON in 1-by-1 fallback; marking indexed: ${singleError.message}"
                                         )
+                                        dao.markAiIndexed(entity.id)
                                         skippedParseIds.add(entity.id)
+                                        currentIndexed = dao.observeAiIndexedCount().first()
                                     }
                                     else -> {
                                         val errText = singleError.message?.takeIf { it.isNotBlank() }
@@ -527,9 +554,11 @@ class CloudAiIndexWorker(
                             val failedItem = currentBatch.first()
                             Log.w(
                                 TAG,
-                                "Skipping photo id=${failedItem.id} after 2 malformed JSON responses: ${error.message}"
+                                "Skipping photo id=${failedItem.id} after 2 malformed JSON responses; marking indexed: ${error.message}"
                             )
+                            dao.markAiIndexed(failedItem.id)
                             skippedParseIds.add(failedItem.id)
+                            currentIndexed = dao.observeAiIndexedCount().first()
                         }
                         handledViaFallback = true
                         break
@@ -597,6 +626,43 @@ class CloudAiIndexWorker(
                 )
             )
         }
+    }
+
+    /**
+     * Verifies the underlying file/URI exists, is non-empty (> 0 bytes), and decodes cleanly into
+     * a compressed JPEG thumbnail. Returns null if the media is missing from MediaStore, 0 bytes,
+     * or fails to decode (including any thrown exception).
+     */
+    private fun decodeIndexableThumbnail(entity: ScreenshotEntity): ByteArray? {
+        val uriString = entity.previewUri
+        if (uriString.isBlank()) return null
+
+        val isReadableNonEmpty = runCatching {
+            val uri = Uri.parse(uriString)
+            when (uri.scheme) {
+                "file" -> {
+                    val path = uri.path ?: return@runCatching false
+                    val file = File(path)
+                    file.exists() && file.length() > 0L
+                }
+                else -> {
+                    applicationContext.contentResolver.openAssetFileDescriptor(uri, "r")?.use { afd ->
+                        afd.length != 0L
+                    } ?: false
+                }
+            }
+        }.getOrDefault(false)
+
+        if (!isReadableNonEmpty) return null
+
+        return runCatching {
+            CloudAiClient.encodeCompressedJpeg(
+                context = applicationContext,
+                uriString = uriString,
+                maxDimensionPx = BATCH_MAX_THUMBNAIL_PX,
+                quality = 72
+            )
+        }.getOrNull()?.takeIf { it.isNotEmpty() }
     }
 
     private fun configSignature(config: CloudAiConfig): String {

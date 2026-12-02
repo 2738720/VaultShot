@@ -30,17 +30,16 @@ data class SettingsUiState(
     val indexingProgress: IndexingProgress = IndexingProgress(),
     val cloudAiIndexStatus: CloudAiIndexStatus = CloudAiIndexStatus(),
     val totalIndexedCount: Int = 0,
+    val aiIndexableTotalCount: Int = 0,
     val aiIndexedCount: Int = 0,
+    val unindexedAiCount: Int = 0,
     val archivedCount: Int = 0,
     val hasMediaPermission: Boolean = false,
     val hasVideoPermission: Boolean = false,
     val installedTranslateLanguagesCount: Int = 0,
     val isCheckingForUpdates: Boolean = false,
     val snackbarMessage: String? = null
-) {
-    val unindexedAiCount: Int
-        get() = (totalIndexedCount - aiIndexedCount).coerceAtLeast(0)
-}
+)
 
 class SettingsViewModel(
     private val repository: ScreenshotRepository,
@@ -112,19 +111,25 @@ class SettingsViewModel(
 
     private val countsBundleFlow = combine(
         repository.activeMediaCount,
+        repository.aiIndexableTotalCount,
         repository.aiIndexedCount,
+        repository.unindexedAiCount,
         repository.archivedScreenshots
-    ) { activeCount, aiIndexed, archived ->
+    ) { activeCount, aiIndexableTotal, aiIndexed, aiUnindexed, archived ->
         CountsBundle(
             activeCount = activeCount,
+            aiIndexableTotalCount = aiIndexableTotal,
             aiIndexedCount = aiIndexed,
+            unindexedAiCount = aiUnindexed,
             archivedCount = archived.size
         )
     }
 
     private data class CountsBundle(
         val activeCount: Int,
+        val aiIndexableTotalCount: Int,
         val aiIndexedCount: Int,
+        val unindexedAiCount: Int,
         val archivedCount: Int
     )
 
@@ -152,7 +157,9 @@ class SettingsViewModel(
             indexingProgress = progress,
             cloudAiIndexStatus = cloudAiStatus,
             totalIndexedCount = counts.activeCount,
+            aiIndexableTotalCount = counts.aiIndexableTotalCount,
             aiIndexedCount = counts.aiIndexedCount,
+            unindexedAiCount = counts.unindexedAiCount,
             archivedCount = counts.archivedCount,
             hasMediaPermission = repository.hasPermissionForEnabledSources(settings),
             hasVideoPermission = repository.hasVideoPermission(),
@@ -233,8 +240,8 @@ class SettingsViewModel(
                 snackbarMessage.value = "Connect an AI API key above first"
                 return@launch
             }
-            if (state.unindexedAiCount == 0 && state.totalIndexedCount > 0) {
-                snackbarMessage.value = "All ${state.totalIndexedCount} photos are already AI indexed"
+            if (state.unindexedAiCount == 0 && state.aiIndexableTotalCount > 0) {
+                snackbarMessage.value = "All ${state.aiIndexableTotalCount} photos are already AI indexed"
                 return@launch
             }
             repository.updateSmartAiIndexingEnabled(true)
