@@ -32,6 +32,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
+import androidx.compose.material.icons.rounded.Archive
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.BatteryAlert
 import androidx.compose.material.icons.rounded.BatteryChargingFull
@@ -93,6 +94,7 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.WarningAmber
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.ui.draw.clip
@@ -114,6 +116,7 @@ fun SettingsScreen(
     viewModel: SettingsViewModel,
     onOpenTranslationLanguages: () -> Unit,
     onOpenMonitoredFolders: () -> Unit,
+    onOpenArchived: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
@@ -122,6 +125,7 @@ fun SettingsScreen(
     val snackbarHostState = remember { SnackbarHostState() }
 
     var showAllPhotosWarning by remember { mutableStateOf(false) }
+    var showReindexAllConfirm by remember { mutableStateOf(false) }
 
     fun checkBatteryUnrestricted(): Boolean {
         val pm = context.getSystemService(PowerManager::class.java)
@@ -302,6 +306,55 @@ fun SettingsScreen(
                     progress = uiState.indexingProgress,
                     onCancel = { viewModel.cancelIndexing() }
                 )
+
+                Surface(
+                    onClick = onOpenArchived,
+                    shape = RoundedCornerShape(18.dp),
+                    color = MaterialTheme.colorScheme.surfaceContainerLow,
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.7f)),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("settings_archived_row")
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 16.dp, vertical = 14.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Archive,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(22.dp)
+                        )
+                        Column(
+                            modifier = Modifier.weight(1f),
+                            verticalArrangement = Arrangement.spacedBy(2.dp)
+                        ) {
+                            Text(
+                                text = "Archived Photos",
+                                style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
+                                color = MaterialTheme.colorScheme.onSurface
+                            )
+                            Text(
+                                text = if (uiState.archivedCount > 0) {
+                                    "${uiState.archivedCount} archived item${if (uiState.archivedCount == 1) "" else "s"} • View, restore, or delete"
+                                } else {
+                                    "0 archived items • View or restore archived photos"
+                                },
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowRight,
+                            contentDescription = "Open Archived Photos",
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
 
                 SettingsSectionCard(
                     title = "Media Sources",
@@ -628,12 +681,27 @@ fun SettingsScreen(
                     icon = Icons.Rounded.AutoAwesome,
                     modifier = Modifier.testTag("settings_ai_assistant_section")
                 ) {
-                    GuidedAiSetupWizard(
-                        settings = uiState.settings,
-                        onTestAndSave = { config -> viewModel.testAndSaveCloudAi(config) },
-                        onSaveOfflineOnly = { viewModel.saveOfflineOnlyAi() },
-                        onBatchSizeChanged = { viewModel.setAiIndexingBatchSize(it) }
-                    )
+                    if (uiState.isSettingsLoaded) {
+                        GuidedAiSetupWizard(
+                            settings = uiState.settings,
+                            settingsLoaded = uiState.isSettingsLoaded,
+                            onTestAndSave = { config -> viewModel.testAndSaveCloudAi(config) },
+                            onSaveOfflineOnly = { viewModel.saveOfflineOnlyAi() },
+                            onBatchSizeChanged = { viewModel.setAiIndexingBatchSize(it) }
+                        )
+                    } else {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(vertical = 18.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(22.dp),
+                                strokeWidth = 2.dp
+                            )
+                        }
+                    }
 
                     if (uiState.settings.isCloudAiConfigured) {
                         Spacer(modifier = Modifier.height(14.dp))
@@ -779,6 +847,25 @@ fun SettingsScreen(
                                                     "Index Unindexed Photos with AI (${uiState.unindexedAiCount})"
                                             }
                                         )
+                                    }
+
+                                    if (totalCount > 0) {
+                                        OutlinedButton(
+                                            onClick = { showReindexAllConfirm = true },
+                                            shape = RoundedCornerShape(12.dp),
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .height(48.dp)
+                                                .testTag("settings_reindex_all_ai_button")
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Rounded.Refresh,
+                                                contentDescription = null,
+                                                modifier = Modifier.size(18.dp)
+                                            )
+                                            Spacer(modifier = Modifier.width(6.dp))
+                                            Text("Re-index All Photos")
+                                        }
                                     }
                                 }
                             }
@@ -1146,6 +1233,34 @@ fun SettingsScreen(
             },
             dismissButton = {
                 TextButton(onClick = { showAllPhotosWarning = false }) {
+                    Text("Cancel")
+                }
+            }
+        )
+    }
+
+    if (showReindexAllConfirm) {
+        AlertDialog(
+            onDismissRequest = { showReindexAllConfirm = false },
+            title = { Text("Re-index All Photos?") },
+            text = {
+                Text(
+                    "This will clear existing AI summaries, tags, dynamic categories, and stale deadline flags across your gallery, then run a fresh Smart AI Indexing pass using ${uiState.settings.aiProviderDisplayLabel} (${uiState.settings.effectiveIndexingModel})."
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        showReindexAllConfirm = false
+                        viewModel.reindexAllPhotosWithAi()
+                    },
+                    modifier = Modifier.testTag("confirm_reindex_all_ai_button")
+                ) {
+                    Text("Re-index All")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showReindexAllConfirm = false }) {
                     Text("Cancel")
                 }
             }

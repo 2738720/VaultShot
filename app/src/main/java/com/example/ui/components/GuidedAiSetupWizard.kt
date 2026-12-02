@@ -154,25 +154,34 @@ fun GuidedAiSetupWizard(
     onConnectedSuccess: () -> Unit = {},
     onBatchSizeChanged: ((Int) -> Unit)? = null,
     defaultToGeminiWhenOffline: Boolean = false,
+    settingsLoaded: Boolean = true,
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
 
-    var selectedMode by remember {
-        mutableStateOf(
-            if (defaultToGeminiWhenOffline && settings.aiProviderMode == AiProviderMode.OFFLINE_ONLY) {
-                AiProviderMode.GEMINI
+    fun resolveInitialMode(state: VaultSettingsState): AiProviderMode =
+        if (defaultToGeminiWhenOffline && state.aiProviderMode == AiProviderMode.OFFLINE_ONLY) {
+            AiProviderMode.GEMINI
+        } else {
+            state.aiProviderMode
+        }
+
+    fun resolveInitialBaseUrl(state: VaultSettingsState): String =
+        state.aiCustomBaseUrl.trim().ifBlank {
+            if (state.aiProviderMode == AiProviderMode.OTHER_PROVIDER) {
+                state.otherAiProviderPreset.defaultBaseUrl
             } else {
-                settings.aiProviderMode
+                ""
             }
-        )
-    }
+        }
+
+    var selectedMode by remember { mutableStateOf(resolveInitialMode(settings)) }
     var selectedOtherPreset by remember { mutableStateOf(settings.otherAiProviderPreset) }
     var apiKey by remember { mutableStateOf(settings.aiApiKey) }
     var indexingModel by remember { mutableStateOf(settings.effectiveIndexingModel) }
     var askModel by remember { mutableStateOf(settings.effectiveAskModel) }
-    var customBaseUrl by remember { mutableStateOf(settings.aiCustomBaseUrl) }
+    var customBaseUrl by remember { mutableStateOf(resolveInitialBaseUrl(settings)) }
     var indexingBatchSize by remember { mutableStateOf(settings.aiIndexingBatchSize) }
 
     var showApiKey by rememberSaveable { mutableStateOf(false) }
@@ -189,21 +198,30 @@ fun GuidedAiSetupWizard(
     }
     var errorMessage by remember { mutableStateOf<String?>(null) }
 
-    // Sync local draft if user already verified in another sheet/screen
+    // Hydrate local form state from persisted DataStore settings once loaded or updated externally
     LaunchedEffect(
+        settingsLoaded,
         settings.aiProviderMode,
-        settings.aiConnectionVerified,
+        settings.otherAiProviderPreset,
         settings.aiApiKey,
-        settings.aiIndexingBatchSize
+        settings.aiIndexingModel,
+        settings.aiAskModel,
+        settings.aiCustomBaseUrl,
+        settings.aiIndexingBatchSize,
+        settings.aiConnectionVerified
     ) {
-        if (!isTesting && settings.aiApiKey.isNotBlank() && apiKey.isBlank()) {
-            apiKey = settings.aiApiKey
-        }
-        if (!isTesting && settings.isCloudAiConfigured && settings.aiConnectionVerified && connectedMessage == null) {
-            connectedMessage = "Connected to ${settings.aiProviderDisplayLabel}"
-        }
-        if (!isTesting) {
-            indexingBatchSize = settings.aiIndexingBatchSize
+        if (!settingsLoaded || isTesting) return@LaunchedEffect
+        selectedMode = resolveInitialMode(settings)
+        selectedOtherPreset = settings.otherAiProviderPreset
+        apiKey = settings.aiApiKey
+        indexingModel = settings.effectiveIndexingModel
+        askModel = settings.effectiveAskModel
+        customBaseUrl = resolveInitialBaseUrl(settings)
+        indexingBatchSize = settings.aiIndexingBatchSize
+        connectedMessage = if (settings.isCloudAiConfigured && settings.aiConnectionVerified) {
+            "Connected to ${settings.aiProviderDisplayLabel}"
+        } else {
+            null
         }
     }
 

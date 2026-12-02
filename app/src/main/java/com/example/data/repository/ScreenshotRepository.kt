@@ -4,6 +4,8 @@ import android.content.Context
 import android.database.ContentObserver
 import android.graphics.BitmapFactory
 import android.media.MediaMetadataRetriever
+import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
 import android.net.Uri
 import android.os.Handler
 import android.os.Looper
@@ -76,6 +78,12 @@ data class IndexingProgress(
     val label: String = "",
     val processed: Int = 0,
     val total: Int = 0
+)
+
+data class OcrExtractionResult(
+    val text: String,
+    val usedAi: Boolean,
+    val engineLabel: String
 )
 
 class ScreenshotRepository(
@@ -264,7 +272,25 @@ class ScreenshotRepository(
     }
 
     /**
-     * One-time / startup cleanup pass that removes inaccurate heuristic deadlines
+     * One-time migration on app launch that purges stale false-positive deadlines left over
+     * from the legacy on-device OCR date scanner.
+     */
+    suspend fun purgeLegacyOnDeviceExpiringItemsIfNeeded() = withContext(Dispatchers.IO) {
+        val currentSettings = preferences.settingsFlow.first()
+        if (currentSettings.purgedLegacyHeuristicDeadlines) return@withContext
+        val allActive = dao.getAllActiveOnce()
+        allActive.forEach { item ->
+            if (!item.aiIndexed && !item.analyzedByLlm && item.reminderEnabled) {
+                ReminderScheduler.cancelReminder(context, item.id)
+            }
+        }
+        dao.purgeLegacyOnDeviceDeadlines()
+        preferences.setPurgedLegacyHeuristicDeadlines(true)
+        VaultShotWidgetUpdater.requestRefreshAll(context)
+    }
+
+    /**
+     * Startup cleanup pass that removes inaccurate heuristic deadlines
      * (e.g., Amazon product pages or random timestamps) from items that haven't been
      * verified by Cloud AI and don't have a user-enabled reminder.
      */
@@ -648,9 +674,11 @@ class ScreenshotRepository(
      */
     suspend fun saveSharedMediaToVault(
         uris: List<Uri>,
-        category: ScreenshotCategory,
+        category: ScreenshotCategory = ScreenshotCategory.OTHER,
         customNote: String,
-        selfDestructPreset: SelfDestructPreset
+        selfDestructPreset: SelfDestructPreset,
+        categoryLabel: String? = null,
+        collectionIds: Set<Long> = emptySet()
     ): List<Long> = withContext(Dispatchers.IO) {
         if (uris.isEmpty()) return@withContext emptyList()
         val sharedDir = sharedMediaDirectory()
@@ -750,7 +778,7 @@ class ScreenshotRepository(
                     indexedAtMillis = now,
                     ocrText = combinedOcr,
                     aiSummary = summary,
-                    category = category.name,
+                    category = categoryLabel?.trim()?.takeIf { it.isNotEmpty() } ?: category.name,
                     tags = mergedTags.joinToString(", "),
                     expirationDateMillis = analysis.expirationDateMillis,
                     expirationLabel = analysis.expirationLabel,
@@ -775,6 +803,11 @@ class ScreenshotRepository(
                 if (insertedId > 0L) {
                     savedIds.add(insertedId)
                     autoSortItemIntoCollections(insertedId, entity, activeCollections)
+                    collectionIds.forEach { colId ->
+                        collectionDao.addMediaToCollection(
+                            CollectionMediaCrossRef(collectionId = colId, screenshotId = insertedId)
+                        )
+                    }
                 }
             } else {
                 var width = 1080
@@ -847,7 +880,7 @@ class ScreenshotRepository(
                     indexedAtMillis = now,
                     ocrText = combinedOcr,
                     aiSummary = summary,
-                    category = category.name,
+                    category = categoryLabel?.trim()?.takeIf { it.isNotEmpty() } ?: category.name,
                     tags = mergedTags.joinToString(", "),
                     expirationDateMillis = analysis.expirationDateMillis,
                     expirationLabel = analysis.expirationLabel,
@@ -872,6 +905,11 @@ class ScreenshotRepository(
                 if (insertedId > 0L) {
                     savedIds.add(insertedId)
                     autoSortItemIntoCollections(insertedId, entity, activeCollections)
+                    collectionIds.forEach { colId ->
+                        collectionDao.addMediaToCollection(
+                            CollectionMediaCrossRef(collectionId = colId, screenshotId = insertedId)
+                        )
+                    }
                 }
             }
         }
@@ -1292,6 +1330,14 @@ class ScreenshotRepository(
         VaultShotWidgetUpdater.requestRefreshAll(context)
     }
 
+    suspend fun updateCategoryLabel(id: Long, categoryLabel: String) = withContext(Dispatchers.IO) {
+        val current = dao.getById(id) ?: return@withContext
+        val normalized = com.example.data.model.DynamicCategoryHelper.normalizeDisplayCategory(categoryLabel)
+            ?: ScreenshotCategory.OTHER.name
+        dao.update(current.copy(category = normalized))
+        VaultShotWidgetUpdater.requestRefreshAll(context)
+    }
+
     suspend fun updateSummary(id: Long, newSummary: String) = withContext(Dispatchers.IO) {
         val current = dao.getById(id) ?: return@withContext
         if (newSummary.isNotBlank()) {
@@ -1541,6 +1587,88 @@ class ScreenshotRepository(
         CloudAiIndexManager.cancel(context)
     }
 
+    /**
+     * Resets all AI-generated summaries, tags, categories, and stale deadlines in Room,
+     * then immediately enqueues a fresh Smart AI Indexing pass across the gallery.
+     */
+    suspend fun reindexAllPhotosWithAi() = withContext(Dispatchers.IO) {
+        CloudAiIndexManager.cancel(context)
+        val allActive = dao.getAllActiveOnce()
+        allActive.forEach { item ->
+            if (item.reminderEnabled) {
+                ReminderScheduler.cancelReminder(context, item.id)
+            }
+        }
+        dao.resetAllAiIndexing()
+        preferences.setSmartAiIndexingEnabled(true)
+        preferences.setPurgedLegacyHeuristicDeadlines(true)
+        CloudAiIndexManager.start(context)
+        VaultShotWidgetUpdater.requestRefreshAll(context)
+    }
+
+    fun isDeviceOnline(): Boolean {
+        return runCatching {
+            val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
+                ?: return false
+            val activeNetwork = cm.activeNetwork ?: return false
+            val caps = cm.getNetworkCapabilities(activeNetwork) ?: return false
+            caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) &&
+                caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)
+        }.getOrDefault(false)
+    }
+
+    /**
+     * AI-first OCR text extraction for the photo viewer ("Extract / Copy Text"):
+     * - If an AI provider is configured and the device is online, uses the configured AI vision model
+     *   for clean, accurate transcription on dense screenshots/documents.
+     * - Falls back cleanly to on-device ML Kit OCR when offline, unconfigured, or if AI fails.
+     */
+    suspend fun extractTextAiFirst(entity: ScreenshotEntity): Result<OcrExtractionResult> =
+        withContext(Dispatchers.IO) {
+            val config = preferences.settingsFlow.first().toCloudAiConfig()
+            val canUseAi = config.isConfigured && isDeviceOnline() &&
+                (!entity.isVideo || !entity.thumbnailUri.isNullOrBlank())
+
+            if (canUseAi) {
+                val jpegBytes = CloudAiClient.encodeCompressedJpeg(
+                    context = context,
+                    uriString = entity.previewUri,
+                    maxDimensionPx = OCR_AI_MAX_IMAGE_PX,
+                    quality = 85
+                )
+                if (jpegBytes != null) {
+                    val aiResult = cloudAiClient.extractTextFromImage(config, jpegBytes)
+                    if (aiResult.isSuccess) {
+                        val extracted = aiResult.getOrNull().orEmpty().trim()
+                        if (entity.id > 0L && extracted.isNotBlank()) {
+                            dao.updateOcrText(entity.id, extracted)
+                        }
+                        return@withContext Result.success(
+                            OcrExtractionResult(
+                                text = extracted,
+                                usedAi = true,
+                                engineLabel = config.providerDisplayLabel
+                            )
+                        )
+                    }
+                }
+            }
+
+            // Offline / fallback: ML Kit on-device OCR
+            runCatching {
+                val mlKitText = ocrEngine.extractText(entity.previewUri).trim()
+                val resolved = mlKitText.ifBlank { entity.ocrText.trim() }
+                if (entity.id > 0L && mlKitText.isNotBlank() && mlKitText != entity.ocrText) {
+                    dao.updateOcrText(entity.id, mlKitText)
+                }
+                OcrExtractionResult(
+                    text = resolved,
+                    usedAi = false,
+                    engineLabel = "ML Kit Offline"
+                )
+            }
+        }
+
     suspend fun applyCloudAiBatchResults(
         batch: List<ScreenshotEntity>,
         results: List<CloudAiBatchItemResult>
@@ -1559,8 +1687,9 @@ class ScreenshotRepository(
                     addAll(current.visualLabelList.take(4))
                 }.distinct().take(10)
                 val resolvedSummary = aiRes.summary.ifBlank { current.aiSummary }
+                val resolvedOcrText = aiRes.ocrText?.takeIf { it.isNotBlank() } ?: current.ocrText
                 val sensitive = SensitiveContentClassifier.evaluate(
-                    ocrText = current.ocrText,
+                    ocrText = resolvedOcrText,
                     displayName = current.displayName,
                     summary = resolvedSummary
                 ).isSensitive
@@ -1576,6 +1705,7 @@ class ScreenshotRepository(
                     else -> null
                 }
                 current.copy(
+                    ocrText = resolvedOcrText,
                     aiSummary = resolvedSummary,
                     category = aiRes.category,
                     tags = mergedTags.joinToString(", "),
@@ -1630,8 +1760,9 @@ class ScreenshotRepository(
         }
 
         val resolvedSummary = parsed.summary.ifBlank { current.aiSummary }
+        val resolvedOcrText = parsed.ocrText?.takeIf { it.isNotBlank() } ?: current.ocrText
         val sensitive = SensitiveContentClassifier.evaluate(
-            ocrText = current.ocrText,
+            ocrText = resolvedOcrText,
             displayName = current.displayName,
             summary = resolvedSummary
         ).isSensitive
@@ -1646,7 +1777,7 @@ class ScreenshotRepository(
             else -> null
         }
         val lifespan = LifespanClassifier.classify(
-            ocrText = current.ocrText,
+            ocrText = resolvedOcrText,
             displayName = current.displayName,
             summary = resolvedSummary,
             category = ScreenshotCategory.fromStored(parsed.category),
@@ -1660,6 +1791,7 @@ class ScreenshotRepository(
         }.distinct().take(10)
 
         val updated = current.copy(
+            ocrText = resolvedOcrText,
             aiSummary = resolvedSummary,
             category = parsed.category,
             tags = mergedTags.joinToString(", "),
@@ -2165,6 +2297,7 @@ class ScreenshotRepository(
     companion object {
         private const val FAST_INDEX_MAX_DIMENSION = 1400
         private const val ASK_AI_MAX_IMAGE_PX = 1024
+        private const val OCR_AI_MAX_IMAGE_PX = 1280
         const val EXTERNAL_VIEW_ITEM_ID = -1001L
     }
 }

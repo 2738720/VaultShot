@@ -25,6 +25,7 @@ import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 
 data class SettingsUiState(
+    val isSettingsLoaded: Boolean = false,
     val settings: VaultSettingsState = VaultSettingsState(),
     val indexingProgress: IndexingProgress = IndexingProgress(),
     val cloudAiIndexStatus: CloudAiIndexStatus = CloudAiIndexStatus(),
@@ -146,6 +147,7 @@ class SettingsViewModel(
         val message = values[7] as String?
 
         SettingsUiState(
+            isSettingsLoaded = true,
             settings = settings,
             indexingProgress = progress,
             cloudAiIndexStatus = cloudAiStatus,
@@ -244,6 +246,18 @@ class SettingsViewModel(
     fun cancelCloudAiIndexing() {
         repository.cancelCloudAiIndexing()
         snackbarMessage.value = "Smart AI Indexing paused"
+    }
+
+    fun reindexAllPhotosWithAi() {
+        viewModelScope.launch {
+            val latestSettings = repository.settings.first()
+            if (!latestSettings.isCloudAiConfigured) {
+                snackbarMessage.value = "Connect an AI API key above first"
+                return@launch
+            }
+            repository.reindexAllPhotosWithAi()
+            snackbarMessage.value = "Cleared old AI metadata — re-indexing all photos…"
+        }
     }
 
     fun setIndexScreenshots(enabled: Boolean) {

@@ -53,7 +53,8 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import coil.compose.AsyncImage
 import coil.request.ImageRequest
-import com.example.data.model.ScreenshotCategory
+import com.example.data.local.CustomCollectionEntity
+import com.example.data.model.DynamicCategoryHelper
 import com.example.domain.cleanup.SelfDestructPreset
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
@@ -62,13 +63,16 @@ fun SaveSharedMediaSheet(
     uris: List<Uri>,
     initialNote: String,
     isSaving: Boolean,
-    onSave: (category: ScreenshotCategory, note: String, selfDestruct: SelfDestructPreset) -> Unit,
+    customCollections: List<CustomCollectionEntity> = emptyList(),
+    availableDynamicCategories: List<String> = emptyList(),
+    onSave: (categoryLabel: String?, collectionIds: Set<Long>, note: String, selfDestruct: SelfDestructPreset) -> Unit,
     onDismiss: () -> Unit
 ) {
     val context = LocalContext.current
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
 
-    var selectedCategory by remember { mutableStateOf(ScreenshotCategory.OTHER) }
+    var selectedCategoryLabel by remember { mutableStateOf<String?>(null) }
+    var selectedCollectionIds by remember { mutableStateOf<Set<Long>>(emptySet()) }
     var noteDraft by remember(initialNote) { mutableStateOf(initialNote) }
     var selectedSelfDestruct by remember { mutableStateOf(SelfDestructPreset.NEVER) }
 
@@ -146,31 +150,66 @@ fun SaveSharedMediaSheet(
                 }
             }
 
-            // Category / Collection picker
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text(
-                    text = "Collection / Category",
-                    style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
-                    color = MaterialTheme.colorScheme.onSurface
-                )
-                FlowRow(
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalArrangement = Arrangement.spacedBy(6.dp)
-                ) {
-                    ScreenshotCategory.entries.forEach { category ->
-                        FilterChip(
-                            selected = selectedCategory == category,
-                            onClick = { if (!isSaving) selectedCategory = category },
-                            label = { Text(category.shortLabel) },
-                            leadingIcon = {
-                                Icon(
-                                    imageVector = category.icon,
-                                    contentDescription = null,
-                                    modifier = Modifier.size(16.dp)
+            // User Collections & Dynamic AI Categories (zero hardcoded preset categories)
+            if (customCollections.isNotEmpty() || availableDynamicCategories.isNotEmpty()) {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        text = "Collections & Categories",
+                        style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
+                        color = MaterialTheme.colorScheme.onSurface
+                    )
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        customCollections.forEach { collection ->
+                            val selected = collection.id in selectedCollectionIds
+                            val accent = CollectionVisuals.colorFor(collection.colorHex)
+                            FilterChip(
+                                selected = selected,
+                                onClick = {
+                                    if (!isSaving) {
+                                        selectedCollectionIds = if (selected) {
+                                            selectedCollectionIds - collection.id
+                                        } else {
+                                            selectedCollectionIds + collection.id
+                                        }
+                                    }
+                                },
+                                label = { Text(collection.name) },
+                                leadingIcon = {
+                                    Icon(
+                                        imageVector = CollectionVisuals.iconFor(collection.iconKey),
+                                        contentDescription = null,
+                                        tint = accent,
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                },
+                                modifier = Modifier.testTag("share_col_${collection.id}")
+                            )
+                        }
+                        availableDynamicCategories.forEach { categoryLabel ->
+                            val selected = selectedCategoryLabel.equals(categoryLabel, ignoreCase = true)
+                            FilterChip(
+                                selected = selected,
+                                onClick = {
+                                    if (!isSaving) {
+                                        selectedCategoryLabel = if (selected) null else categoryLabel
+                                    }
+                                },
+                                label = { Text(categoryLabel) },
+                                leadingIcon = {
+                                    Icon(
+                                        imageVector = DynamicCategoryHelper.iconFor(categoryLabel),
+                                        contentDescription = null,
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                },
+                                modifier = Modifier.testTag(
+                                    "share_cat_${categoryLabel.lowercase().replace(Regex("[^a-z0-9]+"), "_")}"
                                 )
-                            },
-                            modifier = Modifier.testTag("share_cat_${category.name.lowercase()}")
-                        )
+                            )
+                        }
                     }
                 }
             }
@@ -257,7 +296,7 @@ fun SaveSharedMediaSheet(
                 }
 
                 Button(
-                    onClick = { onSave(selectedCategory, noteDraft, selectedSelfDestruct) },
+                    onClick = { onSave(selectedCategoryLabel, selectedCollectionIds, noteDraft, selectedSelfDestruct) },
                     enabled = !isSaving && uris.isNotEmpty(),
                     modifier = Modifier
                         .weight(0.6f)

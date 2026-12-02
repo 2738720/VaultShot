@@ -122,13 +122,14 @@ import coil.compose.AsyncImage
 import coil.request.ImageRequest
 import com.example.data.local.CustomCollectionEntity
 import com.example.data.local.ScreenshotEntity
+import com.example.data.model.DynamicCategoryHelper
 import com.example.data.model.QuickAction
 import com.example.data.model.QuickActionType
-import com.example.data.model.ScreenshotCategory
 import com.example.data.repository.ScreenshotRepository
 import com.example.domain.media.MediaClipboardHelper
 import com.example.ui.components.AssignCollectionsSheet
 import com.example.ui.components.CollectionEditorDialog
+import com.example.ui.components.CollectionVisuals
 import com.example.ui.components.DetailAskAiSheet
 import com.example.ui.components.DetailInfoSheet
 import com.example.ui.components.DetailSheetMode
@@ -703,6 +704,29 @@ fun DetailScreen(
                                 expanded = showOverflowMenu,
                                 onDismissRequest = { showOverflowMenu = false }
                             ) {
+                                DropdownMenuItem(
+                                    text = {
+                                        Text(
+                                            if (uiState.isExtractingText) "Extracting Text…" else "Extract / Copy Text"
+                                        )
+                                    },
+                                    leadingIcon = {
+                                        Icon(
+                                            imageVector = Icons.Rounded.ContentCopy,
+                                            contentDescription = null
+                                        )
+                                    },
+                                    enabled = !uiState.isExtractingText,
+                                    onClick = {
+                                        showOverflowMenu = false
+                                        viewModel.extractAndCopyText { extractedText ->
+                                            val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                                            cm.setPrimaryClip(ClipData.newPlainText("Extracted text", extractedText))
+                                        }
+                                    },
+                                    modifier = Modifier.testTag("detail_extract_copy_text_menu_item")
+                                )
+
                                 if (screenshot.isLocked) {
                                     DropdownMenuItem(
                                         text = { Text("Export Back to Gallery") },
@@ -879,10 +903,10 @@ fun DetailScreen(
                 screenshot = screenshot,
                 maxSheetHeight = maxSheetHeight,
                 quickActions = uiState.quickActions,
-                checklistItems = uiState.checklistItems,
                 isSensitiveDetected = uiState.isSensitiveDetected,
                 sensitiveReason = uiState.sensitiveReason,
                 isReanalyzing = uiState.isReanalyzing,
+                isExtractingText = uiState.isExtractingText,
                 isLockboxBusy = uiState.isLockboxBusy,
                 isCloudAiConfigured = uiState.isCloudAiConfigured,
                 aiProviderLabel = uiState.aiProviderLabel,
@@ -895,9 +919,13 @@ fun DetailScreen(
                 onSetSelfDestruct = { preset -> viewModel.setSelfDestructPreset(preset) },
                 onToggleReminder = { enabled -> onReminderSwitchChanged(enabled) },
                 onQuickAction = { action -> handleQuickAction(action) },
+                onExtractAndCopyText = {
+                    viewModel.extractAndCopyText { extractedText ->
+                        val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                        cm.setPrimaryClip(ClipData.newPlainText("Extracted text", extractedText))
+                    }
+                },
                 onCopyAllOcr = { copyToClipboard("OCR text", screenshot.ocrText) },
-                onToggleChecklistItem = { idx -> viewModel.toggleChecklistItem(idx) },
-                onResetChecklist = { viewModel.resetChecklist() },
                 onMoveToLockbox = { triggerMoveToLockbox() },
                 onSetupCloudAi = {
                     pendingAiActionAfterSetup = "summary"
@@ -938,39 +966,122 @@ fun DetailScreen(
         )
     }
 
-    // Category Picker Dialog (triggered from Top Bar Category Chip)
+    // Dynamic Category & Collections Picker Dialog (exclusively user collections & dynamic AI categories)
     if (showCategoryDialog) {
+        var customCategoryDraft by remember(screenshot.id) { mutableStateOf("") }
         AlertDialog(
             onDismissRequest = { showCategoryDialog = false },
-            title = { Text("Change Category") },
+            title = { Text("Category & Collections") },
             text = {
-                FlowRow(
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    ScreenshotCategory.entries.forEach { cat ->
-                        FilterChip(
-                            selected = cat == screenshot.categoryEnum,
-                            onClick = {
-                                viewModel.updateCategory(cat)
-                                showCategoryDialog = false
-                            },
-                            label = { Text(cat.displayName) },
-                            leadingIcon = {
-                                Icon(
-                                    imageVector = cat.icon,
-                                    contentDescription = null,
-                                    modifier = Modifier.size(16.dp)
+                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    if (uiState.customCollections.isNotEmpty()) {
+                        Text(
+                            text = "YOUR COLLECTIONS",
+                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                            color = MaterialTheme.colorScheme.primary
+                        )
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            uiState.customCollections.forEach { collection ->
+                                val isAssigned = collection.id in uiState.assignedCollectionIds
+                                val accent = CollectionVisuals.colorFor(collection.colorHex)
+                                FilterChip(
+                                    selected = isAssigned,
+                                    onClick = { viewModel.toggleCollectionMembership(collection.id) },
+                                    label = { Text(collection.name) },
+                                    leadingIcon = {
+                                        Icon(
+                                            imageVector = CollectionVisuals.iconFor(collection.iconKey),
+                                            contentDescription = null,
+                                            tint = accent,
+                                            modifier = Modifier.size(16.dp)
+                                        )
+                                    },
+                                    modifier = Modifier.testTag("category_picker_col_${collection.id}")
                                 )
-                            },
-                            modifier = Modifier.testTag("category_option_${cat.name.lowercase()}")
+                            }
+                        }
+                    }
+
+                    if (uiState.availableDynamicCategories.isNotEmpty()) {
+                        Text(
+                            text = "AI CATEGORIES",
+                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                            color = MaterialTheme.colorScheme.primary
+                        )
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            uiState.availableDynamicCategories.forEach { categoryLabel ->
+                                val isSelected = screenshot.displayCategoryLabel.equals(categoryLabel, ignoreCase = true)
+                                FilterChip(
+                                    selected = isSelected,
+                                    onClick = {
+                                        viewModel.updateCategoryLabel(categoryLabel)
+                                        showCategoryDialog = false
+                                    },
+                                    label = { Text(categoryLabel) },
+                                    leadingIcon = {
+                                        Icon(
+                                            imageVector = DynamicCategoryHelper.iconFor(categoryLabel),
+                                            contentDescription = null,
+                                            modifier = Modifier.size(16.dp)
+                                        )
+                                    },
+                                    modifier = Modifier.testTag(
+                                        "category_option_${categoryLabel.lowercase().replace(Regex("[^a-z0-9]+"), "_")}"
+                                    )
+                                )
+                            }
+                        }
+                    } else if (uiState.customCollections.isEmpty()) {
+                        Text(
+                            text = "Run Smart AI Indexing or create a collection to organize photos automatically, or type a category below.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                     }
+
+                    OutlinedTextField(
+                        value = customCategoryDraft,
+                        onValueChange = { customCategoryDraft = it },
+                        label = { Text("Custom category") },
+                        placeholder = { Text("e.g., Travel, Pets, Work…") },
+                        singleLine = true,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("custom_category_input")
+                    )
                 }
             },
             confirmButton = {
-                TextButton(onClick = { showCategoryDialog = false }) {
-                    Text("Done")
+                if (customCategoryDraft.trim().isNotEmpty()) {
+                    Button(
+                        onClick = {
+                            viewModel.updateCategoryLabel(customCategoryDraft.trim())
+                            showCategoryDialog = false
+                        },
+                        modifier = Modifier.testTag("apply_custom_category_button")
+                    ) {
+                        Text("Apply")
+                    }
+                } else {
+                    TextButton(onClick = { showCategoryDialog = false }) {
+                        Text("Done")
+                    }
+                }
+            },
+            dismissButton = {
+                TextButton(
+                    onClick = {
+                        showCategoryDialog = false
+                        showAssignCollectionsSheet = true
+                    }
+                ) {
+                    Text("+ New Collection")
                 }
             }
         )

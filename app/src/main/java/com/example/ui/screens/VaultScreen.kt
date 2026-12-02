@@ -48,6 +48,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.Archive
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.Bolt
 import androidx.compose.material.icons.rounded.Check
@@ -174,6 +175,7 @@ fun VaultScreen(
     viewModel: VaultViewModel,
     onScreenshotClick: (Long) -> Unit,
     onCompareItems: (List<Long>) -> Unit,
+    onOpenArchived: () -> Unit = {},
     searchFocusNonce: Int = 0,
     modifier: Modifier = Modifier
 ) {
@@ -461,6 +463,22 @@ fun VaultScreen(
                         }
 
                         FilledTonalIconButton(
+                            onClick = onOpenArchived,
+                            modifier = Modifier
+                                .size(48.dp)
+                                .testTag("vault_archived_button"),
+                            colors = IconButtonDefaults.filledTonalIconButtonColors(
+                                containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+                                contentColor = MaterialTheme.colorScheme.onSurface
+                            )
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Archive,
+                                contentDescription = "Archived photos"
+                            )
+                        }
+
+                        FilledTonalIconButton(
                             onClick = { triggerScanWithPermission() },
                             modifier = Modifier
                                 .size(48.dp)
@@ -636,15 +654,42 @@ fun VaultScreen(
                 Spacer(modifier = Modifier.height(6.dp))
             }
 
-            // Single unified Categories + Custom Collections bar with pinned "+" button on the right
+            // Single unified Categories + Custom Collections bar with pinned "+" button on the left
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(vertical = 2.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
+                // Compact pinned "+" button fixed on the left edge while chips scroll
+                Box(
+                    modifier = Modifier.padding(start = 12.dp, end = 4.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    FilledTonalIconButton(
+                        onClick = {
+                            editingCollection = null
+                            assignSelectionAfterCreate = false
+                            showCollectionEditor = true
+                        },
+                        colors = IconButtonDefaults.filledTonalIconButtonColors(
+                            containerColor = MaterialTheme.colorScheme.primaryContainer,
+                            contentColor = MaterialTheme.colorScheme.onPrimaryContainer
+                        ),
+                        modifier = Modifier
+                            .size(48.dp)
+                            .testTag("vault_new_collection_button")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Add,
+                            contentDescription = "New collection",
+                            modifier = Modifier.size(20.dp)
+                        )
+                    }
+                }
+
                 LazyRow(
-                    contentPadding = PaddingValues(start = 16.dp, end = 8.dp),
+                    contentPadding = PaddingValues(start = 4.dp, end = 16.dp),
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     modifier = Modifier
@@ -775,33 +820,6 @@ fun VaultScreen(
                             modifier = Modifier.testTag(
                                 "filter_chip_${categoryChip.label.lowercase().replace(Regex("[^a-z0-9]+"), "_")}"
                             )
-                        )
-                    }
-                }
-
-                // Compact pinned "+" button fixed on the right edge while chips scroll
-                Box(
-                    modifier = Modifier.padding(end = 12.dp),
-                    contentAlignment = Alignment.Center
-                ) {
-                    FilledTonalIconButton(
-                        onClick = {
-                            editingCollection = null
-                            assignSelectionAfterCreate = false
-                            showCollectionEditor = true
-                        },
-                        colors = IconButtonDefaults.filledTonalIconButtonColors(
-                            containerColor = MaterialTheme.colorScheme.primaryContainer,
-                            contentColor = MaterialTheme.colorScheme.onPrimaryContainer
-                        ),
-                        modifier = Modifier
-                            .size(48.dp)
-                            .testTag("vault_new_collection_button")
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.Add,
-                            contentDescription = "New collection",
-                            modifier = Modifier.size(20.dp)
                         )
                     }
                 }

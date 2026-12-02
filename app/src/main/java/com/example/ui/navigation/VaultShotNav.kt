@@ -104,10 +104,12 @@ import com.example.domain.intents.IncomingSystemIntent
 import com.example.domain.media.MediaClipboardHelper
 import com.example.ui.components.AppUpdateDialogHost
 import com.example.ui.components.SaveSharedMediaSheet
+import com.example.ui.screens.ArchivedScreen
 import com.example.ui.screens.MediaPickerScreen
 import com.example.ui.screens.MonitoredFoldersScreen
 import com.example.ui.screens.PhotoStudioScreen
 import com.example.ui.screens.VideoStudioScreen
+import com.example.ui.viewmodel.ArchivedViewModel
 import com.example.ui.viewmodel.MonitoredFoldersViewModel
 import com.example.ui.viewmodel.PhotoStudioViewModel
 import com.example.ui.viewmodel.SmartCropViewModel
@@ -167,6 +169,9 @@ data object CleanupQueueRoute
 
 @Serializable
 data object DuplicatesRoute
+
+@Serializable
+data object ArchivedRoute
 
 @Serializable
 data class CompareRoute(val idsCsv: String)
@@ -231,13 +236,24 @@ fun VaultShotApp(
     var activeShareRequest by remember { mutableStateOf<IncomingSystemIntent.ShareToVault?>(null) }
     var isSavingSharedMedia by remember { mutableStateOf(false) }
 
+    // Derive the Expiring tab badge directly from the exact same filtered Flow that renders ExpiringScreen.
     val expiringItems by container.repository.expiringScreenshots
         .collectAsStateWithLifecycle(initialValue = emptyList())
-    val cleanupItems by container.repository.cleanupCandidates
+    val upcomingCount = expiringItems.size
+
+    val shareCustomCollections by container.repository.customCollections
         .collectAsStateWithLifecycle(initialValue = emptyList())
-    val nowMillis = System.currentTimeMillis()
-    val upcomingCount = expiringItems.count { (it.expirationDateMillis ?: 0L) >= nowMillis } +
-        cleanupItems.count { it.isReadyForCleanup(nowMillis) }
+    val shareActiveItems by container.repository.activeScreenshots
+        .collectAsStateWithLifecycle(initialValue = emptyList())
+    val shareDynamicCategories = remember(shareActiveItems) {
+        shareActiveItems
+            .mapNotNull { it.dynamicCategoryLabel }
+            .groupingBy { it }
+            .eachCount()
+            .entries
+            .sortedWith(compareByDescending<Map.Entry<String, Int>> { it.value }.thenBy { it.key.lowercase() })
+            .map { it.key }
+    }
 
     val showChrome = currentDestination == null ||
         currentDestination.hasRoute<VaultRoute>() ||
@@ -463,6 +479,9 @@ fun VaultShotApp(
                                     navController.navigate(CompareRoute(ids.joinToString(",")))
                                 }
                             },
+                            onOpenArchived = {
+                                navController.navigate(ArchivedRoute)
+                            },
                             searchFocusNonce = searchFocusNonce
                         )
                     }
@@ -540,6 +559,25 @@ fun VaultShotApp(
                             },
                             onOpenMonitoredFolders = {
                                 navController.navigate(MonitoredFoldersRoute)
+                            },
+                            onOpenArchived = {
+                                navController.navigate(ArchivedRoute)
+                            }
+                        )
+                    }
+
+                    composable<ArchivedRoute> {
+                        val vm: ArchivedViewModel = viewModel(
+                            factory = ArchivedViewModel.Factory(container.repository)
+                        )
+                        ArchivedScreen(
+                            viewModel = vm,
+                            onNavigateBack = { navController.popBackStack() },
+                            onItemClick = { id ->
+                                container.repository.setDetailBrowseIds(
+                                    vm.uiState.value.archivedItems.map { it.id }
+                                )
+                                navController.navigate(DetailRoute(id))
                             }
                         )
                     }
@@ -745,16 +783,19 @@ fun VaultShotApp(
                 uris = shareRequest.uris,
                 initialNote = shareRequest.sharedText.orEmpty(),
                 isSaving = isSavingSharedMedia,
-                onSave = { category, note, selfDestruct ->
+                customCollections = shareCustomCollections,
+                availableDynamicCategories = shareDynamicCategories,
+                onSave = { categoryLabel, collectionIds, note, selfDestruct ->
                     if (!isSavingSharedMedia) {
                         isSavingSharedMedia = true
                         coroutineScope.launch {
                             try {
                                 val savedIds = container.repository.saveSharedMediaToVault(
                                     uris = shareRequest.uris,
-                                    category = category,
                                     customNote = note,
-                                    selfDestructPreset = selfDestruct
+                                    selfDestructPreset = selfDestruct,
+                                    categoryLabel = categoryLabel,
+                                    collectionIds = collectionIds
                                 )
                                 activeShareRequest = null
                                 if (savedIds.isNotEmpty()) {

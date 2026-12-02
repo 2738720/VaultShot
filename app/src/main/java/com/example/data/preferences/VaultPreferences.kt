@@ -176,7 +176,8 @@ data class VaultSettingsState(
     val aiCustomBaseUrl: String = "",
     val aiIndexingBatchSize: Int = AiIndexingBatchSizeOption.AUTO.value,
     val smartAiIndexingEnabled: Boolean = false,
-    val dismissedVaultAiBanner: Boolean = false
+    val dismissedVaultAiBanner: Boolean = false,
+    val purgedLegacyHeuristicDeadlines: Boolean = false
 ) {
     val isCloudAiConfigured: Boolean
         get() = aiProviderMode != AiProviderMode.OFFLINE_ONLY && aiApiKey.isNotBlank()
@@ -244,6 +245,7 @@ class VaultPreferences(private val context: Context) {
         val AI_INDEXING_BATCH_SIZE = intPreferencesKey("ai_indexing_batch_size")
         val SMART_AI_INDEXING_ENABLED = booleanPreferencesKey("smart_ai_indexing_enabled")
         val DISMISSED_VAULT_AI_BANNER = booleanPreferencesKey("dismissed_vault_ai_banner")
+        val PURGED_LEGACY_HEURISTIC_DEADLINES = booleanPreferencesKey("purged_legacy_heuristic_deadlines")
     }
 
     val settingsFlow: Flow<VaultSettingsState> = context.vaultDataStore.data.map { prefs ->
@@ -301,7 +303,8 @@ class VaultPreferences(private val context: Context) {
                 prefs[Keys.AI_INDEXING_BATCH_SIZE]
             ).value,
             smartAiIndexingEnabled = prefs[Keys.SMART_AI_INDEXING_ENABLED] ?: false,
-            dismissedVaultAiBanner = prefs[Keys.DISMISSED_VAULT_AI_BANNER] ?: false
+            dismissedVaultAiBanner = prefs[Keys.DISMISSED_VAULT_AI_BANNER] ?: false,
+            purgedLegacyHeuristicDeadlines = prefs[Keys.PURGED_LEGACY_HEURISTIC_DEADLINES] ?: false
         )
     }
 
@@ -437,5 +440,9 @@ class VaultPreferences(private val context: Context) {
 
     suspend fun setDismissedVaultAiBanner(dismissed: Boolean) {
         context.vaultDataStore.edit { it[Keys.DISMISSED_VAULT_AI_BANNER] = dismissed }
+    }
+
+    suspend fun setPurgedLegacyHeuristicDeadlines(purged: Boolean) {
+        context.vaultDataStore.edit { it[Keys.PURGED_LEGACY_HEURISTIC_DEADLINES] = purged }
     }
 }

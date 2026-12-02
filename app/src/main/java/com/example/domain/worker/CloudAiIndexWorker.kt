@@ -486,7 +486,7 @@ class CloudAiIndexWorker(
         private const val TAG = "CloudAiIndexWorker"
         private const val DEFAULT_RATE_LIMIT_RETRY_SECONDS = 15L
         private const val MAX_RATE_LIMIT_RETRIES = 6
-        private const val BATCH_MAX_THUMBNAIL_PX = 384
+        private const val BATCH_MAX_THUMBNAIL_PX = 512
         private const val NOTIFICATION_ID = 4301
     }
 }

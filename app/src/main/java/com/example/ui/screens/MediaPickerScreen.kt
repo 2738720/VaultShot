@@ -65,7 +65,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import coil.compose.AsyncImage
 import coil.request.ImageRequest
 import com.example.data.local.ScreenshotEntity
-import com.example.data.model.ScreenshotCategory
+import com.example.data.model.DynamicCategoryHelper
 import com.example.data.repository.ScreenshotRepository
 import com.example.domain.media.MediaClipboardHelper
 import com.example.ui.util.DateFormatters
@@ -84,7 +84,7 @@ fun MediaPickerScreen(
     val allActive by repository.activeScreenshots.collectAsStateWithLifecycle(initialValue = emptyList())
 
     var searchQuery by remember { mutableStateOf("") }
-    var selectedCategory by remember { mutableStateOf<ScreenshotCategory?>(null) }
+    var selectedCategory by remember { mutableStateOf<String?>(null) }
     var searchResults by remember { mutableStateOf<List<ScreenshotEntity>>(emptyList()) }
     val selectedIds = remember { mutableStateListOf<Long>() }
 
@@ -98,6 +98,15 @@ fun MediaPickerScreen(
         }
     }
 
+    val availableCategories = remember(allActive) {
+        allActive.mapNotNull { it.dynamicCategoryLabel }
+            .groupingBy { it }
+            .eachCount()
+            .entries
+            .sortedByDescending { it.value }
+            .map { it.key }
+    }
+
     val wantsImagesOnly = mimeType?.startsWith("image/", ignoreCase = true) == true
     val wantsVideosOnly = mimeType?.startsWith("video/", ignoreCase = true) == true
 
@@ -108,7 +117,8 @@ fun MediaPickerScreen(
                 wantsVideosOnly -> item.isVideo
                 else -> true
             }
-            val matchesCategory = selectedCategory == null || item.categoryEnum == selectedCategory
+            val matchesCategory = selectedCategory == null ||
+                item.dynamicCategoryLabel.equals(selectedCategory, ignoreCase = true)
             matchesMime && matchesCategory
         }
     }
@@ -219,35 +229,40 @@ fun MediaPickerScreen(
                     .testTag("picker_search_input")
             )
 
-            // Category filter chips
-            LazyRow(
-                contentPadding = PaddingValues(horizontal = 16.dp, vertical = 6.dp),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                item {
-                    FilterChip(
-                        selected = selectedCategory == null,
-                        onClick = { selectedCategory = null },
-                        label = { Text("All") },
-                        modifier = Modifier.testTag("picker_cat_all")
-                    )
-                }
-                items(ScreenshotCategory.entries) { category ->
-                    FilterChip(
-                        selected = selectedCategory == category,
-                        onClick = {
-                            selectedCategory = if (selectedCategory == category) null else category
-                        },
-                        label = { Text(category.shortLabel) },
-                        leadingIcon = {
-                            Icon(
-                                imageVector = category.icon,
-                                contentDescription = null,
-                                modifier = Modifier.size(16.dp)
+            // Dynamic AI category filter chips (only categories that actually exist in the gallery)
+            if (availableCategories.isNotEmpty()) {
+                LazyRow(
+                    contentPadding = PaddingValues(horizontal = 16.dp, vertical = 6.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    item {
+                        FilterChip(
+                            selected = selectedCategory == null,
+                            onClick = { selectedCategory = null },
+                            label = { Text("All") },
+                            modifier = Modifier.testTag("picker_cat_all")
+                        )
+                    }
+                    items(availableCategories) { categoryLabel ->
+                        val isSelected = selectedCategory.equals(categoryLabel, ignoreCase = true)
+                        FilterChip(
+                            selected = isSelected,
+                            onClick = {
+                                selectedCategory = if (isSelected) null else categoryLabel
+                            },
+                            label = { Text(categoryLabel) },
+                            leadingIcon = {
+                                Icon(
+                                    imageVector = DynamicCategoryHelper.iconFor(categoryLabel),
+                                    contentDescription = null,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                            },
+                            modifier = Modifier.testTag(
+                                "picker_cat_${categoryLabel.lowercase().replace(Regex("[^a-z0-9]+"), "_")}"
                             )
-                        },
-                        modifier = Modifier.testTag("picker_cat_${category.name.lowercase()}")
-                    )
+                        )
+                    }
                 }
             }
 

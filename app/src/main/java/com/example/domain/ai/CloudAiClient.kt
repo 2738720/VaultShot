@@ -127,6 +127,7 @@ data class CloudAiBatchItemResult(
     val summary: String,
     val tags: List<String>,
     val category: String,
+    val ocrText: String? = null,
     val deadlineDateMillis: Long? = null,
     val deadlineLabel: String? = null
 )
@@ -195,13 +196,14 @@ class CloudAiClient {
         }
 
         val systemInstruction = """
-            You are VaultShot's visual media indexer. For each numbered item below, inspect its image (if provided) and OCR text snippet, then return ONLY a valid JSON array with one object per item:
-            [{"index": 0, "summary": "Short 1-2 sentence plain-English description of what is in the image", "tags": ["tag1", "tag2", "tag3"], "category": "Screenshots", "deadlineDate": null, "deadlineLabel": null}]
+            You are VaultShot's visual media indexer and OCR engine. For each numbered item below, inspect its image (if provided) and draft OCR hint, then return ONLY a valid JSON array with one object per item:
+            [{"index": 0, "summary": "Short 1-2 sentence plain-English description of what is in the image", "tags": ["tag1", "tag2", "tag3"], "category": "Screenshots", "ocrText": "Clean accurate transcription of all readable text visible in the image (or empty string if none)", "deadlineDate": null, "deadlineLabel": null}]
             Rules:
             - "index" MUST match the item number (0..${items.lastIndex}).
             - "summary" MUST be concise, natural, and factual (max 180 chars).
             - "tags" MUST have 3 to 6 short lowercase searchable keywords (objects, brands, topics, colors, places).
             - "category" MUST be a concise, natural 1-2 word Title Case category that genuinely fits the photo (e.g. "Screenshots", "Pets", "Code & Tech", "Documents", "People", "Gaming", "Food", "Travel", "Receipts", "Tickets", "Notes", "Memes", "Nature", "Shopping", "Art", "Vehicles", "Music", "Fitness"). Avoid generic words like "Other" or "General" when a specific category fits.
+            - "ocrText": Accurately transcribe all visible text from the image (fixing garbled draft OCR, preserving line breaks for receipts, messages, code, or documents). Return "" if the image has no meaningful text.
             - "deadlineDate": ISO date string "YYYY-MM-DD" ONLY if this image contains an actionable expiration or scheduled event (coupon expiry, return window closing, bill due date, flight/boarding pass, concert/event ticket, appointment). Return null for shopping product pages, delivery estimates, timestamps, chat dates, or general photos.
             - "deadlineLabel": Short 2-3 word label (e.g. "Return deadline", "Coupon expires", "Bill due", "Boarding pass", "Appointment") when deadlineDate is non-null, otherwise null.
             - Output ONLY raw JSON array. No markdown fences, no commentary.
@@ -212,7 +214,7 @@ class CloudAiClient {
         items.forEach { item ->
             val snippet = item.ocrSnippet.take(600).ifBlank { "(none)" }
             parts += MultimodalPart.Text(
-                "\n--- Item #${item.index} ---\nFilename: ${item.displayName}\nOCR text: $snippet"
+                "\n--- Item #${item.index} ---\nFilename: ${item.displayName}\nDraft OCR hint: $snippet"
             )
             item.jpegBytes?.let { bytes ->
                 parts += MultimodalPart.JpegImage(bytes)
@@ -225,7 +227,7 @@ class CloudAiClient {
                 model = config.effectiveIndexingModel,
                 systemInstruction = systemInstruction,
                 parts = parts,
-                maxOutputTokens = 1600,
+                maxOutputTokens = 2600,
                 jsonMode = true
             )
             parseBatchJson(raw, items.size)
@@ -242,10 +244,11 @@ class CloudAiClient {
             return@withContext Result.failure(IllegalStateException("Cloud AI is not configured."))
         }
         val systemInstruction = """
-            You are VaultShot's visual assistant. Summarize the image and OCR text, then return ONLY a JSON object:
-            {"summary": "Clear 1-2 sentence summary highlighting key facts, amounts, dates, or visual content", "tags": ["tag1", "tag2", "tag3", "tag4"], "category": "Documents", "deadlineDate": null, "deadlineLabel": null}
+            You are VaultShot's visual assistant and OCR engine. Inspect the image and draft OCR text, then return ONLY a JSON object:
+            {"summary": "Clear 1-2 sentence summary highlighting key facts, amounts, dates, or visual content", "tags": ["tag1", "tag2", "tag3", "tag4"], "category": "Documents", "ocrText": "Clean accurate transcription of all readable text visible in the image (or empty string if none)", "deadlineDate": null, "deadlineLabel": null}
             Rules:
             - "category": concise natural 1-2 word Title Case category fitting the actual content (e.g. "Screenshots", "Pets", "Code & Tech", "Documents", "People", "Gaming", "Food", "Travel", "Receipts", "Tickets", "Notes", "Memes", "Nature", "Shopping").
+            - "ocrText": Accurate transcription of visible text in the image with clean formatting and line breaks; return "" if there is no readable text.
             - "deadlineDate": "YYYY-MM-DD" ONLY for an actionable expiration/event (coupon expiry, return deadline, bill due date, ticket/boarding pass, appointment); otherwise null. Never flag random shopping product pages or timestamps.
             - "deadlineLabel": short 2-3 word label or null.
             Output ONLY valid JSON.
@@ -253,7 +256,7 @@ class CloudAiClient {
 
         val parts = mutableListOf<MultimodalPart>()
         parts += MultimodalPart.Text(
-            "Filename: $displayName\nOCR text:\n${ocrText.take(2500).ifBlank { "(none)" }}"
+            "Filename: $displayName\nDraft OCR hint:\n${ocrText.take(2500).ifBlank { "(none)" }}"
         )
         jpegBytes?.let { parts += MultimodalPart.JpegImage(it) }
 
@@ -263,10 +266,42 @@ class CloudAiClient {
                 model = config.effectiveAskModel,
                 systemInstruction = systemInstruction,
                 parts = parts,
-                maxOutputTokens = 512,
+                maxOutputTokens = 1200,
                 jsonMode = true
             )
             parseSingleJson(raw)
+        }
+    }
+
+    suspend fun extractTextFromImage(
+        config: CloudAiConfig,
+        jpegBytes: ByteArray
+    ): Result<String> = withContext(Dispatchers.IO) {
+        if (!config.isConfigured) {
+            return@withContext Result.failure(IllegalStateException("Cloud AI is not configured."))
+        }
+        val systemInstruction = """
+            You are an ultra-accurate OCR engine. Extract ALL visible text from the provided image verbatim.
+            Rules:
+            - Preserve reading order, paragraphs, tables/lists, numbers, prices, URLs, codes, and line breaks cleanly.
+            - Fix typical OCR artifacts (broken words, stray punctuation) only when clearly misread, without paraphrasing.
+            - Return ONLY the extracted text — no preamble, no explanations, no markdown code fences.
+            - If there is no readable text in the image, return an empty string.
+        """.trimIndent()
+
+        runCatching {
+            val raw = sendRequest(
+                config = config,
+                model = config.effectiveAskModel,
+                systemInstruction = systemInstruction,
+                parts = listOf(
+                    MultimodalPart.Text("Extract all visible text from this image:"),
+                    MultimodalPart.JpegImage(jpegBytes)
+                ),
+                maxOutputTokens = 2048,
+                jsonMode = false
+            )
+            stripCodeFences(raw).trim()
         }
     }
 
@@ -819,6 +854,10 @@ class CloudAiClient {
         val normalizedCat = com.example.data.model.DynamicCategoryHelper.normalizeDisplayCategory(rawCat)
             ?: ScreenshotCategory.OTHER.name
 
+        val rawOcr = obj["ocrText"]?.jsonPrimitive?.contentOrNull
+            ?.trim()
+            ?.takeIf { !it.equals("null", ignoreCase = true) }
+
         val rawDeadline = obj["deadlineDate"]?.jsonPrimitive?.contentOrNull
             ?.trim()
             ?.takeIf { it.isNotBlank() && !it.equals("null", ignoreCase = true) }
@@ -832,6 +871,7 @@ class CloudAiClient {
             summary = summary,
             tags = tags,
             category = normalizedCat,
+            ocrText = rawOcr,
             deadlineDateMillis = deadlineMillis,
             deadlineLabel = if (deadlineMillis != null) (rawDeadlineLabel ?: "Deadline") else null
         )

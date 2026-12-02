@@ -81,6 +81,7 @@ class VaultShotApplication : Application() {
                 requiresCharging = settings.chargeOnlyIndexing,
                 requiresBatteryNotLow = settings.pauseOnLowBattery
             )
+            container.repository.purgeLegacyOnDeviceExpiringItemsIfNeeded()
             container.repository.applyExpiredHandlingPolicy()
             container.repository.pruneFalseHeuristicDeadlines()
             if (setupCompleted) {

@@ -155,7 +155,7 @@ fun InlineExoVideoPlayer(
     val exoPlayer = remember(videoUri) {
         ExoPlayer.Builder(context.applicationContext).build().apply {
             setMediaItem(MediaItem.fromUri(Uri.parse(videoUri)))
-            repeatMode = Player.REPEAT_MODE_OFF
+            repeatMode = Player.REPEAT_MODE_ONE
             playWhenReady = true
             prepare()
         }

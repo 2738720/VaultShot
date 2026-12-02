@@ -18,8 +18,6 @@ import com.example.domain.ai.CloudAiConfig
 import com.example.domain.ai.QuickActionExtractor
 import com.example.domain.cleanup.SelfDestructPreset
 import com.example.domain.live.BarcodePassScanner
-import com.example.domain.live.ChecklistExtractor
-import com.example.domain.live.ChecklistItem
 import com.example.domain.live.DetectedBarcodePass
 import com.example.domain.lockbox.SensitiveContentClassifier
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -40,17 +38,18 @@ data class DetailUiState(
     val screenshot: ScreenshotEntity? = null,
     val quickActions: List<QuickAction> = emptyList(),
     val barcodePass: DetectedBarcodePass? = null,
-    val checklistItems: List<ChecklistItem> = emptyList(),
     val isSensitiveDetected: Boolean = false,
     val sensitiveReason: String? = null,
     val lockboxAutoPromptEnabled: Boolean = true,
     val isReanalyzing: Boolean = false,
+    val isExtractingText: Boolean = false,
     val isLockboxBusy: Boolean = false,
     val settings: VaultSettingsState = VaultSettingsState(),
     val askMessages: List<AskImageMessage> = emptyList(),
     val isAskingAi: Boolean = false,
     val customCollections: List<CustomCollectionEntity> = emptyList(),
     val assignedCollectionIds: Set<Long> = emptySet(),
+    val availableDynamicCategories: List<String> = emptyList(),
     val snackbarMessage: String? = null,
     val shouldNavigateBack: Boolean = false
 ) {
@@ -67,6 +66,7 @@ class DetailViewModel(
 
     private val activeItemId = MutableStateFlow(initialScreenshotId)
     private val isReanalyzing = MutableStateFlow(false)
+    private val isExtractingText = MutableStateFlow(false)
     private val isLockboxBusy = MutableStateFlow(false)
     private val barcodePass = MutableStateFlow<DetectedBarcodePass?>(null)
     private val askMessagesByItemId = MutableStateFlow<Map<Long, List<AskImageMessage>>>(emptyMap())
@@ -164,13 +164,39 @@ class DetailViewModel(
         (map[currentId].orEmpty()) to asking
     }
 
+    private data class CollectionsAndCategoriesBundle(
+        val collections: List<CustomCollectionEntity>,
+        val assignedIds: Set<Long>,
+        val dynamicCategories: List<String>
+    )
+
     private val collectionsStateFlow = combine(
         repository.customCollections,
         activeItemId.flatMapLatest { id ->
             repository.observeCollectionIdsForMedia(id)
-        }
-    ) { collections, assignedIds ->
-        collections to assignedIds.toSet()
+        },
+        repository.activeScreenshots
+    ) { collections, assignedIds, allActive ->
+        val dynamicCats = allActive
+            .mapNotNull { it.dynamicCategoryLabel }
+            .groupingBy { it }
+            .eachCount()
+            .entries
+            .sortedByDescending { it.value }
+            .map { it.key }
+        CollectionsAndCategoriesBundle(
+            collections = collections,
+            assignedIds = assignedIds.toSet(),
+            dynamicCategories = dynamicCats
+        )
+    }
+
+    private val busyFlagsFlow = combine(
+        isReanalyzing,
+        isExtractingText,
+        isLockboxBusy
+    ) { reanalyzing, extracting, lockbox ->
+        Triple(reanalyzing, extracting, lockbox)
     }
 
     val uiState: StateFlow<DetailUiState> = combine(
@@ -178,8 +204,7 @@ class DetailViewModel(
         activeItemId,
         activeScreenshotFlow,
         repository.settings,
-        isReanalyzing,
-        isLockboxBusy,
+        busyFlagsFlow,
         barcodePass,
         askStateFlow,
         collectionsStateFlow,
@@ -191,15 +216,14 @@ class DetailViewModel(
         val currentId = values[1] as Long
         val directEntity = values[2] as ScreenshotEntity?
         val settings = values[3] as VaultSettingsState
-        val reanalyzing = values[4] as Boolean
-        val lockboxBusy = values[5] as Boolean
-        val pass = values[6] as DetectedBarcodePass?
         @Suppress("UNCHECKED_CAST")
-        val askPair = values[7] as Pair<List<AskImageMessage>, Boolean>
+        val busyFlags = values[4] as Triple<Boolean, Boolean, Boolean>
+        val pass = values[5] as DetectedBarcodePass?
         @Suppress("UNCHECKED_CAST")
-        val collectionsPair = values[8] as Pair<List<CustomCollectionEntity>, Set<Long>>
-        val message = values[9] as String?
-        val navBack = values[10] as Boolean
+        val askPair = values[6] as Pair<List<AskImageMessage>, Boolean>
+        val collectionsBundle = values[7] as CollectionsAndCategoriesBundle
+        val message = values[8] as String?
+        val navBack = values[9] as Boolean
 
         val entity = items.firstOrNull { it.id == currentId } ?: directEntity ?: items.firstOrNull()
         val resolvedId = entity?.id ?: currentId
@@ -212,7 +236,6 @@ class DetailViewModel(
                 userNote = it.userNote
             )
         }.orEmpty()
-        val checklist = entity?.let { ChecklistExtractor.extract(it) }.orEmpty()
         val classification = entity?.let {
             SensitiveContentClassifier.evaluate(it.ocrText, it.displayName, it.aiSummary)
         }
@@ -224,17 +247,18 @@ class DetailViewModel(
             screenshot = entity,
             quickActions = actions,
             barcodePass = pass,
-            checklistItems = checklist,
             isSensitiveDetected = sensitive,
             sensitiveReason = classification?.reason ?: if (sensitive) "Sensitive content detected" else null,
             lockboxAutoPromptEnabled = settings.lockboxAutoPromptEnabled,
-            isReanalyzing = reanalyzing,
-            isLockboxBusy = lockboxBusy,
+            isReanalyzing = busyFlags.first,
+            isExtractingText = busyFlags.second,
+            isLockboxBusy = busyFlags.third,
             settings = settings,
             askMessages = askPair.first,
             isAskingAi = askPair.second,
-            customCollections = collectionsPair.first,
-            assignedCollectionIds = collectionsPair.second,
+            customCollections = collectionsBundle.collections,
+            assignedCollectionIds = collectionsBundle.assignedIds,
+            availableDynamicCategories = collectionsBundle.dynamicCategories,
             snackbarMessage = message,
             shouldNavigateBack = navBack
         )
@@ -347,29 +371,43 @@ class DetailViewModel(
         }
     }
 
-    fun toggleChecklistItem(index: Int) {
+    fun extractAndCopyText(onExtracted: (String) -> Unit) {
         val current = uiState.value.screenshot ?: return
-        val nextSet = current.checkedIndexSet.toMutableSet().apply {
-            if (!add(index)) remove(index)
-        }
+        if (isExtractingText.value) return
         viewModelScope.launch {
-            repository.updateCheckedLines(current.id, nextSet)
+            isExtractingText.value = true
+            try {
+                val result = repository.extractTextAiFirst(current)
+                result.fold(
+                    onSuccess = { extracted ->
+                        if (extracted.text.isNotBlank()) {
+                            onExtracted(extracted.text)
+                            snackbarMessage.value = if (extracted.usedAi) {
+                                "Extracted & copied text (${extracted.engineLabel})"
+                            } else {
+                                "Copied text (${extracted.engineLabel})"
+                            }
+                        } else {
+                            snackbarMessage.value = "No readable text found in this image"
+                        }
+                    },
+                    onFailure = { err ->
+                        snackbarMessage.value = err.message ?: "Could not extract text"
+                    }
+                )
+            } finally {
+                isExtractingText.value = false
+            }
         }
     }
 
-    fun resetChecklist() {
+    fun updateCategoryLabel(categoryLabel: String) {
         val targetId = uiState.value.screenshot?.id ?: return
+        val trimmed = categoryLabel.trim()
+        if (trimmed.isEmpty()) return
         viewModelScope.launch {
-            repository.updateCheckedLines(targetId, emptySet())
-            snackbarMessage.value = "Checklist reset"
-        }
-    }
-
-    fun updateCategory(category: ScreenshotCategory) {
-        val targetId = uiState.value.screenshot?.id ?: return
-        viewModelScope.launch {
-            repository.updateCategory(targetId, category)
-            snackbarMessage.value = "Category updated to ${category.displayName}"
+            repository.updateCategoryLabel(targetId, trimmed)
+            snackbarMessage.value = "Category updated to $trimmed"
         }
     }
 

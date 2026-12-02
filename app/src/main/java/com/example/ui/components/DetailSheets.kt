@@ -92,7 +92,6 @@ import com.example.domain.ai.AskImageMessage
 import com.example.domain.ai.AskImagePromptBuilder
 import com.example.domain.cleanup.ItemLifespan
 import com.example.domain.cleanup.SelfDestructPreset
-import com.example.domain.live.ChecklistItem
 import com.example.ui.theme.JetBrainsMonoFontFamily
 import com.example.ui.util.DateFormatters
 import kotlinx.coroutines.delay
@@ -113,10 +112,10 @@ fun DetailInfoSheet(
     screenshot: ScreenshotEntity,
     maxSheetHeight: Dp,
     quickActions: List<QuickAction>,
-    checklistItems: List<ChecklistItem>,
     isSensitiveDetected: Boolean,
     sensitiveReason: String?,
     isReanalyzing: Boolean,
+    isExtractingText: Boolean,
     isLockboxBusy: Boolean,
     isCloudAiConfigured: Boolean,
     aiProviderLabel: String,
@@ -129,15 +128,13 @@ fun DetailInfoSheet(
     onSetSelfDestruct: (SelfDestructPreset) -> Unit,
     onToggleReminder: (Boolean) -> Unit,
     onQuickAction: (QuickAction) -> Unit,
+    onExtractAndCopyText: () -> Unit,
     onCopyAllOcr: () -> Unit,
-    onToggleChecklistItem: (Int) -> Unit,
-    onResetChecklist: () -> Unit,
     onMoveToLockbox: () -> Unit,
     onSetupCloudAi: () -> Unit,
     onDismiss: () -> Unit,
     modifier: Modifier = Modifier
 ) {
-    var checklistTabSelected by remember(screenshot.id) { mutableStateOf(false) }
     val isTransientExternal = screenshot.id == ScreenshotRepository.EXTERNAL_VIEW_ITEM_ID
     var noteDraft by remember(screenshot.id) { mutableStateOf(screenshot.userNote.orEmpty()) }
     var lastSavedNote by remember(screenshot.id) { mutableStateOf(screenshot.userNote.orEmpty()) }
@@ -253,22 +250,7 @@ fun DetailInfoSheet(
                 .padding(start = 16.dp, end = 16.dp, top = 6.dp, bottom = 16.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
-            if (checklistItems.isNotEmpty()) {
-                DetailSheetModeTabs(
-                    selectedChecklistTab = checklistTabSelected,
-                    checkedCount = checklistItems.count { it.isChecked },
-                    totalCount = checklistItems.size,
-                    onSelectTab = { checklistTabSelected = it }
-                )
-            }
-
-            if (checklistTabSelected && checklistItems.isNotEmpty()) {
-                DetailChecklistTabContent(
-                    items = checklistItems,
-                    onToggleItem = onToggleChecklistItem,
-                    onReset = onResetChecklist
-                )
-            } else {
+            run {
                 // Compact sensitive info prompt
                 if (!screenshot.isLocked && isSensitiveDetected) {
                     Surface(
@@ -803,29 +785,62 @@ fun DetailInfoSheet(
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             Text(
-                                text = if (screenshot.isVideo) "KEYFRAME OCR TEXT" else "EXTRACTED OCR TEXT",
+                                text = if (screenshot.isVideo) "KEYFRAME OCR TEXT" else "EXTRACTED TEXT",
                                 style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
                                 color = MaterialTheme.colorScheme.primary
                             )
-                            if (screenshot.ocrText.isNotBlank()) {
+                            Row(
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
                                 FilledTonalButton(
-                                    onClick = onCopyAllOcr,
+                                    onClick = onExtractAndCopyText,
+                                    enabled = !isExtractingText,
                                     contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
                                     shape = RoundedCornerShape(999.dp),
                                     modifier = Modifier
                                         .height(32.dp)
-                                        .testTag("copy_all_ocr_button")
+                                        .testTag("extract_copy_ocr_button")
                                 ) {
-                                    Icon(
-                                        imageVector = Icons.Rounded.ContentCopy,
-                                        contentDescription = null,
-                                        modifier = Modifier.size(13.dp)
-                                    )
+                                    if (isExtractingText) {
+                                        CircularProgressIndicator(
+                                            modifier = Modifier.size(13.dp),
+                                            strokeWidth = 2.dp
+                                        )
+                                    } else {
+                                        Icon(
+                                            imageVector = if (isCloudAiConfigured) {
+                                                Icons.Rounded.AutoAwesome
+                                            } else {
+                                                Icons.Rounded.ContentCopy
+                                            },
+                                            contentDescription = null,
+                                            modifier = Modifier.size(13.dp)
+                                        )
+                                    }
                                     Spacer(modifier = Modifier.width(5.dp))
                                     Text(
-                                        text = stringResource(R.string.action_copy_all),
-                                        style = MaterialTheme.typography.labelSmall
+                                        text = if (isExtractingText) {
+                                            "Extracting…"
+                                        } else {
+                                            "Extract & Copy"
+                                        },
+                                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold)
                                     )
+                                }
+                                if (screenshot.ocrText.isNotBlank() && !isExtractingText) {
+                                    TextButton(
+                                        onClick = onCopyAllOcr,
+                                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
+                                        modifier = Modifier
+                                            .height(32.dp)
+                                            .testTag("copy_all_ocr_button")
+                                    ) {
+                                        Text(
+                                            text = "Copy",
+                                            style = MaterialTheme.typography.labelSmall
+                                        )
+                                    }
                                 }
                             }
                         }

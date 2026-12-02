@@ -155,6 +155,36 @@ interface ScreenshotDao {
     @Query("DELETE FROM screenshots WHERE id IN (:ids)")
     suspend fun deleteByIds(ids: List<Long>)
 
+    @Query("UPDATE screenshots SET ocr_text = :ocrText WHERE id = :id")
+    suspend fun updateOcrText(id: Long, ocrText: String)
+
+    @Query(
+        """
+        UPDATE screenshots
+        SET expiration_date_millis = NULL,
+            expiration_label = NULL,
+            reminder_enabled = 0
+        WHERE ai_indexed = 0 AND analyzed_by_llm = 0
+        """
+    )
+    suspend fun purgeLegacyOnDeviceDeadlines()
+
+    @Query(
+        """
+        UPDATE screenshots
+        SET ai_indexed = 0,
+            analyzed_by_llm = 0,
+            ai_summary = '',
+            tags = '',
+            category = 'OTHER',
+            expiration_date_millis = NULL,
+            expiration_label = NULL,
+            reminder_enabled = 0
+        WHERE is_locked = 0
+        """
+    )
+    suspend fun resetAllAiIndexing()
+
     @Query(
         """
         UPDATE screenshots SET is_archived = 1, reminder_enabled = 0
