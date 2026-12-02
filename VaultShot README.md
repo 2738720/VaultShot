@@ -1,0 +1,141 @@
+<div align="center">
+
+# VaultShot
+
+**A private, Material 3 Android gallery and screenshot organizer powered by Bring-Your-Own-Key (BYOK) AI.**
+
+[![Latest Release](https://img.shields.io/github/v/release/2738720/VaultShot?style=for-the-badge&color=00A896)](https://github.com/2738720/VaultShot/releases/latest)
+[![Downloads](https://img.shields.io/github/downloads/2738720/VaultShot/total?style=for-the-badge&color=4F6D7A)](https://github.com/2738720/VaultShot/releases)
+[![Android](https://img.shields.io/badge/Platform-Android%208.0+-3DDC84?style=for-the-badge&logo=android&logoColor=white)](#installation)
+[![Kotlin](https://img.shields.io/badge/Kotlin-7F52FF?style=for-the-badge&logo=kotlin&logoColor=white)](#tech-stack)
+[![Jetpack Compose](https://img.shields.io/badge/Jetpack%20Compose-4285F4?style=for-the-badge&logo=jetpackcompose&logoColor=white)](#tech-stack)
+
+[Download Latest APK](https://github.com/2738720/VaultShot/releases/latest) · [Report a Bug](https://github.com/2738720/VaultShot/issues) · [Release Notes](RELEASE_NOTES.md)
+
+</div>
+
+---
+
+## Overview
+
+VaultShot organizes your screenshots, photos, and videos without requiring an account, subscription, or middleman server. Connect your own API key from providers like Google Gemini, OpenAI, Anthropic, or OpenRouter to index, search, categorize, and translate your library, or run it completely offline whenever you want.
+
+## Screenshots
+
+| Main Gallery | List View & Layouts | Image Translation |
+| :---: | :---: | :---: |
+| ![Main Gallery](docs/screenshots/gallery.png) | ![Layouts](docs/screenshots/layouts.png) | ![Translation](docs/screenshots/translation.png) |
+
+| Expiring & Cleanup | Private Lockbox | Settings |
+| :---: | :---: | :---: |
+| ![Expiring](docs/screenshots/expiring.png) | ![Lockbox](docs/screenshots/lockbox.png) | ![Settings](docs/screenshots/settings.png) |
+
+*(Replace the image paths above with your own screenshots inside `docs/screenshots/`.)*
+
+## Features
+
+### AI Indexing and Search
+- **Bring-Your-Own-Key (BYOK) Cloud AI:** Plug in your own API key and talk directly to your chosen provider. Switch to Offline Only mode at any time.
+- **Smart Batch Indexing:** Automatically generates summaries, tags, and dynamic categories across your library. Includes strict JSON schema handling, automatic retries, and 1-by-1 fallback if a provider's safety filter blocks an individual image.
+- **Natural Language Search:** Find receipts, Wi-Fi passwords, notes, or specific moments using plain-English queries.
+- **Re-index Anytime:** Switched models or providers? Clear old AI metadata and re-index your library with one tap in Settings.
+
+### OCR and Image Translation
+- **AI-First Text Extraction and Translation:** Uses your configured vision model for accurate OCR and translation when online, and falls back to offline language packs automatically when you have no connection.
+- **Overlay and Full-Text Views:** View translations directly over the original image with padded background masking, or switch to a clean, scrollable full-text view for dense schedules and tables.
+
+### Gallery and Media Experience
+- **Flexible Layouts:** Switch between Masonry (2-column), Comfortable (3-column), Compact (4-column), and List (Details) views, plus an optional **Group by date** toggle.
+- **Fast-Scroll Timeline Scrubber:** Drag the right-edge scrollbar to jump through large libraries with a live Month/Year indicator.
+- **Instant Sync and Looping Videos:** New photos and screenshots appear immediately via MediaStore, and videos loop continuously by default.
+- **Dedicated Archived View:** Archive clutter out of your main grid and browse, restore, or permanently delete archived items anytime.
+
+### Privacy and Cleanup
+- **Biometric Lockbox:** Move sensitive items (passwords, recovery codes, IDs, bank screenshots) into private internal storage locked behind biometrics. Lockbox items are excluded from the main grid and search.
+- **Expiring Items and Cleanup:** Tracks time-sensitive screenshots like coupons, concert tickets, and delivery updates, alongside tools to review duplicates and temporary files.
+- **Native Material 3 Design:** Supports Dark Mode, Light Mode, Material You dynamic colors, an optional floating bottom bar, and built-in GitHub update checks.
+
+## Supported AI Providers
+
+| Provider | Vision Indexing & Search | OCR & Translation | Notes |
+| :--- | :---: | :---: | :--- |
+| **Google Gemini** | Yes | Yes | Free tier supported (no credit card required) |
+| **OpenRouter** | Yes | Yes | Access to Gemini, GPT, Claude, and other models with one key |
+| **OpenAI** | Yes | Yes | Supports GPT-4o / GPT-4.1 vision models |
+| **Anthropic Claude** | Yes | Yes | Supports Claude vision models |
+| **Custom Endpoint** | Yes | Yes | Any OpenAI-compatible API (e.g. Groq, self-hosted) |
+| **Offline Only** | Basic | Yes | Zero cloud calls; uses on-device OCR and downloaded language packs |
+
+## Why v2 Moved Away from Local LLMs
+
+VaultShot v1 attempted to run everything using on-device local LLMs. After heavy real-world testing on Android phones, the trade-offs of mobile local vision models were too limiting:
+
+- **Storage and RAM:** Local vision models require gigabytes of storage and heavy RAM usage, leading to slowdowns and out-of-memory crashes on mid-range devices.
+- **Speed and Battery:** Indexing a few hundred screenshots on-device took far too long and drained battery quickly.
+- **Accuracy:** Dense text extraction, categorization, and summaries were noticeably less accurate than modern cloud vision models.
+
+Moving to BYOK cloud AI in v2 solves all three problems. Indexing hundreds of photos takes minutes instead of hours, costs nothing on Gemini's free tier (or pennies on OpenRouter), and produces much better search results. Your device connects directly to the API provider you choose, with no VaultShot servers in between.
+
+### Still want the local LLM version?
+
+If you strictly want an on-device local LLM setup, you can download the final v1 release here:
+
+**[VaultShot v1.1.13 (Legacy Local LLM)](https://github.com/2738720/VaultShot/releases/tag/v1.1.13)**
+
+Please note that **v1.1.13 has known bugs and will not be updated or fixed**, as the project is moving in a different direction with v2 and beyond.
+
+## Installation
+
+1. Download the latest `.apk` from the [Releases](https://github.com/2738720/VaultShot/releases/latest) page.
+2. Open the APK on your Android device to install it (enable "Install unknown apps" for your browser or file manager if prompted).
+3. Launch VaultShot and grant media/photo permissions.
+4. *(Optional)* Go to **Settings > AI Assistant**, choose your provider, paste your API key, and tap **Test & Connect**.
+
+## Building from Source
+
+### Prerequisites
+- [Android Studio](https://developer.android.com/studio) (Ladybug or newer recommended)
+- JDK 17
+- Android SDK (API 34+ / Android 14+)
+
+### Steps
+
+1. Clone the repository:
+   ```bash
+   git clone https://github.com/2738720/VaultShot.git
+   cd VaultShot
+   ```
+
+2. Build a debug APK from the command line:
+   ```bash
+   ./gradlew assembleDebug
+   ```
+   *(On Windows, run `gradlew.bat assembleDebug`.)*
+
+3. Or build a release APK:
+   ```bash
+   ./gradlew assembleRelease
+   ```
+
+4. You can also open the folder directly in Android Studio, wait for Gradle sync to finish, and run the `app` configuration on a connected device or emulator.
+
+The compiled APK will be located in `app/build/outputs/apk/`.
+
+## Privacy and Security
+
+- **No Accounts or Tracking:** VaultShot has no login, no analytics, and no backend servers.
+- **Local-First Storage:** Your database, search index, categories, and Lockbox files remain stored locally on your device.
+- **Opt-In Cloud AI:** Cloud AI is disabled until you add your own API key. When Smart AI Indexing is turned on, VaultShot sends compressed thumbnails directly to your chosen provider.
+
+## Tech Stack
+
+- **Language:** Kotlin
+- **UI:** Jetpack Compose and Material 3
+- **Local Storage:** Room Database (with FTS full-text search) and Jetpack DataStore
+- **Background Processing:** WorkManager
+- **Media Playback:** AndroidX Media3 (ExoPlayer)
+- **Networking & Serialization:** OkHttp / Ktor and Kotlinx Serialization
+
+## Contributing and Issues
+
+Found a bug or have a feature idea? Open an issue on the [GitHub Issues](https://github.com/2738720/VaultShot/issues) page. Pull requests are welcome for bug fixes and UI improvements.
