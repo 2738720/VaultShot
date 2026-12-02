@@ -85,7 +85,23 @@ object TranslatedOverlayRenderer {
     }
 
     /**
-     * Samples pixels along the outer perimeter of [box] and computes the per-channel
+     * Expands [box] by 2–4px on all sides (clamped strictly to image bounds) so
+     * background masking completely covers serifs, descenders, and anti-aliased edges
+     * of the original text without bleeding outside the bitmap.
+     */
+    private fun computePaddedBox(box: Rect, imageWidth: Int, imageHeight: Int): Rect {
+        val padPx = (min(imageWidth, imageHeight) * 0.0035f)
+            .toInt()
+            .coerceIn(2, 4)
+        val left = (box.left - padPx).coerceIn(0, imageWidth)
+        val top = (box.top - padPx).coerceIn(0, imageHeight)
+        val right = (box.right + padPx).coerceIn(left, imageWidth)
+        val bottom = (box.bottom + padPx).coerceIn(top, imageHeight)
+        return Rect(left, top, right, bottom)
+    }
+
+    /**
+     * Samples pixels along the outer edges of the padded box and computes the per-channel
      * median RGB so ink strokes or thin UI borders don't pollute the background fill.
      */
     fun sampleBorderBackgroundColor(bitmap: Bitmap, box: Rect): Int {
@@ -93,15 +109,15 @@ object TranslatedOverlayRenderer {
         val h = bitmap.height
         if (w <= 0 || h <= 0) return Color.BLACK
 
-        val pad = max(2, min(8, min(box.width(), box.height()) / 10))
-        val left = (box.left - pad).coerceIn(0, w - 1)
-        val right = (box.right + pad).coerceIn(0, w - 1)
-        val top = (box.top - pad).coerceIn(0, h - 1)
-        val bottom = (box.bottom + pad).coerceIn(0, h - 1)
+        val padded = computePaddedBox(box, w, h)
+        val left = padded.left.coerceIn(0, w - 1)
+        val right = (padded.right - 1).coerceIn(0, w - 1)
+        val top = padded.top.coerceIn(0, h - 1)
+        val bottom = (padded.bottom - 1).coerceIn(0, h - 1)
 
-        val reds = ArrayList<Int>(96)
-        val greens = ArrayList<Int>(96)
-        val blues = ArrayList<Int>(96)
+        val reds = ArrayList<Int>(128)
+        val greens = ArrayList<Int>(128)
+        val blues = ArrayList<Int>(128)
 
         fun addSample(x: Int, y: Int) {
             val pixel = bitmap.getPixel(x.coerceIn(0, w - 1), y.coerceIn(0, h - 1))
@@ -111,8 +127,8 @@ object TranslatedOverlayRenderer {
             blues.add(Color.blue(pixel))
         }
 
-        val stepX = max(1, (right - left) / 24)
-        val stepY = max(1, (bottom - top) / 20)
+        val stepX = max(1, (right - left) / 28)
+        val stepY = max(1, (bottom - top) / 24)
 
         var x = left
         while (x <= right) {
@@ -161,30 +177,29 @@ object TranslatedOverlayRenderer {
             typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.NORMAL)
         }
 
-        val edgePad = max(2f, min(source.width, source.height) * 0.004f)
-
         for (block in blocks) {
             val b = block.boundingBox
             if (b.width() <= 2 || b.height() <= 2) continue
 
-            val expanded = RectF(
-                (b.left - edgePad).coerceAtLeast(0f),
-                (b.top - edgePad).coerceAtLeast(0f),
-                (b.right + edgePad).coerceAtMost(source.width.toFloat()),
-                (b.bottom + edgePad).coerceAtMost(source.height.toFloat())
-            )
-            val cornerRadius = (min(expanded.width(), expanded.height()) * 0.14f)
-                .coerceIn(4f, 16f)
+            val paddedRect = computePaddedBox(b, source.width, source.height)
+            if (paddedRect.width() <= 2 || paddedRect.height() <= 2) continue
+            val expanded = RectF(paddedRect)
 
-            bgPaint.color = block.sampledBgColor
-            canvas.drawRoundRect(expanded, cornerRadius, cornerRadius, bgPaint)
+            // Re-sample median edge color from the clean source bitmap on the exact padded box
+            val sampledBg = sampleBorderBackgroundColor(source, b)
+            val resolvedTextColor = chooseContrastTextColor(sampledBg)
 
-            val padX = max(2f, min(8f, expanded.width() * 0.04f))
-            val padY = max(1f, min(6f, expanded.height() * 0.04f))
+            // Solid opaque rectangle guarantees 100% coverage of original characters (no rounded-corner bleed)
+            bgPaint.color = sampledBg
+            bgPaint.alpha = 255
+            canvas.drawRect(expanded, bgPaint)
+
+            val padX = min(3f, expanded.width() * 0.04f).coerceAtLeast(1f)
+            val padY = min(2f, expanded.height() * 0.04f).coerceAtLeast(1f)
             val availWidth = (expanded.width() - padX * 2f).toInt().coerceAtLeast(4)
             val availHeight = (expanded.height() - padY * 2f).coerceAtLeast(4f)
 
-            textPaint.color = block.textColor
+            textPaint.color = resolvedTextColor
             textPaint.typeface = if (block.estimatedLineHeightPx > 34f && block.translatedText.length < 48) {
                 Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
             } else {
@@ -192,7 +207,7 @@ object TranslatedOverlayRenderer {
             }
 
             val fittedLayout = buildAutoFitStaticLayout(
-                text = block.translatedText,
+                text = block.translatedText.trim(),
                 paint = textPaint,
                 maxWidthPx = availWidth,
                 maxHeightPx = availHeight,
@@ -217,33 +232,64 @@ object TranslatedOverlayRenderer {
         maxHeightPx: Float,
         preferredLineHeightPx: Float
     ): StaticLayout {
-        val minSize = 8f
-        // Cap max font size near the original line height so short translations match original scale
+        val minSize = 4f
+        // Start near the original line height, capped to available box height
         val maxSize = min(
-            maxHeightPx * 0.92f,
+            maxHeightPx * 0.94f,
             max(minSize + 2f, preferredLineHeightPx * 1.05f)
         ).coerceAtLeast(minSize)
 
+        val nonBreakableWords = extractNonBreakableWords(text)
+
+        fun fitsCleanly(sizePx: Float): StaticLayout? {
+            paint.textSize = sizePx
+            // Guarantee no non-CJK word is wider than the bounding box so StaticLayout never splits mid-word
+            for (word in nonBreakableWords) {
+                if (paint.measureText(word) > maxWidthPx.toFloat()) {
+                    return null
+                }
+            }
+            val layout = createStaticLayout(text, paint, maxWidthPx)
+            if (layout.height > maxHeightPx) return null
+            if (hasOverflowingLine(layout, maxWidthPx.toFloat())) return null
+            if (hasMidWordBreak(text, layout)) return null
+            return layout
+        }
+
+        // Binary search to find the largest font size that fits cleanly inside width & height
         var low = minSize
         var high = maxSize
         var bestSize = minSize
+        var bestLayout: StaticLayout? = null
 
-        repeat(11) {
+        repeat(14) {
             val mid = (low + high) / 2f
-            paint.textSize = mid
-            val layout = createStaticLayout(text, paint, maxWidthPx)
-            val fitsHeight = layout.height <= maxHeightPx * 1.02f
-            val fitsWidth = !hasOverflowingLine(layout, maxWidthPx.toFloat())
-            if (fitsHeight && fitsWidth) {
+            val candidate = fitsCleanly(mid)
+            if (candidate != null) {
                 bestSize = mid
+                bestLayout = candidate
                 low = mid
             } else {
                 high = mid
             }
         }
 
+        // Explicit shrink loop fallback if the binary search never found a clean fit above minSize
+        if (bestLayout == null) {
+            var currentSize = bestSize
+            while (currentSize > minSize) {
+                val candidate = fitsCleanly(currentSize)
+                if (candidate != null) {
+                    return candidate
+                }
+                currentSize = (currentSize - 0.5f).coerceAtLeast(minSize)
+            }
+            paint.textSize = minSize
+            return createStaticLayout(text, paint, maxWidthPx)
+        }
+
         paint.textSize = bestSize
-        return createStaticLayout(text, paint, maxWidthPx)
+        return bestLayout!!
     }
 
     private fun createStaticLayout(
@@ -254,14 +300,77 @@ object TranslatedOverlayRenderer {
         return StaticLayout.Builder
             .obtain(text, 0, text.length, paint, widthPx.coerceAtLeast(1))
             .setAlignment(Layout.Alignment.ALIGN_NORMAL)
-            .setLineSpacing(0f, 1.04f)
+            .setLineSpacing(0f, 1.02f)
             .setIncludePad(false)
+            .setBreakStrategy(Layout.BREAK_STRATEGY_SIMPLE)
+            .setHyphenationFrequency(Layout.HYPHENATION_FREQUENCY_NONE)
             .build()
+    }
+
+    /**
+     * Extracts contiguous runs of non-whitespace, non-CJK characters (words) so we can
+     * ensure every word fits horizontally without ever being split mid-word, while still
+     * allowing CJK/ideographic scripts to wrap naturally between characters.
+     */
+    private fun extractNonBreakableWords(text: String): List<String> {
+        val words = ArrayList<String>()
+        val current = StringBuilder()
+        var i = 0
+        while (i < text.length) {
+            val cp = text.codePointAt(i)
+            val charCount = Character.charCount(cp)
+            val isBreakable = Character.isWhitespace(cp) || isCjkOrIdeograph(cp)
+            if (isBreakable) {
+                if (current.isNotEmpty()) {
+                    words.add(current.toString())
+                    current.setLength(0)
+                }
+            } else {
+                current.appendCodePoint(cp)
+            }
+            i += charCount
+        }
+        if (current.isNotEmpty()) {
+            words.add(current.toString())
+        }
+        return words
+    }
+
+    private fun isCjkOrIdeograph(codePoint: Int): Boolean {
+        if (Character.isIdeographic(codePoint)) return true
+        val block = Character.UnicodeBlock.of(codePoint)
+        return block == Character.UnicodeBlock.HIRAGANA ||
+            block == Character.UnicodeBlock.KATAKANA ||
+            block == Character.UnicodeBlock.KATAKANA_PHONETIC_EXTENSIONS ||
+            block == Character.UnicodeBlock.HANGUL_SYLLABLES ||
+            block == Character.UnicodeBlock.CJK_UNIFIED_IDEOGRAPHS ||
+            block == Character.UnicodeBlock.CJK_UNIFIED_IDEOGRAPHS_EXTENSION_A ||
+            block == Character.UnicodeBlock.CJK_COMPATIBILITY_IDEOGRAPHS ||
+            block == Character.UnicodeBlock.THAI
     }
 
     private fun hasOverflowingLine(layout: StaticLayout, maxWidthPx: Float): Boolean {
         for (i in 0 until layout.lineCount) {
-            if (layout.getLineWidth(i) > maxWidthPx + 1.5f) {
+            if (layout.getLineWidth(i) > maxWidthPx + 0.5f) {
+                return true
+            }
+        }
+        return false
+    }
+
+    /**
+     * Detects whether StaticLayout split a non-CJK word across two consecutive lines.
+     */
+    private fun hasMidWordBreak(text: String, layout: StaticLayout): Boolean {
+        if (layout.lineCount <= 1) return false
+        for (i in 0 until layout.lineCount - 1) {
+            val lineEnd = layout.getLineEnd(i)
+            if (lineEnd <= 0 || lineEnd >= text.length) continue
+            val prevCp = Character.codePointBefore(text, lineEnd)
+            val nextCp = Character.codePointAt(text, lineEnd)
+            val prevIsWordChar = !Character.isWhitespace(prevCp) && !isCjkOrIdeograph(prevCp) && prevCp != '-'.code && prevCp != '/'.code
+            val nextIsWordChar = !Character.isWhitespace(nextCp) && !isCjkOrIdeograph(nextCp)
+            if (prevIsWordChar && nextIsWordChar) {
                 return true
             }
         }

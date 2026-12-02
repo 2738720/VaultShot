@@ -34,14 +34,19 @@ import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.selection.SelectionContainer
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.automirrored.rounded.Notes
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.Download
+import androidx.compose.material.icons.rounded.Image
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material.icons.rounded.OfflinePin
 import androidx.compose.material.icons.rounded.Search
@@ -54,6 +59,8 @@ import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -72,6 +79,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -90,6 +98,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.domain.translate.SupportedLanguage
 import com.example.domain.translate.TranslateLanguageCatalog
@@ -103,6 +112,11 @@ import kotlinx.coroutines.launch
 private enum class LanguagePickerTarget {
     SOURCE,
     TARGET
+}
+
+private enum class TranslateViewMode {
+    IMAGE,
+    TEXT
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -119,6 +133,7 @@ fun SmartTranslateScreen(
 
     var isPeekingOriginal by remember { mutableStateOf(false) }
     var activePicker by remember { mutableStateOf<LanguagePickerTarget?>(null) }
+    var viewMode by rememberSaveable { mutableStateOf(TranslateViewMode.IMAGE) }
 
     LaunchedEffect(uiState.snackbarMessage) {
         uiState.snackbarMessage?.let { msg ->
@@ -258,14 +273,44 @@ fun SmartTranslateScreen(
                 }
             }
 
-            // Main Image + Seamless Translated Overlay Viewport
-            BoxWithConstraints(
+            // Segmented Image / Text View Toggle
+            TranslateViewModeToggle(
+                selectedMode = viewMode,
+                onSelectMode = { mode ->
+                    viewMode = mode
+                    if (mode == TranslateViewMode.TEXT) {
+                        isPeekingOriginal = false
+                        viewModel.selectBlock(null)
+                    }
+                },
                 modifier = Modifier
-                    .weight(1f)
                     .fillMaxWidth()
-                    .padding(horizontal = 8.dp, vertical = 4.dp),
-                contentAlignment = Alignment.Center
-            ) {
+                    .padding(horizontal = 16.dp, vertical = 4.dp)
+            )
+
+            if (viewMode == TranslateViewMode.TEXT) {
+                TranslateFullTextView(
+                    translatedBlocks = uiState.translatedBlocks,
+                    detectedBlocks = uiState.detectedBlocks,
+                    sourceName = TranslateLanguageCatalog.displayNameFor(uiState.sourceLang),
+                    targetName = TranslateLanguageCatalog.displayNameFor(uiState.targetLang),
+                    isSameLanguage = uiState.isSameLanguage,
+                    isBusy = uiState.isBusy,
+                    statusMessage = uiState.statusMessage,
+                    onCopyAll = { fullText -> copyTextToClipboard(fullText) },
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxWidth()
+                )
+            } else {
+                // Main Image + Seamless Translated Overlay Viewport
+                BoxWithConstraints(
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxWidth()
+                        .padding(horizontal = 8.dp, vertical = 4.dp),
+                    contentAlignment = Alignment.Center
+                ) {
                 val density = LocalDensity.current
                 val boxWidthPx = with(density) { maxWidth.toPx() }
                 val boxHeightPx = with(density) { maxHeight.toPx() }
@@ -523,6 +568,7 @@ fun SmartTranslateScreen(
                     CircularProgressIndicator(color = MaterialTheme.colorScheme.primary)
                 }
             }
+            }
 
             // Bottom Export Action Bar: Copy Image, Share, Save Copy
             Surface(
@@ -688,6 +734,313 @@ private fun findTappedBlock(
                 imgY <= (r.bottom + tapPad)
         }
         .minByOrNull { it.boundingBox.width().toLong() * it.boundingBox.height().toLong() }
+}
+
+@Composable
+private fun TranslateViewModeToggle(
+    selectedMode: TranslateViewMode,
+    onSelectMode: (TranslateViewMode) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    Surface(
+        shape = RoundedCornerShape(999.dp),
+        color = Color(0xFF131926),
+        modifier = modifier
+            .height(48.dp)
+            .testTag("translate_view_mode_toggle")
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(4.dp),
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            val imageSelected = selectedMode == TranslateViewMode.IMAGE
+            Surface(
+                onClick = { onSelectMode(TranslateViewMode.IMAGE) },
+                shape = RoundedCornerShape(999.dp),
+                color = if (imageSelected) {
+                    MaterialTheme.colorScheme.primaryContainer
+                } else {
+                    Color.Transparent
+                },
+                modifier = Modifier
+                    .weight(1f)
+                    .height(40.dp)
+                    .testTag("translate_mode_image")
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxSize(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.Center
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Image,
+                        contentDescription = null,
+                        tint = if (imageSelected) {
+                            MaterialTheme.colorScheme.onPrimaryContainer
+                        } else {
+                            Color.White.copy(alpha = 0.72f)
+                        },
+                        modifier = Modifier.size(17.dp)
+                    )
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text(
+                        text = "Image",
+                        style = MaterialTheme.typography.labelLarge.copy(
+                            fontWeight = if (imageSelected) FontWeight.SemiBold else FontWeight.Medium
+                        ),
+                        color = if (imageSelected) {
+                            MaterialTheme.colorScheme.onPrimaryContainer
+                        } else {
+                            Color.White.copy(alpha = 0.78f)
+                        }
+                    )
+                }
+            }
+
+            val textSelected = selectedMode == TranslateViewMode.TEXT
+            Surface(
+                onClick = { onSelectMode(TranslateViewMode.TEXT) },
+                shape = RoundedCornerShape(999.dp),
+                color = if (textSelected) {
+                    MaterialTheme.colorScheme.primaryContainer
+                } else {
+                    Color.Transparent
+                },
+                modifier = Modifier
+                    .weight(1f)
+                    .height(40.dp)
+                    .testTag("translate_mode_text")
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxSize(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.Center
+                ) {
+                    Icon(
+                        imageVector = Icons.AutoMirrored.Rounded.Notes,
+                        contentDescription = null,
+                        tint = if (textSelected) {
+                            MaterialTheme.colorScheme.onPrimaryContainer
+                        } else {
+                            Color.White.copy(alpha = 0.72f)
+                        },
+                        modifier = Modifier.size(17.dp)
+                    )
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text(
+                        text = "Text",
+                        style = MaterialTheme.typography.labelLarge.copy(
+                            fontWeight = if (textSelected) FontWeight.SemiBold else FontWeight.Medium
+                        ),
+                        color = if (textSelected) {
+                            MaterialTheme.colorScheme.onPrimaryContainer
+                        } else {
+                            Color.White.copy(alpha = 0.78f)
+                        }
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun TranslateFullTextView(
+    translatedBlocks: List<TranslatedBlock>,
+    detectedBlocks: List<com.example.domain.translate.DetectedOcrBlock>,
+    sourceName: String,
+    targetName: String,
+    isSameLanguage: Boolean,
+    isBusy: Boolean,
+    statusMessage: String,
+    onCopyAll: (String) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    var showOriginal by rememberSaveable { mutableStateOf(false) }
+
+    val fullTranslatedText = remember(translatedBlocks, detectedBlocks, isSameLanguage) {
+        if (translatedBlocks.isNotEmpty()) {
+            translatedBlocks.joinToString("\n\n") { it.translatedText.trim() }.trim()
+        } else if (detectedBlocks.isNotEmpty()) {
+            detectedBlocks.joinToString("\n\n") { it.originalText.trim() }.trim()
+        } else {
+            ""
+        }
+    }
+
+    Box(
+        modifier = modifier
+            .padding(horizontal = 16.dp, vertical = 8.dp)
+            .testTag("translate_full_text_view")
+    ) {
+        when {
+            isBusy && fullTranslatedText.isEmpty() -> {
+                Column(
+                    modifier = Modifier.align(Alignment.Center),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    CircularProgressIndicator(color = MaterialTheme.colorScheme.primary)
+                    Text(
+                        text = statusMessage,
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = Color.White.copy(alpha = 0.8f)
+                    )
+                }
+            }
+
+            fullTranslatedText.isEmpty() -> {
+                Column(
+                    modifier = Modifier.align(Alignment.Center),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Translate,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.size(36.dp)
+                    )
+                    Text(
+                        text = "No readable text found in this image",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = Color.White.copy(alpha = 0.8f)
+                    )
+                }
+            }
+
+            else -> {
+                Column(
+                    modifier = Modifier.fillMaxSize(),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = if (isSameLanguage) sourceName else "$sourceName → $targetName",
+                                style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
+                                color = Color.White,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            Text(
+                                text = "Long-press text to select",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = Color.White.copy(alpha = 0.62f)
+                            )
+                        }
+
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            if (!isSameLanguage && translatedBlocks.isNotEmpty()) {
+                                FilterChip(
+                                    selected = showOriginal,
+                                    onClick = { showOriginal = !showOriginal },
+                                    label = {
+                                        Text(
+                                            text = "Original",
+                                            style = MaterialTheme.typography.labelMedium
+                                        )
+                                    },
+                                    shape = RoundedCornerShape(999.dp),
+                                    colors = FilterChipDefaults.filterChipColors(
+                                        containerColor = Color(0xFF131926),
+                                        labelColor = Color.White.copy(alpha = 0.82f),
+                                        selectedContainerColor = MaterialTheme.colorScheme.primaryContainer,
+                                        selectedLabelColor = MaterialTheme.colorScheme.onPrimaryContainer
+                                    ),
+                                    border = null,
+                                    modifier = Modifier.testTag("translate_text_show_original_chip")
+                                )
+                            }
+
+                            FilledTonalButton(
+                                onClick = { onCopyAll(fullTranslatedText) },
+                                shape = RoundedCornerShape(999.dp),
+                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                                modifier = Modifier
+                                    .heightIn(min = 40.dp)
+                                    .testTag("translate_text_copy_all_button")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.ContentCopy,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(15.dp)
+                                )
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text(
+                                    text = "Copy All",
+                                    style = MaterialTheme.typography.labelMedium
+                                )
+                            }
+                        }
+                    }
+
+                    Surface(
+                        shape = RoundedCornerShape(20.dp),
+                        color = Color(0xFF131926),
+                        modifier = Modifier
+                            .weight(1f)
+                            .fillMaxWidth()
+                    ) {
+                        SelectionContainer {
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .verticalScroll(rememberScrollState())
+                                    .padding(18.dp),
+                                verticalArrangement = Arrangement.spacedBy(14.dp)
+                            ) {
+                                if (showOriginal && !isSameLanguage && translatedBlocks.isNotEmpty()) {
+                                    translatedBlocks.forEachIndexed { idx, block ->
+                                        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                            Text(
+                                                text = block.translatedText.trim(),
+                                                style = MaterialTheme.typography.bodyLarge.copy(
+                                                    lineHeight = 24.sp
+                                                ),
+                                                color = Color.White
+                                            )
+                                            Text(
+                                                text = block.originalText.trim(),
+                                                style = MaterialTheme.typography.bodySmall.copy(
+                                                    lineHeight = 18.sp
+                                                ),
+                                                color = Color.White.copy(alpha = 0.58f)
+                                            )
+                                        }
+                                        if (idx < translatedBlocks.lastIndex) {
+                                            HorizontalDivider(
+                                                color = Color.White.copy(alpha = 0.1f)
+                                            )
+                                        }
+                                    }
+                                } else {
+                                    Text(
+                                        text = fullTranslatedText,
+                                        style = MaterialTheme.typography.bodyLarge.copy(
+                                            lineHeight = 25.sp
+                                        ),
+                                        color = Color.White,
+                                        modifier = Modifier.testTag("translate_full_text_content")
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
 }
 
 @Composable

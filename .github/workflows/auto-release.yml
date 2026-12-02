@@ -150,12 +150,20 @@ jobs:
           cp app/build/outputs/apk/release/app-arm64-v8a-release.apk "VaultShot-v${{ env.APP_VERSION }}-arm64.apk"
           cp app/build/outputs/apk/release/app-armeabi-v7a-release.apk "VaultShot-v${{ env.APP_VERSION }}-arm32.apk"
 
+      - name: Extract latest release notes
+        run: |
+          awk '/^## /{if(++c==2) exit} c>=1' RELEASE_NOTES.md > CURRENT_RELEASE_NOTES.md
+          if [ ! -s CURRENT_RELEASE_NOTES.md ]; then
+            cp RELEASE_NOTES.md CURRENT_RELEASE_NOTES.md
+          fi
+          cat CURRENT_RELEASE_NOTES.md
+
       - name: Create GitHub Release
         uses: softprops/action-gh-release@v2
         with:
           tag_name: v${{ env.APP_VERSION }}
           name: VaultShot v${{ env.APP_VERSION }}
-          body_path: RELEASE_NOTES.md
+          body_path: CURRENT_RELEASE_NOTES.md
           files: |
             VaultShot-v${{ env.APP_VERSION }}-arm64.apk
             VaultShot-v${{ env.APP_VERSION }}-arm32.apk

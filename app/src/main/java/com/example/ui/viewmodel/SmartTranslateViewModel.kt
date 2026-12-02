@@ -262,7 +262,7 @@ class SmartTranslateViewModel(
                 } else {
                     _uiState.update {
                         it.copy(
-                            statusMessage = "AI unavailable — falling back to offline ML Kit…"
+                            statusMessage = "AI unavailable — falling back to offline translation…"
                         )
                     }
                 }
@@ -317,7 +317,7 @@ class SmartTranslateViewModel(
                                 usedAiProviderLabel != null ->
                                     "Translated $blockLabel via $usedAiProviderLabel"
                                 else ->
-                                    "Translated $blockLabel offline (ML Kit)"
+                                    "Translated $blockLabel offline"
                             }
                         )
                     }
