@@ -100,6 +100,8 @@ import androidx.compose.material3.SuggestionChipDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
+import androidx.compose.material3.pulltorefresh.PullToRefreshBox
+import androidx.compose.material3.pulltorefresh.rememberPullToRefreshState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -659,6 +661,9 @@ fun VaultScreen(
                                                 .build(),
                                             contentDescription = match.displayName,
                                             contentScale = ContentScale.Crop,
+                                            onError = { errorState ->
+                                                viewModel.onMediaThumbnailError(match.id, errorState.result.throwable)
+                                            },
                                             modifier = Modifier
                                                 .size(48.dp)
                                                 .clip(RoundedCornerShape(10.dp))
@@ -1226,8 +1231,18 @@ fun VaultScreen(
                         }
                     }
 
-                    BoxWithConstraints(modifier = Modifier.weight(1f)) {
-                        val isWide = maxWidth >= 680.dp
+                    val pullToRefreshState = rememberPullToRefreshState()
+                    PullToRefreshBox(
+                        isRefreshing = uiState.isPullRefreshing,
+                        onRefresh = { viewModel.pullToRefreshVault() },
+                        state = pullToRefreshState,
+                        modifier = Modifier
+                            .weight(1f)
+                            .fillMaxWidth()
+                            .testTag("vault_pull_to_refresh_box")
+                    ) {
+                        BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
+                            val isWide = maxWidth >= 680.dp
                         when (currentLayout) {
                             VaultGridLayout.MASONRY_2 -> {
                                 val columns = if (isWide) 3 else 2
@@ -1252,50 +1267,54 @@ fun VaultScreen(
                                             key = "on_this_day_strip",
                                             span = StaggeredGridItemSpan.FullLine
                                         ) {
-                                            OnThisDayMemoriesStrip(
-                                                memories = uiState.onThisDayMemories,
-                                                horizontalEdgeInset = 0.dp,
-                                                onMemoryClick = { id -> onScreenshotClick(id) }
-                                            )
-                                        }
-                                    }
-                                    items(
-                                        items = gridEntries,
-                                        key = { it.key },
-                                        span = { entry ->
-                                            if (entry is GalleryGridEntry.DateHeader) {
-                                                StaggeredGridItemSpan.FullLine
-                                            } else {
-                                                StaggeredGridItemSpan.SingleLane
-                                            }
-                                        }
-                                    ) { entry ->
-                                        when (entry) {
-                                            is GalleryGridEntry.DateHeader -> {
-                                                GalleryDateSectionHeader(
-                                                    title = entry.title,
-                                                    horizontalInset = 0.dp
+                                                OnThisDayMemoriesStrip(
+                                                    memories = uiState.onThisDayMemories,
+                                                    horizontalEdgeInset = 0.dp,
+                                                    onMemoryClick = { id -> onScreenshotClick(id) },
+                                                    onThumbnailError = { id, err -> viewModel.onMediaThumbnailError(id, err) }
                                                 )
                                             }
-                                            is GalleryGridEntry.MediaItem -> {
-                                                val item = entry.item
-                                                val selectedIdx = uiState.selectedIds.indexOf(item.id)
-                                                ScreenshotMasonryCard(
-                                                    item = item,
-                                                    selectionOrder = if (selectedIdx >= 0) selectedIdx + 1 else null,
-                                                    inSelectionMode = uiState.isMultiSelectMode,
-                                                    onClick = {
-                                                        if (uiState.isMultiSelectMode) {
-                                                            viewModel.toggleSelection(item.id)
-                                                        } else {
-                                                            onScreenshotClick(item.id)
+                                        }
+                                        items(
+                                            items = gridEntries,
+                                            key = { it.key },
+                                            span = { entry ->
+                                                if (entry is GalleryGridEntry.DateHeader) {
+                                                    StaggeredGridItemSpan.FullLine
+                                                } else {
+                                                    StaggeredGridItemSpan.SingleLane
+                                                }
+                                            }
+                                        ) { entry ->
+                                            when (entry) {
+                                                is GalleryGridEntry.DateHeader -> {
+                                                    GalleryDateSectionHeader(
+                                                        title = entry.title,
+                                                        horizontalInset = 0.dp
+                                                    )
+                                                }
+                                                is GalleryGridEntry.MediaItem -> {
+                                                    val item = entry.item
+                                                    val selectedIdx = uiState.selectedIds.indexOf(item.id)
+                                                    ScreenshotMasonryCard(
+                                                        item = item,
+                                                        selectionOrder = if (selectedIdx >= 0) selectedIdx + 1 else null,
+                                                        inSelectionMode = uiState.isMultiSelectMode,
+                                                        onClick = {
+                                                            if (uiState.isMultiSelectMode) {
+                                                                viewModel.toggleSelection(item.id)
+                                                            } else {
+                                                                onScreenshotClick(item.id)
+                                                            }
+                                                        },
+                                                        onLongClick = { viewModel.toggleSelection(item.id) },
+                                                        onThumbnailError = { err ->
+                                                            viewModel.onMediaThumbnailError(item.id, err)
                                                         }
-                                                    },
-                                                    onLongClick = { viewModel.toggleSelection(item.id) }
-                                                )
+                                                    )
+                                                }
                                             }
                                         }
-                                    }
                                 }
                                 GalleryFastScroller(
                                     staggeredGridState = masonryGridState,
@@ -1334,6 +1353,7 @@ fun VaultScreen(
                                                 memories = uiState.onThisDayMemories,
                                                 horizontalEdgeInset = 4.dp,
                                                 onMemoryClick = { id -> onScreenshotClick(id) },
+                                                onThumbnailError = { id, err -> viewModel.onMediaThumbnailError(id, err) },
                                                 modifier = Modifier.padding(bottom = 8.dp)
                                             )
                                         }
@@ -1371,7 +1391,10 @@ fun VaultScreen(
                                                             onScreenshotClick(item.id)
                                                         }
                                                     },
-                                                    onLongClick = { viewModel.toggleSelection(item.id) }
+                                                    onLongClick = { viewModel.toggleSelection(item.id) },
+                                                    onThumbnailError = { err ->
+                                                        viewModel.onMediaThumbnailError(item.id, err)
+                                                    }
                                                 )
                                             }
                                         }
@@ -1414,6 +1437,7 @@ fun VaultScreen(
                                                 memories = uiState.onThisDayMemories,
                                                 horizontalEdgeInset = 12.dp,
                                                 onMemoryClick = { id -> onScreenshotClick(id) },
+                                                onThumbnailError = { id, err -> viewModel.onMediaThumbnailError(id, err) },
                                                 modifier = Modifier.padding(bottom = 8.dp)
                                             )
                                         }
@@ -1451,7 +1475,10 @@ fun VaultScreen(
                                                             onScreenshotClick(item.id)
                                                         }
                                                     },
-                                                    onLongClick = { viewModel.toggleSelection(item.id) }
+                                                    onLongClick = { viewModel.toggleSelection(item.id) },
+                                                    onThumbnailError = { err ->
+                                                        viewModel.onMediaThumbnailError(item.id, err)
+                                                    }
                                                 )
                                             }
                                         }
@@ -1492,6 +1519,7 @@ fun VaultScreen(
                                                 memories = uiState.onThisDayMemories,
                                                 horizontalEdgeInset = 0.dp,
                                                 onMemoryClick = { id -> onScreenshotClick(id) },
+                                                onThumbnailError = { id, err -> viewModel.onMediaThumbnailError(id, err) },
                                                 modifier = Modifier.padding(bottom = 4.dp)
                                             )
                                         }
@@ -1522,7 +1550,10 @@ fun VaultScreen(
                                                             onScreenshotClick(item.id)
                                                         }
                                                     },
-                                                    onLongClick = { viewModel.toggleSelection(item.id) }
+                                                    onLongClick = { viewModel.toggleSelection(item.id) },
+                                                    onThumbnailError = { err ->
+                                                        viewModel.onMediaThumbnailError(item.id, err)
+                                                    }
                                                 )
                                             }
                                         }
@@ -1537,6 +1568,7 @@ fun VaultScreen(
                                     bottomInsetPadding = 12.dp + bottomNavPadding
                                 )
                             }
+                        }
                         }
                     }
                 }
@@ -1864,7 +1896,8 @@ private fun SquareMediaTile(
     selectionOrder: Int?,
     inSelectionMode: Boolean,
     onClick: () -> Unit,
-    onLongClick: () -> Unit
+    onLongClick: () -> Unit,
+    onThumbnailError: (Throwable) -> Unit = {}
 ) {
     val context = LocalContext.current
     val countdown = remember(item.expirationDateMillis) {
@@ -1892,6 +1925,9 @@ private fun SquareMediaTile(
                 .build(),
             contentDescription = item.aiSummary,
             contentScale = ContentScale.Crop,
+            onError = { errorState ->
+                onThumbnailError(errorState.result.throwable)
+            },
             modifier = Modifier
                 .fillMaxSize()
                 .padding(if (isSelected) 3.dp else 0.dp)
@@ -2050,7 +2086,8 @@ private fun ScreenshotMasonryCard(
     selectionOrder: Int?,
     inSelectionMode: Boolean,
     onClick: () -> Unit,
-    onLongClick: () -> Unit
+    onLongClick: () -> Unit,
+    onThumbnailError: (Throwable) -> Unit = {}
 ) {
     val context = LocalContext.current
     val countdown = remember(item.expirationDateMillis) {
@@ -2096,6 +2133,9 @@ private fun ScreenshotMasonryCard(
                         .build(),
                     contentDescription = item.aiSummary,
                     contentScale = ContentScale.Crop,
+                    onError = { errorState ->
+                        onThumbnailError(errorState.result.throwable)
+                    },
                     modifier = Modifier.fillMaxSize()
                 )
 
@@ -2524,6 +2564,7 @@ private fun OnThisDayMemoriesStrip(
     memories: List<OnThisDayMemory>,
     horizontalEdgeInset: Dp,
     onMemoryClick: (Long) -> Unit,
+    onThumbnailError: (Long, Throwable) -> Unit = { _, _ -> },
     modifier: Modifier = Modifier
 ) {
     if (memories.isEmpty()) return
@@ -2596,6 +2637,9 @@ private fun OnThisDayMemoriesStrip(
                                 .build(),
                             contentDescription = "Memory from $yearsLabel",
                             contentScale = ContentScale.Crop,
+                            onError = { errorState ->
+                                onThumbnailError(memory.item.id, errorState.result.throwable)
+                            },
                             modifier = Modifier.fillMaxSize()
                         )
                         Box(

@@ -86,6 +86,11 @@ data class OcrExtractionResult(
     val engineLabel: String
 )
 
+data class MediaSyncResult(
+    val addedCount: Int = 0,
+    val prunedCount: Int = 0
+)
+
 class ScreenshotRepository(
     private val context: Context,
     private val dao: ScreenshotDao,
@@ -183,11 +188,18 @@ class ScreenshotRepository(
     }
 
     /**
-     * Fast, decoupled MediaStore diff scan: inserts newly captured photos/screenshots/videos
-     * directly into Room with aiIndexed = false so they appear in the grid immediately
-     * (never waits for OCR or Cloud AI, and never auto-triggers Cloud AI indexing).
+     * Fast, decoupled MediaStore diff sync:
+     * 1. Prunes deleted/trashed/missing non-Lockbox "ghost" entries from Room & FTS.
+     * 2. Inserts newly captured photos/screenshots/videos directly into Room with aiIndexed = false
+     *    so they appear in the grid immediately.
      */
-    suspend fun syncNewMediaInstant(): Int = withContext(Dispatchers.IO) {
+    suspend fun syncNewMediaInstant(): Int = syncAndPruneMediaStoreNow().addedCount
+
+    /**
+     * Runs a full, mutex-protected MediaStore sync + ghost-image pruning pass.
+     * Used on app launch/resume, MediaStore ContentObserver changes, and Vault pull-to-refresh.
+     */
+    suspend fun syncAndPruneMediaStoreNow(): MediaSyncResult = withContext(Dispatchers.IO) {
         instantSyncMutex.withLock {
             val currentSettings = preferences.settingsFlow.first()
             val anySourceEnabled = if (currentSettings.useMonitoredFolders) {
@@ -198,13 +210,16 @@ class ScreenshotRepository(
                     currentSettings.indexVideos
             }
             if (!anySourceEnabled || !mediaScanner.hasPermissionForEnabledSources(currentSettings)) {
-                return@withLock 0
+                return@withLock MediaSyncResult()
             }
+
+            // Always prune deleted/ghost non-Lockbox entries first so removed photos vanish immediately
+            val prunedCount = pruneDeletedGhostItemsLocked()
 
             val existingUris = dao.getAllContentUris().toSet()
             // Keep onboarding card visible until initial setup is completed on a brand-new empty vault
             if (!currentSettings.hasCompletedInitialSetup && existingUris.isEmpty()) {
-                return@withLock 0
+                return@withLock MediaSyncResult(addedCount = 0, prunedCount = prunedCount)
             }
 
             val allowedBucketIds = if (currentSettings.useMonitoredFolders) {
@@ -219,7 +234,9 @@ class ScreenshotRepository(
                 includeVideos = currentSettings.indexVideos,
                 allowedBucketIds = allowedBucketIds
             )
-            if (newItems.isEmpty()) return@withLock 0
+            if (newItems.isEmpty()) {
+                return@withLock MediaSyncResult(addedCount = 0, prunedCount = prunedCount)
+            }
 
             val now = System.currentTimeMillis()
             val defaultLead = currentSettings.defaultReminderLeadHours
@@ -269,8 +286,89 @@ class ScreenshotRepository(
 
             dao.insertAllIgnore(entities)
             VaultShotWidgetUpdater.requestRefreshAll(context)
-            entities.size
+            MediaSyncResult(addedCount = entities.size, prunedCount = prunedCount)
         }
+    }
+
+    /**
+     * Prunes any non-Lockbox Room entries whose MediaStore URI/ID no longer exists (or was
+     * trashed) or whose underlying file is missing/unreadable. Strictly skips Lockbox items.
+     */
+    suspend fun pruneDeletedGhostItems(): Int = withContext(Dispatchers.IO) {
+        instantSyncMutex.withLock {
+            pruneDeletedGhostItemsLocked()
+        }
+    }
+
+    private suspend fun pruneDeletedGhostItemsLocked(): Int {
+        val nonLockedRefs = dao.getAllNonLockedRefsOnce()
+        if (nonLockedRefs.isEmpty()) return 0
+
+        val snapshot = mediaScanner.queryActiveMediaStoreSnapshot()
+        val ghostRefs = mutableListOf<com.example.data.local.NonLockedMediaRef>()
+
+        for (ref in nonLockedRefs) {
+            val isVideo = ref.mediaType == ScreenshotEntity.MEDIA_TYPE_VIDEO
+            val presentInMediaStore = snapshot.isMediaStoreUriPresent(
+                uriString = ref.contentUri,
+                isVideoHint = isVideo
+            )
+            when (presentInMediaStore) {
+                false -> ghostRefs.add(ref)
+                true -> Unit
+                null -> {
+                    val parsed = runCatching { Uri.parse(ref.contentUri) }.getOrNull()
+                    val isMediaStoreUri = parsed != null &&
+                        parsed.scheme.equals("content", ignoreCase = true) &&
+                        parsed.authority == "media"
+                    // Only check direct accessibility for non-MediaStore URIs (e.g. file:// or
+                    // external FileProvider). If it IS a MediaStore URI and snapshot returned null,
+                    // that collection's permission wasn't granted or its query failed — skip safely.
+                    if (!isMediaStoreUri && !mediaScanner.isMediaUriAccessible(ref.contentUri, isVideo)) {
+                        ghostRefs.add(ref)
+                    }
+                }
+            }
+        }
+
+        if (ghostRefs.isEmpty()) return 0
+
+        val keyframeExtractor = VideoKeyframeExtractor(context)
+        ghostRefs.forEach { ref ->
+            ReminderScheduler.cancelReminder(context, ref.id)
+            keyframeExtractor.deleteCachedThumbnail(ref.thumbnailUri)
+        }
+        // Delete in chunks to stay safely below SQLite's bind-variable limit;
+        // Room's FTS4 BEFORE DELETE trigger and collection cross-ref CASCADE clean up automatically.
+        ghostRefs.map { it.id }.chunked(400).forEach { chunk ->
+            dao.deleteByIds(chunk)
+        }
+        VaultShotWidgetUpdater.requestRefreshAll(context)
+        return ghostRefs.size
+    }
+
+    /**
+     * Lightweight fallback triggered if a gallery thumbnail fails with FileNotFoundException:
+     * verifies the underlying non-Lockbox URI on IO and prunes the Room/FTS entry if missing.
+     */
+    suspend fun pruneItemIfMissing(id: Long): Boolean = withContext(Dispatchers.IO) {
+        val entity = dao.getById(id) ?: return@withContext false
+        if (entity.isLocked) return@withContext false
+
+        if (mediaScanner.isMediaUriAccessible(entity.contentUri, entity.isVideo)) {
+            // If only a cached video thumbnail disappeared, clear stale thumbnailUri so Coil uses contentUri
+            val thumb = entity.thumbnailUri
+            if (!thumb.isNullOrBlank() && !mediaScanner.isMediaUriAccessible(thumb, false)) {
+                dao.update(entity.copy(thumbnailUri = null))
+            }
+            return@withContext false
+        }
+
+        ReminderScheduler.cancelReminder(context, id)
+        VideoKeyframeExtractor(context).deleteCachedThumbnail(entity.thumbnailUri)
+        dao.deleteById(id)
+        VaultShotWidgetUpdater.requestRefreshAll(context)
+        true
     }
 
     /**
@@ -1016,6 +1114,7 @@ class ScreenshotRepository(
         try {
             if (isCancelled()) throw CancellationException("Indexing cancelled")
 
+            pruneDeletedGhostItems()
             backfillMissingBucketIds()
             val existingUris = dao.getAllContentUris().toSet()
             val allowedBucketIds = if (currentSettings.useMonitoredFolders) {

@@ -1,11 +1,22 @@
 package com.example.data.local
 
+import androidx.room.ColumnInfo
 import androidx.room.Dao
 import androidx.room.Insert
 import androidx.room.OnConflictStrategy
 import androidx.room.Query
 import androidx.room.Update
 import kotlinx.coroutines.flow.Flow
+
+data class NonLockedMediaRef(
+    val id: Long,
+    @ColumnInfo(name = "content_uri")
+    val contentUri: String,
+    @ColumnInfo(name = "media_type")
+    val mediaType: String,
+    @ColumnInfo(name = "thumbnail_uri")
+    val thumbnailUri: String?
+)
 
 @Dao
 interface ScreenshotDao {
@@ -153,6 +164,9 @@ interface ScreenshotDao {
 
     @Query("SELECT content_uri FROM screenshots")
     suspend fun getAllContentUris(): List<String>
+
+    @Query("SELECT id, content_uri, media_type, thumbnail_uri FROM screenshots WHERE is_locked = 0")
+    suspend fun getAllNonLockedRefsOnce(): List<NonLockedMediaRef>
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsert(entity: ScreenshotEntity): Long

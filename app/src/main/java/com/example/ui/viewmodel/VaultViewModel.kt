@@ -15,6 +15,7 @@ import com.example.data.repository.IndexingProgress
 import com.example.data.repository.ScreenshotRepository
 import com.example.domain.ai.CloudAiConfig
 import com.example.domain.worker.CloudAiIndexStatus
+import java.io.FileNotFoundException
 import java.util.Calendar
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -57,6 +58,7 @@ data class VaultUiState(
     val cloudAiIndexStatus: CloudAiIndexStatus = CloudAiIndexStatus(),
     val settings: VaultSettingsState = VaultSettingsState(),
     val hasMediaPermission: Boolean = false,
+    val isPullRefreshing: Boolean = false,
     val isDeletingSelection: Boolean = false,
     val isExporting: Boolean = false,
     val snackbarMessage: String? = null
@@ -88,6 +90,8 @@ class VaultViewModel(
     private val selectedCategory = MutableStateFlow<String?>(null)
     private val selectedCollectionId = MutableStateFlow<Long?>(null)
     private val permissionRefreshTrigger = MutableStateFlow(0)
+    private val isPullRefreshing = MutableStateFlow(false)
+    private val brokenMediaIds = MutableStateFlow<Set<Long>>(emptySet())
     private val isDeletingSelection = MutableStateFlow(false)
     private val isExporting = MutableStateFlow(false)
     private val snackbarMessage = MutableStateFlow<String?>(null)
@@ -176,20 +180,30 @@ class VaultViewModel(
         Triple(activeColId, collections, crossRefs)
     }
 
+    private val refreshAndBrokenFlow = combine(
+        isPullRefreshing,
+        brokenMediaIds
+    ) { refreshing, broken ->
+        refreshing to broken
+    }
+
     private val actionFlagsFlow = combine(
         selectedIds,
         isDeletingSelection,
         isExporting,
-        snackbarMessage
-    ) { chosen, deleting, exporting, message ->
-        ActionFlags(chosen, deleting, exporting, message)
+        snackbarMessage,
+        refreshAndBrokenFlow
+    ) { chosen, deleting, exporting, message, (refreshing, broken) ->
+        ActionFlags(chosen, deleting, exporting, message, refreshing, broken)
     }
 
     private data class ActionFlags(
         val selectedIds: List<Long>,
         val isDeleting: Boolean,
         val isExporting: Boolean,
-        val snackbarMessage: String?
+        val snackbarMessage: String?,
+        val isPullRefreshing: Boolean,
+        val brokenMediaIds: Set<Long>
     )
 
     private val aiCountsBundleFlow = combine(
@@ -231,20 +245,25 @@ class VaultViewModel(
         val (rawSelectedColId, collections, crossRefs) = colBundle
         val activeCollectionId = rawSelectedColId?.takeIf { id -> collections.any { it.id == id } }
 
-        val folderFilteredAllActive = if (settings.useMonitoredFolders) {
+        val brokenIds = flags.brokenMediaIds
+        val folderFilteredAllActive = (if (settings.useMonitoredFolders) {
             allActive.filter { item ->
                 item.bucketId == null || item.bucketId in settings.monitoredBucketIds
             }
         } else {
             allActive
+        }).let { list ->
+            if (brokenIds.isEmpty()) list else list.filterNot { it.id in brokenIds }
         }
 
-        val folderFilteredSearched = if (settings.useMonitoredFolders) {
+        val folderFilteredSearched = (if (settings.useMonitoredFolders) {
             searched.filter { item ->
                 item.bucketId == null || item.bucketId in settings.monitoredBucketIds
             }
         } else {
             searched
+        }).let { list ->
+            if (brokenIds.isEmpty()) list else list.filterNot { it.id in brokenIds }
         }
 
         val activeIdSet = folderFilteredAllActive.mapTo(HashSet()) { it.id }
@@ -315,6 +334,7 @@ class VaultViewModel(
             cloudAiIndexStatus = cloudAiStatus,
             settings = settings,
             hasMediaPermission = repository.hasPermissionForEnabledSources(settings),
+            isPullRefreshing = flags.isPullRefreshing,
             isDeletingSelection = flags.isDeleting,
             isExporting = flags.isExporting,
             snackbarMessage = flags.snackbarMessage
@@ -546,6 +566,78 @@ class VaultViewModel(
     fun refreshMediaPermission() {
         permissionRefreshTrigger.value++
         repository.triggerInstantMediaSync()
+    }
+
+    /**
+     * Pull-to-refresh handler for the main Vault gallery: runs a full MediaStore sync +
+     * ghost-image pruning pass, updates the gallery immediately, and dismisses the indicator.
+     */
+    fun pullToRefreshVault() {
+        if (isPullRefreshing.value) return
+        viewModelScope.launch {
+            isPullRefreshing.value = true
+            try {
+                permissionRefreshTrigger.value++
+                val result = repository.syncAndPruneMediaStoreNow()
+                val msg = when {
+                    result.addedCount > 0 && result.prunedCount > 0 ->
+                        "Added ${result.addedCount} new • Removed ${result.prunedCount} deleted"
+                    result.addedCount > 0 ->
+                        "Added ${result.addedCount} new item${if (result.addedCount == 1) "" else "s"}"
+                    result.prunedCount > 0 ->
+                        "Removed ${result.prunedCount} deleted item${if (result.prunedCount == 1) "" else "s"}"
+                    else -> null
+                }
+                if (msg != null) {
+                    snackbarMessage.value = msg
+                }
+            } finally {
+                isPullRefreshing.value = false
+            }
+        }
+    }
+
+    /**
+     * Called when Coil fails to load a gallery thumbnail. If the underlying cause is a missing
+     * file (FileNotFoundException / NoSuchFile), immediately hides the blank tile and triggers
+     * lightweight IO verification + Room/FTS pruning so ghost squares never linger.
+     */
+    fun onMediaThumbnailError(itemId: Long, throwable: Throwable) {
+        if (!isMissingFileError(throwable)) return
+        if (itemId in brokenMediaIds.value) return
+        brokenMediaIds.update { it + itemId }
+        viewModelScope.launch {
+            val pruned = repository.pruneItemIfMissing(itemId)
+            if (!pruned) {
+                // File still exists (e.g., transient decode/cache error) — restore visibility
+                brokenMediaIds.update { it - itemId }
+            }
+        }
+    }
+
+    private fun isMissingFileError(throwable: Throwable): Boolean {
+        var current: Throwable? = throwable
+        var depth = 0
+        while (current != null && depth < 6) {
+            if (current is FileNotFoundException) return true
+            val name = current::class.java.simpleName
+            if (name.contains("FileNotFound", ignoreCase = true) ||
+                name.contains("NoSuchFile", ignoreCase = true)
+            ) {
+                return true
+            }
+            val msg = current.message.orEmpty()
+            if (msg.contains("FileNotFoundException", ignoreCase = true) ||
+                msg.contains("No such file", ignoreCase = true) ||
+                msg.contains("ENOENT", ignoreCase = true) ||
+                msg.contains("does not exist", ignoreCase = true)
+            ) {
+                return true
+            }
+            current = current.cause
+            depth++
+        }
+        return false
     }
 
     fun clearSnackbar() {

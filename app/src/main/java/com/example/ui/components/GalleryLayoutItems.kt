@@ -129,6 +129,7 @@ fun MediaListDetailsRow(
     inSelectionMode: Boolean,
     onClick: () -> Unit,
     onLongClick: () -> Unit,
+    onThumbnailError: (Throwable) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
@@ -185,6 +186,9 @@ fun MediaListDetailsRow(
                         .build(),
                     contentDescription = headlineText,
                     contentScale = ContentScale.Crop,
+                    onError = { errorState ->
+                        onThumbnailError(errorState.result.throwable)
+                    },
                     modifier = Modifier.fillMaxSize()
                 )
 

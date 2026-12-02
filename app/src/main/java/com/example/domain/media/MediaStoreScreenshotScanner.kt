@@ -4,10 +4,13 @@ import android.Manifest
 import android.content.ContentUris
 import android.content.Context
 import android.content.pm.PackageManager
+import android.net.Uri
 import android.os.Build
 import android.provider.MediaStore
 import androidx.core.content.ContextCompat
 import com.example.data.preferences.VaultSettingsState
+import java.io.File
+import java.io.FileNotFoundException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
@@ -32,6 +35,50 @@ data class DeviceMediaFolder(
     val coverUri: String?,
     val isScreenshotsFolder: Boolean
 )
+
+/**
+ * Snapshot of all non-trashed, non-pending MediaStore image and video URIs/IDs currently present
+ * on the device. Tracks per-collection query success so pruning never removes items whose
+ * media permission wasn't granted or whose query failed.
+ */
+data class ActiveMediaStoreSnapshot(
+    val imageUris: Set<String>,
+    val imageIds: Set<Long>,
+    val videoUris: Set<String>,
+    val videoIds: Set<Long>,
+    val imagesQueriedSuccessfully: Boolean,
+    val videosQueriedSuccessfully: Boolean
+) {
+    /**
+     * Returns `true` if [uriString] is a verified live MediaStore item, `false` if it is a
+     * MediaStore URI that no longer exists (or was trashed), or `null` if [uriString] is not a
+     * MediaStore URI or its corresponding collection could not be queried.
+     */
+    fun isMediaStoreUriPresent(uriString: String, isVideoHint: Boolean): Boolean? {
+        val parsed = runCatching { Uri.parse(uriString) }.getOrNull() ?: return null
+        if (!parsed.scheme.equals("content", ignoreCase = true) || parsed.authority != "media") {
+            return null
+        }
+        val path = parsed.path.orEmpty()
+        val isVideoUri = path.contains("/video/", ignoreCase = true) ||
+            (isVideoHint && !path.contains("/images/", ignoreCase = true))
+        val isImageUri = path.contains("/images/", ignoreCase = true) ||
+            (!isVideoHint && !path.contains("/video/", ignoreCase = true))
+        val numericId = runCatching { ContentUris.parseId(parsed) }.getOrNull()
+
+        return when {
+            isVideoUri -> {
+                if (!videosQueriedSuccessfully) null
+                else uriString in videoUris || (numericId != null && numericId in videoIds)
+            }
+            isImageUri -> {
+                if (!imagesQueriedSuccessfully) null
+                else uriString in imageUris || (numericId != null && numericId in imageIds)
+            }
+            else -> null
+        }
+    }
+}
 
 class MediaStoreScreenshotScanner(private val context: Context) {
 
@@ -227,6 +274,151 @@ class MediaStoreScreenshotScanner(private val context: Context) {
         if (hasImagePermission()) scan(isVideo = false)
         if (hasVideoPermission()) scan(isVideo = true)
         result
+    }
+
+    /**
+     * Collects the complete set of currently valid (non-trashed, non-pending) MediaStore image
+     * and video URIs/IDs on the device for fast ghost-image pruning.
+     */
+    suspend fun queryActiveMediaStoreSnapshot(): ActiveMediaStoreSnapshot = withContext(Dispatchers.IO) {
+        val imageUris = HashSet<String>()
+        val imageIds = HashSet<Long>()
+        val videoUris = HashSet<String>()
+        val videoIds = HashSet<Long>()
+        var imagesOk = false
+        var videosOk = false
+
+        val activeFilter = buildActiveMediaFilter()
+
+        fun scanCollection(
+            collection: Uri,
+            uriOut: MutableSet<String>,
+            idOut: MutableSet<Long>
+        ): Boolean {
+            val projection = if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) {
+                @Suppress("DEPRECATION")
+                arrayOf(MediaStore.MediaColumns._ID, MediaStore.MediaColumns.DATA)
+            } else {
+                arrayOf(MediaStore.MediaColumns._ID)
+            }
+            return runCatching {
+                context.contentResolver.query(
+                    collection,
+                    projection,
+                    activeFilter,
+                    null,
+                    null
+                )?.use { cursor ->
+                    val idCol = cursor.getColumnIndexOrThrow(MediaStore.MediaColumns._ID)
+                    val dataCol = if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) {
+                        @Suppress("DEPRECATION")
+                        cursor.getColumnIndex(MediaStore.MediaColumns.DATA)
+                    } else {
+                        -1
+                    }
+                    while (cursor.moveToNext()) {
+                        if (dataCol >= 0 && !cursor.isNull(dataCol)) {
+                            val path = cursor.getString(dataCol)
+                            if (!path.isNullOrBlank() && !File(path).exists()) {
+                                continue
+                            }
+                        }
+                        val id = cursor.getLong(idCol)
+                        idOut.add(id)
+                        uriOut.add(ContentUris.withAppendedId(collection, id).toString())
+                    }
+                    true
+                } ?: false
+            }.getOrDefault(false)
+        }
+
+        if (hasImagePermission()) {
+            imagesOk = scanCollection(
+                collection = MediaStore.Images.Media.EXTERNAL_CONTENT_URI,
+                uriOut = imageUris,
+                idOut = imageIds
+            )
+        }
+        if (hasVideoPermission()) {
+            videosOk = scanCollection(
+                collection = MediaStore.Video.Media.EXTERNAL_CONTENT_URI,
+                uriOut = videoUris,
+                idOut = videoIds
+            )
+        }
+
+        ActiveMediaStoreSnapshot(
+            imageUris = imageUris,
+            imageIds = imageIds,
+            videoUris = videoUris,
+            videoIds = videoIds,
+            imagesQueriedSuccessfully = imagesOk,
+            videosQueriedSuccessfully = videosOk
+        )
+    }
+
+    /**
+     * Checks whether a single non-Lockbox media URI still points to an existing, readable file.
+     * Returns `true` on SecurityException / missing permission so items are never falsely pruned
+     * when permission is revoked.
+     */
+    fun isMediaUriAccessible(uriString: String, isVideoHint: Boolean = false): Boolean {
+        if (uriString.isBlank()) return false
+        val parsed = runCatching { Uri.parse(uriString) }.getOrNull() ?: return false
+        return when (parsed.scheme?.lowercase()) {
+            "file" -> {
+                val path = parsed.path ?: return false
+                val file = File(path)
+                file.exists() && file.isFile && file.canRead() && file.length() > 0L
+            }
+            "content" -> {
+                if (parsed.authority == "media") {
+                    val path = parsed.path.orEmpty()
+                    val isVideo = path.contains("/video/", ignoreCase = true) ||
+                        (isVideoHint && !path.contains("/images/", ignoreCase = true))
+                    if (isVideo && !hasVideoPermission()) return true
+                    if (!isVideo && !hasImagePermission()) return true
+
+                    val projection = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                        arrayOf(MediaStore.MediaColumns._ID, MediaStore.MediaColumns.IS_TRASHED)
+                    } else {
+                        arrayOf(MediaStore.MediaColumns._ID)
+                    }
+                    val existsInMediaStore = try {
+                        context.contentResolver.query(parsed, projection, null, null, null)?.use { cursor ->
+                            if (!cursor.moveToFirst()) return@use false
+                            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                                val trashedCol = cursor.getColumnIndex(MediaStore.MediaColumns.IS_TRASHED)
+                                if (trashedCol >= 0 && !cursor.isNull(trashedCol) && cursor.getInt(trashedCol) != 0) {
+                                    return@use false
+                                }
+                            }
+                            true
+                        } ?: false
+                    } catch (_: SecurityException) {
+                        return true
+                    } catch (_: Exception) {
+                        false
+                    }
+                    if (!existsInMediaStore) return false
+                }
+
+                try {
+                    context.contentResolver.openAssetFileDescriptor(parsed, "r")?.use { afd ->
+                        afd.length != 0L
+                    } ?: false
+                } catch (_: FileNotFoundException) {
+                    false
+                } catch (_: SecurityException) {
+                    true
+                } catch (_: IllegalArgumentException) {
+                    false
+                } catch (_: Exception) {
+                    false
+                }
+            }
+            else -> true
+        }
     }
 
     /**
