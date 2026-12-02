@@ -76,7 +76,6 @@ import com.example.R
 import com.example.data.local.ScreenshotEntity
 import com.example.ui.components.CategoryBadgePill
 import com.example.ui.components.CountdownPill
-import com.example.ui.components.PrivacyBadgePill
 import com.example.ui.util.DateFormatters
 import com.example.ui.viewmodel.ExpiringViewModel
 
@@ -156,7 +155,6 @@ fun ExpiringScreen(
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                 }
-                PrivacyBadgePill(compact = true)
             }
 
             if (uiState.upcomingItems.isEmpty() && uiState.expiredItems.isEmpty()) {
@@ -370,19 +368,7 @@ private fun CleanupQueueCard(
             .testTag("cleanup_queue_card"),
         shape = RoundedCornerShape(20.dp),
         colors = CardDefaults.cardColors(
-            containerColor = if (hasReady) {
-                MaterialTheme.colorScheme.tertiaryContainer.copy(alpha = 0.45f)
-            } else {
-                MaterialTheme.colorScheme.surfaceContainerLow
-            }
-        ),
-        border = BorderStroke(
-            width = 1.dp,
-            color = if (hasReady) {
-                MaterialTheme.colorScheme.tertiary.copy(alpha = 0.45f)
-            } else {
-                MaterialTheme.colorScheme.outlineVariant
-            }
+            containerColor = MaterialTheme.colorScheme.surfaceContainer
         )
     ) {
         Column(
@@ -398,11 +384,7 @@ private fun CleanupQueueCard(
             ) {
                 Surface(
                     shape = RoundedCornerShape(14.dp),
-                    color = if (hasReady) {
-                        MaterialTheme.colorScheme.tertiary.copy(alpha = 0.2f)
-                    } else {
-                        MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.6f)
-                    },
+                    color = MaterialTheme.colorScheme.surfaceContainerHigh,
                     modifier = Modifier.size(46.dp)
                 ) {
                     Box(contentAlignment = Alignment.Center) {
@@ -501,19 +483,7 @@ private fun DuplicatesCleanerCard(
             .testTag("duplicates_cleaner_card"),
         shape = RoundedCornerShape(20.dp),
         colors = CardDefaults.cardColors(
-            containerColor = if (hasDuplicates) {
-                MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.48f)
-            } else {
-                MaterialTheme.colorScheme.surfaceContainerLow
-            }
-        ),
-        border = BorderStroke(
-            width = 1.dp,
-            color = if (hasDuplicates) {
-                MaterialTheme.colorScheme.secondary.copy(alpha = 0.45f)
-            } else {
-                MaterialTheme.colorScheme.outlineVariant
-            }
+            containerColor = MaterialTheme.colorScheme.surfaceContainer
         )
     ) {
         Column(
@@ -529,11 +499,7 @@ private fun DuplicatesCleanerCard(
             ) {
                 Surface(
                     shape = RoundedCornerShape(14.dp),
-                    color = if (hasDuplicates) {
-                        MaterialTheme.colorScheme.secondary.copy(alpha = 0.2f)
-                    } else {
-                        MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.6f)
-                    },
+                    color = MaterialTheme.colorScheme.surfaceContainerHigh,
                     modifier = Modifier.size(46.dp)
                 ) {
                     Box(contentAlignment = Alignment.Center) {
@@ -650,10 +616,6 @@ private fun ExpiringTimelineCard(
         shape = RoundedCornerShape(18.dp),
         colors = CardDefaults.cardColors(
             containerColor = MaterialTheme.colorScheme.surfaceContainerLow
-        ),
-        border = BorderStroke(
-            width = 1.dp,
-            color = countdown.color.copy(alpha = if (isExpired) 0.45f else 0.3f)
         )
     ) {
         Column(modifier = Modifier.padding(14.dp)) {

@@ -9,7 +9,6 @@ import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.shrinkVertically
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -248,28 +247,27 @@ fun GuidedAiSetupWizard(
         // Status pill when already connected
         if (connectedMessage != null && selectedMode != AiProviderMode.OFFLINE_ONLY) {
             Surface(
-                shape = RoundedCornerShape(12.dp),
-                color = Color(0xFF1B5E20).copy(alpha = 0.16f),
-                border = BorderStroke(1.dp, Color(0xFF4CAF50).copy(alpha = 0.55f)),
+                shape = RoundedCornerShape(14.dp),
+                color = MaterialTheme.colorScheme.secondaryContainer,
                 modifier = Modifier
                     .fillMaxWidth()
                     .testTag("ai_connected_badge")
             ) {
                 Row(
-                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     Icon(
                         imageVector = Icons.Rounded.CheckCircle,
                         contentDescription = "Connected",
-                        tint = Color(0xFF4CAF50),
-                        modifier = Modifier.size(20.dp)
+                        tint = MaterialTheme.colorScheme.onSecondaryContainer,
+                        modifier = Modifier.size(18.dp)
                     )
                     Text(
-                        text = "Connected! $connectedMessage",
-                        style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
-                        color = Color(0xFF4CAF50)
+                        text = connectedMessage.orEmpty(),
+                        style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Medium),
+                        color = MaterialTheme.colorScheme.onSecondaryContainer
                     )
                 }
             }
@@ -284,18 +282,10 @@ fun GuidedAiSetupWizard(
                 Surface(
                     shape = RoundedCornerShape(14.dp),
                     color = if (isSelected) {
-                        MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f)
+                        MaterialTheme.colorScheme.surfaceContainerHighest
                     } else {
                         MaterialTheme.colorScheme.surfaceContainer
                     },
-                    border = BorderStroke(
-                        width = if (isSelected) 1.5.dp else 1.dp,
-                        color = if (isSelected) {
-                            MaterialTheme.colorScheme.primary
-                        } else {
-                            MaterialTheme.colorScheme.outlineVariant
-                        }
-                    ),
                     modifier = Modifier
                         .fillMaxWidth()
                         .clickable {
@@ -352,8 +342,7 @@ fun GuidedAiSetupWizard(
         if (selectedMode == AiProviderMode.OFFLINE_ONLY) {
             Surface(
                 shape = RoundedCornerShape(14.dp),
-                color = MaterialTheme.colorScheme.surfaceContainer,
-                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
+                color = MaterialTheme.colorScheme.surfaceContainer
             ) {
                 Row(
                     modifier = Modifier
@@ -365,11 +354,11 @@ fun GuidedAiSetupWizard(
                     Icon(
                         imageVector = Icons.Rounded.CloudOff,
                         contentDescription = null,
-                        tint = MaterialTheme.colorScheme.primary,
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
                         modifier = Modifier.size(20.dp)
                     )
                     Text(
-                        text = "VaultShot stays 100% offline using on-device ML Kit OCR, image labels, and Room FTS4 search. Zero cloud AI requests are ever sent.",
+                        text = "VaultShot stays completely offline using on-device text and photo recognition. No cloud AI requests are ever sent.",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -388,8 +377,7 @@ fun GuidedAiSetupWizard(
 
                 Surface(
                     shape = RoundedCornerShape(14.dp),
-                    color = MaterialTheme.colorScheme.surfaceContainer,
-                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
+                    color = MaterialTheme.colorScheme.surfaceContainer
                 ) {
                     Column(
                         modifier = Modifier
@@ -664,8 +652,7 @@ fun GuidedAiSetupWizard(
                 // Collapsed Advanced Settings section
                 Surface(
                     shape = RoundedCornerShape(14.dp),
-                    color = MaterialTheme.colorScheme.surfaceContainer,
-                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
+                    color = MaterialTheme.colorScheme.surfaceContainer
                 ) {
                     Column(modifier = Modifier.fillMaxWidth()) {
                         Row(
@@ -828,28 +815,13 @@ fun GuidedAiSetupWizard(
 
 @Composable
 private fun StepHeader(
-    number: String,
+    @Suppress("UNUSED_PARAMETER") number: String,
     title: String
 ) {
-    Row(
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(8.dp)
-    ) {
-        Surface(
-            shape = RoundedCornerShape(999.dp),
-            color = MaterialTheme.colorScheme.primary
-        ) {
-            Text(
-                text = number,
-                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
-                color = MaterialTheme.colorScheme.onPrimary,
-                modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
-            )
-        }
-        Text(
-            text = title,
-            style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
-            color = MaterialTheme.colorScheme.onSurface
-        )
-    }
+    Text(
+        text = title,
+        style = MaterialTheme.typography.labelLarge,
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+        modifier = Modifier.padding(top = 2.dp)
+    )
 }

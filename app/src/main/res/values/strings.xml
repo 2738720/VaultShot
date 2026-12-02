@@ -4,7 +4,7 @@
     <string name="tab_vault">Vault</string>
     <string name="tab_expiring">Expiring</string>
     <string name="tab_settings">Settings</string>
-    <string name="search_placeholder">Search parking spot, wifi, lemon pasta…</string>
+    <string name="search_placeholder">Search photos…</string>
     <string name="action_grant_photo_access">Grant Photo Access</string>
     <string name="action_scan_screenshots">Scan Screenshots</string>
     <string name="action_copy_all">Copy All</string>

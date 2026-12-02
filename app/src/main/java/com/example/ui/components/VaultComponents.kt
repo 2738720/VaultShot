@@ -5,7 +5,6 @@ import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.shrinkVertically
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -55,8 +54,7 @@ fun PrivacyBadgePill(
     Surface(
         modifier = modifier,
         shape = RoundedCornerShape(999.dp),
-        color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.65f),
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.35f))
+        color = MaterialTheme.colorScheme.secondaryContainer
     ) {
         Row(
             modifier = Modifier.padding(
@@ -90,18 +88,16 @@ fun CategoryBadgePill(
     onDarkOverlay: Boolean = false
 ) {
     val bgColor = if (onDarkOverlay) {
-        Color(0xD60B101A)
+        Color(0xD6111316)
     } else {
-        category.accentColor.copy(alpha = 0.16f)
+        category.accentColor.copy(alpha = 0.14f)
     }
-    val borderColor = category.accentColor.copy(alpha = if (onDarkOverlay) 0.55f else 0.4f)
-    val contentColor = if (onDarkOverlay) Color(0xFFF8FAFC) else category.accentColor
+    val contentColor = if (onDarkOverlay) Color(0xFFE3E2E6) else category.accentColor
 
     Surface(
         modifier = modifier,
         shape = RoundedCornerShape(999.dp),
-        color = bgColor,
-        border = BorderStroke(0.75.dp, borderColor)
+        color = bgColor
     ) {
         Row(
             modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
@@ -134,18 +130,16 @@ fun DynamicCategoryBadgePill(
     val label = com.example.data.model.DynamicCategoryHelper.normalizeDisplayCategory(rawCategory) ?: return
     val accent = com.example.data.model.DynamicCategoryHelper.accentColorFor(label)
     val bgColor = if (onDarkOverlay) {
-        Color(0xD60B101A)
+        Color(0xD6111316)
     } else {
-        accent.copy(alpha = 0.16f)
+        accent.copy(alpha = 0.14f)
     }
-    val borderColor = accent.copy(alpha = if (onDarkOverlay) 0.55f else 0.4f)
-    val contentColor = if (onDarkOverlay) Color(0xFFF8FAFC) else accent
+    val contentColor = if (onDarkOverlay) Color(0xFFE3E2E6) else accent
 
     Surface(
         modifier = modifier,
         shape = RoundedCornerShape(999.dp),
-        color = bgColor,
-        border = BorderStroke(0.75.dp, borderColor)
+        color = bgColor
     ) {
         Row(
             modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
@@ -177,16 +171,15 @@ fun CountdownPill(
     onDarkOverlay: Boolean = false
 ) {
     val bgColor = if (onDarkOverlay) {
-        Color(0xE0140C12)
+        Color(0xE0141112)
     } else {
-        badge.color.copy(alpha = 0.16f)
+        badge.color.copy(alpha = 0.14f)
     }
 
     Surface(
         modifier = modifier,
         shape = RoundedCornerShape(999.dp),
-        color = bgColor,
-        border = BorderStroke(0.8.dp, badge.color.copy(alpha = 0.6f))
+        color = bgColor
     ) {
         Row(
             modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
@@ -227,9 +220,8 @@ fun IndexingBanner(
                 .fillMaxWidth()
                 .padding(horizontal = 16.dp, vertical = 6.dp)
                 .testTag("indexing_progress_banner"),
-            shape = RoundedCornerShape(14.dp),
-            color = MaterialTheme.colorScheme.surfaceContainerHigh,
-            border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.3f))
+            shape = RoundedCornerShape(16.dp),
+            color = MaterialTheme.colorScheme.surfaceContainerHigh
         ) {
             Column(
                 modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp)
@@ -241,17 +233,17 @@ fun IndexingBanner(
                 ) {
                     Column(modifier = Modifier.weight(1f)) {
                         Text(
-                            text = progress.label.ifBlank { "Indexing media on-device…" },
-                            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                            text = progress.label.ifBlank { "Scanning photos…" },
+                            style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Medium),
                             color = MaterialTheme.colorScheme.onSurface,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
                         )
                         if (progress.total > 0) {
                             Text(
-                                text = "${progress.processed} / ${progress.total} scanned • Runs in background",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.primary,
+                                text = "${progress.processed} / ${progress.total}",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis
                             )

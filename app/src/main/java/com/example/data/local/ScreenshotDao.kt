@@ -158,6 +158,9 @@ interface ScreenshotDao {
     @Query("UPDATE screenshots SET ocr_text = :ocrText WHERE id = :id")
     suspend fun updateOcrText(id: Long, ocrText: String)
 
+    @Query("UPDATE screenshots SET ai_indexed = 1 WHERE id = :id")
+    suspend fun markAiIndexed(id: Long)
+
     @Query(
         """
         UPDATE screenshots

@@ -1,3 +1,9 @@
+## What's New in VaultShot v2.2.0
+
+- **Native Material 3 UI Redesign:** Replaced custom teal card borders and dark navy chrome with clean Material 3 neutral tonal surfaces, refined elevation hierarchy, and standard tonal controls across the gallery, Expiring, Lockbox, and Settings screens.
+- **Cleaner Copy Across Settings, Expiring & Lockbox:** Removed repetitive badges, technical jargon, numbered step circles, and duplicate status text in favor of concise, human-friendly labels and a streamlined gallery search bar and indexing progress banner.
+- **Resilient Smart AI Indexing:** Added strict JSON mode and automatic retry on malformed responses, plus automatic 1-by-1 batch fallback and graceful skip handling when an AI provider blocks an image due to content-policy or safety filters—keeping the rest of your library indexing uninterrupted with a clear summary note on completion.
+
 ## What's New in VaultShot v2.1.0
 
 - **AI-first OCR & Translation with offline ML Kit fallback:** Uses your configured AI model when online for much cleaner text extraction (both during Smart AI Indexing and via "Extract & Copy Text") and fast, accurate translation, automatically falling back to on-device ML Kit when offline—plus fixed ML Kit language pack downloads.

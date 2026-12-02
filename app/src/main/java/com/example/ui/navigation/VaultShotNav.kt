@@ -3,7 +3,6 @@ package com.example.ui.navigation
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -866,17 +865,11 @@ private fun CompactVaultBottomBar(
         MaterialTheme.colorScheme.surfaceContainerLow
     }
 
-    val borderStroke = BorderStroke(
-        width = if (floating) 1.dp else 0.75.dp,
-        color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = if (floating) 0.55f else 0.4f)
-    )
-
     Surface(
         shape = barShape,
         color = containerColor,
-        border = borderStroke,
-        shadowElevation = if (floating) 10.dp else 0.dp,
-        tonalElevation = if (floating) 4.dp else 3.dp,
+        shadowElevation = if (floating) 8.dp else 0.dp,
+        tonalElevation = if (floating) 3.dp else 2.dp,
         modifier = modifier
             .then(
                 if (floating) {

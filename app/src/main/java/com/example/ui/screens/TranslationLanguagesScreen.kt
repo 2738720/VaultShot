@@ -123,7 +123,7 @@ fun TranslationLanguagesScreen(
                                 overflow = TextOverflow.Ellipsis
                             )
                             Text(
-                                text = "${uiState.allLanguages.size} offline ML Kit packs • Downloaded on demand",
+                                text = "${uiState.allLanguages.size} offline language packs • Downloaded on demand",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 maxLines = 1,
@@ -474,7 +474,7 @@ private fun DownloadedLanguageRow(
 
                 if (isEnglishPivotProtected) {
                     Text(
-                        text = "Required as ML Kit's pivot language while other packs are installed",
+                        text = "Required for offline translation while other language packs are installed",
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.tertiary
                     )

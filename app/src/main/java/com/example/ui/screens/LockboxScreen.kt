@@ -1,6 +1,5 @@
 package com.example.ui.screens
 
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -76,7 +75,6 @@ import coil.request.ImageRequest
 import com.example.data.local.ScreenshotEntity
 import com.example.domain.lockbox.BiometricAuthHelper
 import com.example.ui.components.CategoryBadgePill
-import com.example.ui.components.PrivacyBadgePill
 import com.example.ui.util.DateFormatters
 import com.example.ui.viewmodel.LockboxViewModel
 
@@ -195,8 +193,8 @@ fun LockboxScreen(
                 if (uiState.isUnlocked) {
                     FilledTonalButton(
                         onClick = { viewModel.lock() },
-                        shape = RoundedCornerShape(12.dp),
-                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+                        shape = RoundedCornerShape(999.dp),
+                        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp),
                         modifier = Modifier.testTag("lock_now_button")
                     ) {
                         Icon(
@@ -207,8 +205,6 @@ fun LockboxScreen(
                         Spacer(modifier = Modifier.width(6.dp))
                         Text("Lock", style = MaterialTheme.typography.labelMedium)
                     }
-                } else {
-                    PrivacyBadgePill(compact = true)
                 }
             }
 
@@ -228,8 +224,7 @@ fun LockboxScreen(
                     ) {
                         Surface(
                             shape = CircleShape,
-                            color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f),
-                            border = BorderStroke(1.5.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.5f)),
+                            color = MaterialTheme.colorScheme.surfaceContainerHigh,
                             modifier = Modifier.size(88.dp)
                         ) {
                             Box(contentAlignment = Alignment.Center) {
@@ -243,7 +238,7 @@ fun LockboxScreen(
                         }
 
                         Text(
-                            text = "Private Lockbox Locked",
+                            text = "Locked",
                             style = MaterialTheme.typography.headlineSmall,
                             color = MaterialTheme.colorScheme.onBackground,
                             textAlign = TextAlign.Center
@@ -263,8 +258,7 @@ fun LockboxScreen(
                         uiState.authErrorMessage?.let { err ->
                             Surface(
                                 shape = RoundedCornerShape(12.dp),
-                                color = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.4f),
-                                border = BorderStroke(1.dp, MaterialTheme.colorScheme.error.copy(alpha = 0.45f))
+                                color = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.6f)
                             ) {
                                 Text(
                                     text = err,
@@ -293,7 +287,7 @@ fun LockboxScreen(
                             )
                             Spacer(modifier = Modifier.width(8.dp))
                             Text(
-                                text = "Unlock Lockbox",
+                                text = "Unlock",
                                 style = MaterialTheme.typography.labelLarge
                             )
                         }
@@ -431,8 +425,7 @@ private fun LockboxItemCard(
         shape = RoundedCornerShape(18.dp),
         colors = CardDefaults.cardColors(
             containerColor = MaterialTheme.colorScheme.surfaceContainerLow
-        ),
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.28f))
+        )
     ) {
         Column(modifier = Modifier.padding(14.dp)) {
             Row(

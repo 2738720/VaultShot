@@ -9,8 +9,8 @@ import android.os.PowerManager
 import android.provider.Settings
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -19,6 +19,7 @@ import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -39,31 +40,29 @@ import androidx.compose.material.icons.rounded.BatteryChargingFull
 import androidx.compose.material.icons.rounded.BatterySaver
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.DarkMode
-import androidx.compose.material.icons.rounded.DeleteSweep
 import androidx.compose.material.icons.rounded.DocumentScanner
-import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.FolderOpen
 import androidx.compose.material.icons.rounded.Lock
-import androidx.compose.material.icons.rounded.Memory
-import androidx.compose.material.icons.rounded.Palette
+import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PhotoLibrary
-import androidx.compose.material.icons.rounded.Schedule
+import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Screenshot
-import androidx.compose.material.icons.rounded.Shield
 import androidx.compose.material.icons.rounded.SystemUpdate
 import androidx.compose.material.icons.rounded.Translate
 import androidx.compose.material.icons.rounded.Update
 import androidx.compose.material.icons.rounded.VideoLibrary
+import androidx.compose.material.icons.rounded.WarningAmber
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilterChip
+import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.RadioButton
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
@@ -80,24 +79,19 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import androidx.compose.material.icons.rounded.Pause
-import androidx.compose.material.icons.rounded.PlayArrow
-import androidx.compose.material.icons.rounded.Refresh
-import androidx.compose.material.icons.rounded.WarningAmber
-import androidx.compose.material3.LinearProgressIndicator
-import androidx.compose.ui.draw.clip
 import com.example.BuildConfig
 import com.example.R
 import com.example.data.preferences.BackgroundIndexFrequency
@@ -106,7 +100,6 @@ import com.example.data.preferences.TranslationEngineMode
 import com.example.domain.media.MediaStoreScreenshotScanner
 import com.example.ui.components.GuidedAiSetupWizard
 import com.example.ui.components.IndexingBanner
-import com.example.ui.components.PrivacyBadgePill
 import com.example.ui.util.DateFormatters
 import com.example.ui.viewmodel.SettingsViewModel
 
@@ -162,7 +155,6 @@ fun SettingsScreen(
         }
     }
 
-
     val mediaPermissionLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestMultiplePermissions()
     ) { results ->
@@ -178,7 +170,7 @@ fun SettingsScreen(
         viewModel.refreshPermissionState()
         if (granted) {
             viewModel.setIndexVideos(true)
-            viewModel.showMessage("Video keyframe indexing enabled")
+            viewModel.showMessage("Video indexing enabled")
         } else {
             viewModel.setIndexVideos(false)
             viewModel.showMessage("Video access permission is required to index videos")
@@ -248,118 +240,37 @@ fun SettingsScreen(
         ) {
             Column(
                 modifier = Modifier.widthIn(max = 600.dp),
-                verticalArrangement = Arrangement.spacedBy(16.dp)
+                verticalArrangement = Arrangement.spacedBy(20.dp)
             ) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Text(
-                        text = stringResource(R.string.tab_settings),
-                        style = MaterialTheme.typography.headlineSmall,
-                        color = MaterialTheme.colorScheme.onBackground
-                    )
-                    PrivacyBadgePill(compact = true)
-                }
-
-                Surface(
-                    shape = RoundedCornerShape(20.dp),
-                    color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.4f),
-                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.35f))
-                ) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(16.dp),
-                        horizontalArrangement = Arrangement.spacedBy(14.dp),
-                        verticalAlignment = Alignment.Top
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.Shield,
-                            contentDescription = null,
-                            tint = MaterialTheme.colorScheme.primary,
-                            modifier = Modifier.size(28.dp)
-                        )
-                        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                            Text(
-                                text = "Private by Default",
-                                style = MaterialTheme.typography.titleMedium,
-                                color = MaterialTheme.colorScheme.onSurface
-                            )
-                            Text(
-                                text = "Screenshots, ML Kit OCR, Room FTS4 search, and reminders run 100% on-device. Cloud AI is strictly opt-in using your own API key, and can be switched to Offline Only anytime.",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                            Spacer(modifier = Modifier.height(4.dp))
-                            Text(
-                                text = "${uiState.totalIndexedCount} active • ${uiState.archivedCount} archived • Last scan: ${DateFormatters.formatTimestamp(uiState.settings.lastScanMillis)}",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.primary
-                            )
-                        }
-                    }
-                }
+                Text(
+                    text = stringResource(R.string.tab_settings),
+                    style = MaterialTheme.typography.headlineMedium.copy(fontWeight = FontWeight.SemiBold),
+                    color = MaterialTheme.colorScheme.onBackground,
+                    modifier = Modifier.padding(horizontal = 4.dp, vertical = 4.dp)
+                )
 
                 IndexingBanner(
                     progress = uiState.indexingProgress,
                     onCancel = { viewModel.cancelIndexing() }
                 )
 
-                Surface(
-                    onClick = onOpenArchived,
-                    shape = RoundedCornerShape(18.dp),
-                    color = MaterialTheme.colorScheme.surfaceContainerLow,
-                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.7f)),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .testTag("settings_archived_row")
-                ) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 16.dp, vertical = 14.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(12.dp)
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.Archive,
-                            contentDescription = null,
-                            tint = MaterialTheme.colorScheme.primary,
-                            modifier = Modifier.size(22.dp)
-                        )
-                        Column(
-                            modifier = Modifier.weight(1f),
-                            verticalArrangement = Arrangement.spacedBy(2.dp)
-                        ) {
-                            Text(
-                                text = "Archived Photos",
-                                style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
-                                color = MaterialTheme.colorScheme.onSurface
-                            )
-                            Text(
-                                text = if (uiState.archivedCount > 0) {
-                                    "${uiState.archivedCount} archived item${if (uiState.archivedCount == 1) "" else "s"} • View, restore, or delete"
-                                } else {
-                                    "0 archived items • View or restore archived photos"
-                                },
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                        }
-                        Icon(
-                            imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowRight,
-                            contentDescription = "Open Archived Photos",
-                            tint = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    }
+                // Library quick access
+                SettingsGroup(title = "Library") {
+                    SettingsNavRow(
+                        title = "Archived Photos",
+                        subtitle = if (uiState.archivedCount > 0) {
+                            "${uiState.archivedCount} archived item${if (uiState.archivedCount == 1) "" else "s"}"
+                        } else {
+                            "View or restore archived photos"
+                        },
+                        icon = Icons.Rounded.Archive,
+                        onClick = onOpenArchived,
+                        testTag = "settings_archived_row"
+                    )
                 }
 
-                SettingsSectionCard(
-                    title = "Media Sources",
-                    icon = Icons.Rounded.PhotoLibrary
-                ) {
+                // Media Sources
+                SettingsGroup(title = "Media Sources") {
                     val monitoredFoldersSubtitle = remember(
                         uiState.settings.useMonitoredFolders,
                         uiState.settings.monitoredBucketIds,
@@ -369,7 +280,7 @@ fun SettingsScreen(
                             val names = uiState.settings.monitoredFolderNames.sorted()
                             val count = uiState.settings.monitoredBucketIds.size
                             when {
-                                count == 0 -> "No folders selected — tap to pick folders"
+                                count == 0 -> "No folders selected"
                                 names.size == 1 && names.first().contains("screenshot", ignoreCase = true) ->
                                     "Screenshots Only (${names.first()})"
                                 names.isNotEmpty() ->
@@ -378,81 +289,30 @@ fun SettingsScreen(
                                 else -> "$count folder${if (count == 1) "" else "s"} selected"
                             }
                         } else {
-                            "Choose exact folders (Screenshots, Downloads, Camera…)"
+                            "Choose specific folders to include"
                         }
                     }
 
-                    Surface(
+                    SettingsNavRow(
+                        title = "Monitored Folders",
+                        subtitle = monitoredFoldersSubtitle,
+                        icon = Icons.Rounded.FolderOpen,
                         onClick = onOpenMonitoredFolders,
-                        shape = RoundedCornerShape(12.dp),
-                        color = if (uiState.settings.useMonitoredFolders) {
-                            MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.35f)
-                        } else {
-                            MaterialTheme.colorScheme.surfaceContainer
-                        },
-                        border = BorderStroke(
-                            1.dp,
-                            if (uiState.settings.useMonitoredFolders) {
-                                MaterialTheme.colorScheme.primary.copy(alpha = 0.4f)
-                            } else {
-                                MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.7f)
-                            }
-                        ),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(vertical = 4.dp)
-                            .testTag("settings_monitored_folders_row")
-                    ) {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = 12.dp, vertical = 12.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(12.dp)
-                        ) {
-                            Icon(
-                                imageVector = Icons.Rounded.FolderOpen,
-                                contentDescription = null,
-                                tint = MaterialTheme.colorScheme.primary,
-                                modifier = Modifier.size(22.dp)
-                            )
-                            Column(
-                                modifier = Modifier.weight(1f),
-                                verticalArrangement = Arrangement.spacedBy(2.dp)
-                            ) {
-                                Text(
-                                    text = "Monitored Folders",
-                                    style = MaterialTheme.typography.bodyLarge.copy(fontWeight = FontWeight.Medium),
-                                    color = MaterialTheme.colorScheme.onSurface
-                                )
-                                Text(
-                                    text = monitoredFoldersSubtitle,
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
-                            }
-                            Icon(
-                                imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowRight,
-                                contentDescription = "Open Monitored Folders",
-                                tint = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                        }
-                    }
-
-                    Spacer(modifier = Modifier.height(6.dp))
-                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                        testTag = "settings_monitored_folders_row"
+                    )
+                    SettingsListDivider()
                     SettingsSwitchRow(
                         title = "Screenshots",
-                        subtitle = "Index images from your device Screenshots folder",
+                        subtitle = "Include your Screenshots folder",
                         icon = Icons.Rounded.Screenshot,
                         checked = uiState.settings.indexScreenshots,
                         onCheckedChange = { viewModel.setIndexScreenshots(it) },
                         testTag = "switch_source_screenshots"
                     )
-                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                    SettingsListDivider()
                     SettingsSwitchRow(
                         title = "All Photos / Camera Roll",
-                        subtitle = "Scan your entire photo library (initial indexing may take longer)",
+                        subtitle = "Include your full photo library",
                         icon = Icons.Rounded.PhotoLibrary,
                         checked = uiState.settings.indexAllPhotos,
                         onCheckedChange = { enabled ->
@@ -464,10 +324,10 @@ fun SettingsScreen(
                         },
                         testTag = "switch_source_all_photos"
                     )
-                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                    SettingsListDivider()
                     SettingsSwitchRow(
-                        title = "Videos (Smart Keyframe Indexing)",
-                        subtitle = "Extracts a single 1s keyframe for OCR plus filename, duration & date",
+                        title = "Videos",
+                        subtitle = "Index video thumbnails, duration, and dates",
                         icon = Icons.Rounded.VideoLibrary,
                         checked = uiState.settings.indexVideos,
                         onCheckedChange = { onToggleVideos(it) },
@@ -475,87 +335,98 @@ fun SettingsScreen(
                     )
                 }
 
-                SettingsSectionCard(
+                // Background Indexing
+                SettingsGroup(
                     title = "Background Indexing",
-                    icon = Icons.Rounded.Schedule,
                     modifier = Modifier.testTag("background_indexing_section")
                 ) {
                     SettingsSwitchRow(
                         title = "Auto-run in background",
                         subtitle = if (uiState.settings.autoIndexEnabled) {
-                            "Periodically scans enabled sources via WorkManager"
+                            "Automatically index new photos in the background"
                         } else {
-                            "Paused — only scans when you tap Scan Media Now"
+                            "Paused — scan manually when needed"
                         },
                         checked = uiState.settings.autoIndexEnabled,
                         onCheckedChange = { viewModel.setAutoIndex(it) },
                         testTag = "switch_auto_index"
                     )
 
-                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-                    Spacer(modifier = Modifier.height(10.dp))
+                    SettingsListDivider()
 
                     val frequencyEnabled = uiState.settings.autoIndexEnabled
-                    Text(
-                        text = "Check frequency",
-                        style = MaterialTheme.typography.titleSmall,
-                        color = if (frequencyEnabled) {
-                            MaterialTheme.colorScheme.onSurface
-                        } else {
-                            MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.6f)
-                        }
-                    )
-                    Text(
-                        text = "How often Android wakes VaultShot to index new items",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                    Spacer(modifier = Modifier.height(8.dp))
-                    FlowRow(
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalArrangement = Arrangement.spacedBy(6.dp),
-                        modifier = Modifier.fillMaxWidth()
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 16.dp, vertical = 14.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
                     ) {
-                        BackgroundIndexFrequency.entries.forEach { freq ->
-                            FilterChip(
-                                selected = uiState.settings.indexFrequency == freq,
-                                onClick = { viewModel.setIndexFrequency(freq) },
-                                enabled = frequencyEnabled,
-                                label = { Text(freq.label) },
-                                modifier = Modifier.testTag("index_freq_${freq.name.lowercase()}")
-                            )
+                        Text(
+                            text = "Check frequency",
+                            style = MaterialTheme.typography.titleMedium,
+                            color = if (frequencyEnabled) {
+                                MaterialTheme.colorScheme.onSurface
+                            } else {
+                                MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.6f)
+                            }
+                        )
+                        Text(
+                            text = "How often to check for new photos",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        Spacer(modifier = Modifier.height(6.dp))
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            BackgroundIndexFrequency.entries.forEach { freq ->
+                                val selected = uiState.settings.indexFrequency == freq
+                                FilterChip(
+                                    selected = selected,
+                                    onClick = { viewModel.setIndexFrequency(freq) },
+                                    enabled = frequencyEnabled,
+                                    label = { Text(freq.label) },
+                                    colors = FilterChipDefaults.filterChipColors(
+                                        containerColor = MaterialTheme.colorScheme.surfaceContainer,
+                                        selectedContainerColor = MaterialTheme.colorScheme.primaryContainer,
+                                        selectedLabelColor = MaterialTheme.colorScheme.onPrimaryContainer
+                                    ),
+                                    border = null,
+                                    modifier = Modifier.testTag("index_freq_${freq.name.lowercase()}")
+                                )
+                            }
                         }
                     }
 
-                    Spacer(modifier = Modifier.height(8.dp))
-                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-
+                    SettingsListDivider()
                     SettingsSwitchRow(
                         title = "Only while charging",
-                        subtitle = "Wait until your phone is plugged in before background indexing",
+                        subtitle = "Wait until your phone is plugged in before indexing",
                         icon = Icons.Rounded.BatteryChargingFull,
                         checked = uiState.settings.chargeOnlyIndexing,
                         onCheckedChange = { viewModel.setChargeOnly(it) },
                         enabled = frequencyEnabled,
                         testTag = "switch_charging_only"
                     )
-                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                    SettingsListDivider()
                     SettingsSwitchRow(
                         title = "Pause on low battery",
-                        subtitle = "Skip background indexing whenever device battery is low",
+                        subtitle = "Skip background indexing when battery is low",
                         icon = Icons.Rounded.BatterySaver,
                         checked = uiState.settings.pauseOnLowBattery,
                         onCheckedChange = { viewModel.setPauseOnLowBattery(it) },
                         enabled = frequencyEnabled,
                         testTag = "switch_pause_low_battery"
                     )
-                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                    SettingsListDivider()
 
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(vertical = 10.dp),
-                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                            .padding(horizontal = 16.dp, vertical = 14.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
                         Row(
                             modifier = Modifier.fillMaxWidth(),
@@ -565,9 +436,9 @@ fun SettingsScreen(
                             Row(
                                 modifier = Modifier
                                     .weight(1f)
-                                    .padding(end = 10.dp),
+                                    .padding(end = 12.dp),
                                 verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                horizontalArrangement = Arrangement.spacedBy(14.dp)
                             ) {
                                 Icon(
                                     imageVector = if (isBatteryUnrestricted) {
@@ -579,21 +450,21 @@ fun SettingsScreen(
                                     tint = if (isBatteryUnrestricted) {
                                         MaterialTheme.colorScheme.primary
                                     } else {
-                                        MaterialTheme.colorScheme.tertiary
+                                        MaterialTheme.colorScheme.onSurfaceVariant
                                     },
-                                    modifier = Modifier.size(20.dp)
+                                    modifier = Modifier.size(22.dp)
                                 )
-                                Column {
+                                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                                     Text(
                                         text = "Battery Restriction",
-                                        style = MaterialTheme.typography.bodyLarge,
+                                        style = MaterialTheme.typography.titleMedium,
                                         color = MaterialTheme.colorScheme.onSurface
                                     )
                                     Text(
                                         text = if (isBatteryUnrestricted) {
-                                            "Android lets VaultShot index reliably in the background"
+                                            "Unrestricted background indexing enabled"
                                         } else {
-                                            "System battery optimization may delay scheduled indexing"
+                                            "Battery optimization may delay background indexing"
                                         },
                                         style = MaterialTheme.typography.bodySmall,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant
@@ -604,17 +475,13 @@ fun SettingsScreen(
                             if (isBatteryUnrestricted) {
                                 Surface(
                                     shape = RoundedCornerShape(999.dp),
-                                    color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.7f),
-                                    border = BorderStroke(
-                                        1.dp,
-                                        MaterialTheme.colorScheme.primary.copy(alpha = 0.55f)
-                                    ),
+                                    color = MaterialTheme.colorScheme.secondaryContainer,
                                     modifier = Modifier.testTag("battery_unrestricted_badge")
                                 ) {
                                     Text(
-                                        text = "Unrestricted (Active)",
-                                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
-                                        color = MaterialTheme.colorScheme.primary,
+                                        text = "Unrestricted",
+                                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Medium),
+                                        color = MaterialTheme.colorScheme.onSecondaryContainer,
                                         modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
                                     )
                                 }
@@ -622,102 +489,105 @@ fun SettingsScreen(
                         }
 
                         if (!isBatteryUnrestricted) {
-                            OutlinedButton(
+                            FilledTonalButton(
                                 onClick = { requestIgnoreBatteryOptimizations() },
-                                shape = RoundedCornerShape(12.dp),
+                                shape = RoundedCornerShape(999.dp),
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .height(48.dp)
                                     .testTag("remove_battery_restriction_button")
                             ) {
-                                Icon(
-                                    imageVector = Icons.Rounded.BatteryAlert,
-                                    contentDescription = null,
-                                    modifier = Modifier.size(18.dp)
-                                )
-                                Spacer(modifier = Modifier.width(8.dp))
                                 Text("Remove Battery Restriction")
                             }
                         }
                     }
 
-                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                    SettingsListDivider()
                     SettingsSwitchRow(
-                        title = "Prompt Lockbox for Sensitive Items",
-                        subtitle = "Offer to lock items containing passwords, 2FA, bank, or ID info",
+                        title = "Lockbox suggestions",
+                        subtitle = "Suggest locking items with passwords, codes, or IDs",
                         icon = Icons.Rounded.Lock,
                         checked = uiState.settings.lockboxAutoPromptEnabled,
                         onCheckedChange = { viewModel.setLockboxAutoPrompt(it) },
                         testTag = "switch_lockbox_auto_prompt"
                     )
-                    Spacer(modifier = Modifier.height(8.dp))
-                    Button(
-                        onClick = { scanWithPermission() },
-                        enabled = !uiState.indexingProgress.isRunning,
-                        shape = RoundedCornerShape(14.dp),
+                    SettingsListDivider()
+                    Box(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .height(48.dp)
-                            .testTag("settings_scan_now_button")
+                            .padding(horizontal = 16.dp, vertical = 14.dp)
                     ) {
-                        Icon(
-                            imageVector = Icons.Rounded.DocumentScanner,
-                            contentDescription = null,
-                            modifier = Modifier.size(18.dp)
-                        )
-                        Spacer(modifier = Modifier.width(8.dp))
-                        Text(
-                            text = if (uiState.hasMediaPermission) {
-                                "Scan Media Now"
-                            } else {
-                                "Grant Media Access & Scan"
-                            }
-                        )
+                        Button(
+                            onClick = { scanWithPermission() },
+                            enabled = !uiState.indexingProgress.isRunning,
+                            shape = RoundedCornerShape(999.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(48.dp)
+                                .testTag("settings_scan_now_button")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.DocumentScanner,
+                                contentDescription = null,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Text(
+                                text = if (uiState.hasMediaPermission) {
+                                    "Scan Photos Now"
+                                } else {
+                                    "Grant Photo Access & Scan"
+                                }
+                            )
+                        }
                     }
                 }
 
-                SettingsSectionCard(
+                // AI Assistant
+                SettingsGroup(
                     title = "AI Assistant",
-                    icon = Icons.Rounded.AutoAwesome,
                     modifier = Modifier.testTag("settings_ai_assistant_section")
                 ) {
-                    if (uiState.isSettingsLoaded) {
-                        GuidedAiSetupWizard(
-                            settings = uiState.settings,
-                            settingsLoaded = uiState.isSettingsLoaded,
-                            onTestAndSave = { config -> viewModel.testAndSaveCloudAi(config) },
-                            onSaveOfflineOnly = { viewModel.saveOfflineOnlyAi() },
-                            onBatchSizeChanged = { viewModel.setAiIndexingBatchSize(it) }
-                        )
-                    } else {
-                        Box(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(vertical = 18.dp),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            CircularProgressIndicator(
-                                modifier = Modifier.size(22.dp),
-                                strokeWidth = 2.dp
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(16.dp)
+                    ) {
+                        if (uiState.isSettingsLoaded) {
+                            GuidedAiSetupWizard(
+                                settings = uiState.settings,
+                                settingsLoaded = uiState.isSettingsLoaded,
+                                onTestAndSave = { config -> viewModel.testAndSaveCloudAi(config) },
+                                onSaveOfflineOnly = { viewModel.saveOfflineOnlyAi() },
+                                onBatchSizeChanged = { viewModel.setAiIndexingBatchSize(it) }
                             )
+                        } else {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(vertical = 18.dp),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                CircularProgressIndicator(
+                                    modifier = Modifier.size(22.dp),
+                                    strokeWidth = 2.dp
+                                )
+                            }
                         }
                     }
 
                     if (uiState.settings.isCloudAiConfigured) {
-                        Spacer(modifier = Modifier.height(14.dp))
-                        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-                        Spacer(modifier = Modifier.height(8.dp))
-
+                        SettingsListDivider()
                         SettingsSwitchRow(
                             title = "Smart AI Indexing",
-                            subtitle = "Opt-in: sends tiny compressed thumbnails (max 384px) & OCR snippets to ${uiState.settings.aiProviderDisplayLabel} for smarter summaries & tags. Turn off anytime to stay 100% offline.",
+                            subtitle = "Sends compressed thumbnails to your AI provider for smarter search, summaries, and tags.",
                             icon = Icons.Rounded.AutoAwesome,
                             checked = uiState.settings.smartAiIndexingEnabled,
                             onCheckedChange = { viewModel.setSmartAiIndexingEnabled(it) },
                             testTag = "switch_smart_ai_indexing"
                         )
 
-                        Spacer(modifier = Modifier.height(8.dp))
+                        SettingsListDivider()
 
                         val totalCount = uiState.totalIndexedCount
                         val aiCount = uiState.aiIndexedCount.coerceAtMost(totalCount)
@@ -727,145 +597,140 @@ fun SettingsScreen(
                             0f
                         }
 
-                        Surface(
-                            shape = RoundedCornerShape(14.dp),
-                            color = MaterialTheme.colorScheme.surfaceContainer,
-                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-                            modifier = Modifier.fillMaxWidth()
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 16.dp, vertical = 14.dp),
+                            verticalArrangement = Arrangement.spacedBy(10.dp)
                         ) {
-                            Column(
-                                modifier = Modifier.padding(12.dp),
-                                verticalArrangement = Arrangement.spacedBy(8.dp)
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    text = "Indexed photos",
+                                    style = MaterialTheme.typography.titleMedium,
+                                    color = MaterialTheme.colorScheme.onSurface
+                                )
+                                Text(
+                                    text = "$aiCount / $totalCount",
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.testTag("settings_ai_indexed_progress_text")
+                                )
+                            }
+
+                            LinearProgressIndicator(
+                                progress = { progressFraction },
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(4.dp)
+                                    .clip(RoundedCornerShape(999.dp)),
+                                trackColor = MaterialTheme.colorScheme.surfaceContainerHighest
+                            )
+
+                            if (uiState.cloudAiIndexStatus.rateLimitPaused &&
+                                uiState.cloudAiIndexStatus.statusMessage.isNotBlank()
                             ) {
                                 Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.SpaceBetween,
-                                    verticalAlignment = Alignment.CenterVertically
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
                                 ) {
-                                    Text(
-                                        text = "AI Indexed: $aiCount / $totalCount",
-                                        style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
-                                        color = MaterialTheme.colorScheme.onSurface,
-                                        modifier = Modifier.testTag("settings_ai_indexed_progress_text")
+                                    Icon(
+                                        imageVector = Icons.Rounded.WarningAmber,
+                                        contentDescription = null,
+                                        tint = MaterialTheme.colorScheme.tertiary,
+                                        modifier = Modifier.size(16.dp)
                                     )
-                                    if (uiState.cloudAiIndexStatus.isRunning) {
-                                        Text(
-                                            text = "Running…",
-                                            style = MaterialTheme.typography.labelSmall,
-                                            color = MaterialTheme.colorScheme.primary
-                                        )
-                                    } else if (totalCount > 0 && uiState.unindexedAiCount == 0) {
-                                        Text(
-                                            text = "Complete",
-                                            style = MaterialTheme.typography.labelSmall,
-                                            color = MaterialTheme.colorScheme.primary
-                                        )
-                                    }
+                                    Text(
+                                        text = uiState.cloudAiIndexStatus.statusMessage,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.tertiary
+                                    )
                                 }
+                            }
 
-                                LinearProgressIndicator(
-                                    progress = { progressFraction },
+                            if (!uiState.cloudAiIndexStatus.isRunning &&
+                                uiState.cloudAiIndexStatus.skippedCount > 0 &&
+                                uiState.cloudAiIndexStatus.statusMessage.isNotBlank()
+                            ) {
+                                Text(
+                                    text = uiState.cloudAiIndexStatus.statusMessage,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+
+                            uiState.cloudAiIndexStatus.errorMessage?.let { err ->
+                                Text(
+                                    text = err,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.error
+                                )
+                            }
+
+                            if (uiState.cloudAiIndexStatus.isRunning) {
+                                FilledTonalButton(
+                                    onClick = { viewModel.cancelCloudAiIndexing() },
+                                    shape = RoundedCornerShape(999.dp),
                                     modifier = Modifier
                                         .fillMaxWidth()
-                                        .height(6.dp)
-                                        .clip(RoundedCornerShape(4.dp))
-                                )
-
-                                if (uiState.cloudAiIndexStatus.statusMessage.isNotBlank()) {
-                                    Row(
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(6.dp)
-                                    ) {
-                                        if (uiState.cloudAiIndexStatus.rateLimitPaused) {
-                                            Icon(
-                                                imageVector = Icons.Rounded.WarningAmber,
-                                                contentDescription = null,
-                                                tint = MaterialTheme.colorScheme.tertiary,
-                                                modifier = Modifier.size(16.dp)
-                                            )
-                                        }
-                                        Text(
-                                            text = uiState.cloudAiIndexStatus.statusMessage,
-                                            style = MaterialTheme.typography.bodySmall,
-                                            color = if (uiState.cloudAiIndexStatus.rateLimitPaused) {
-                                                MaterialTheme.colorScheme.tertiary
-                                            } else {
-                                                MaterialTheme.colorScheme.onSurfaceVariant
-                                            }
-                                        )
-                                    }
+                                        .height(48.dp)
+                                        .testTag("settings_pause_cloud_ai_index_button")
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Pause,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                    Text("Pause Indexing")
                                 }
-
-                                uiState.cloudAiIndexStatus.errorMessage?.let { err ->
+                            } else {
+                                FilledTonalButton(
+                                    onClick = { viewModel.startCloudAiIndexing() },
+                                    enabled = uiState.unindexedAiCount > 0,
+                                    shape = RoundedCornerShape(999.dp),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .height(48.dp)
+                                        .testTag("settings_index_unindexed_ai_button")
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.PlayArrow,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                    Spacer(modifier = Modifier.width(6.dp))
                                     Text(
-                                        text = err,
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = MaterialTheme.colorScheme.error
+                                        text = when {
+                                            uiState.unindexedAiCount == 0 && totalCount > 0 ->
+                                                "All Photos Indexed"
+                                            uiState.cloudAiIndexStatus.rateLimitPaused ->
+                                                "Resume Indexing (${uiState.unindexedAiCount} left)"
+                                            else ->
+                                                "Index Remaining Photos (${uiState.unindexedAiCount})"
+                                        }
                                     )
                                 }
 
-                                if (uiState.cloudAiIndexStatus.isRunning) {
-                                    OutlinedButton(
-                                        onClick = { viewModel.cancelCloudAiIndexing() },
-                                        shape = RoundedCornerShape(12.dp),
+                                if (totalCount > 0) {
+                                    TextButton(
+                                        onClick = { showReindexAllConfirm = true },
+                                        shape = RoundedCornerShape(999.dp),
                                         modifier = Modifier
                                             .fillMaxWidth()
                                             .height(48.dp)
-                                            .testTag("settings_pause_cloud_ai_index_button")
+                                            .testTag("settings_reindex_all_ai_button")
                                     ) {
                                         Icon(
-                                            imageVector = Icons.Rounded.Pause,
+                                            imageVector = Icons.Rounded.Refresh,
                                             contentDescription = null,
                                             modifier = Modifier.size(18.dp)
                                         )
                                         Spacer(modifier = Modifier.width(6.dp))
-                                        Text("Pause / Cancel Indexing")
-                                    }
-                                } else {
-                                    FilledTonalButton(
-                                        onClick = { viewModel.startCloudAiIndexing() },
-                                        enabled = uiState.unindexedAiCount > 0,
-                                        shape = RoundedCornerShape(12.dp),
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .height(48.dp)
-                                            .testTag("settings_index_unindexed_ai_button")
-                                    ) {
-                                        Icon(
-                                            imageVector = Icons.Rounded.PlayArrow,
-                                            contentDescription = null,
-                                            modifier = Modifier.size(18.dp)
-                                        )
-                                        Spacer(modifier = Modifier.width(6.dp))
-                                        Text(
-                                            text = when {
-                                                uiState.unindexedAiCount == 0 && totalCount > 0 ->
-                                                    "All Photos AI Indexed"
-                                                uiState.cloudAiIndexStatus.rateLimitPaused ->
-                                                    "Resume AI Indexing (${uiState.unindexedAiCount} left)"
-                                                else ->
-                                                    "Index Unindexed Photos with AI (${uiState.unindexedAiCount})"
-                                            }
-                                        )
-                                    }
-
-                                    if (totalCount > 0) {
-                                        OutlinedButton(
-                                            onClick = { showReindexAllConfirm = true },
-                                            shape = RoundedCornerShape(12.dp),
-                                            modifier = Modifier
-                                                .fillMaxWidth()
-                                                .height(48.dp)
-                                                .testTag("settings_reindex_all_ai_button")
-                                        ) {
-                                            Icon(
-                                                imageVector = Icons.Rounded.Refresh,
-                                                contentDescription = null,
-                                                modifier = Modifier.size(18.dp)
-                                            )
-                                            Spacer(modifier = Modifier.width(6.dp))
-                                            Text("Re-index All Photos")
-                                        }
+                                        Text("Re-index All Photos")
                                     }
                                 }
                             }
@@ -873,241 +738,182 @@ fun SettingsScreen(
                     }
                 }
 
-                SettingsSectionCard(
-                    title = "Translation",
-                    icon = Icons.Rounded.Translate
-                ) {
+                // Translation
+                SettingsGroup(title = "Translation") {
                     val count = uiState.installedTranslateLanguagesCount
                     val mb = count * 30
                     val summaryLine = if (count > 0) {
                         "$count offline pack${if (count == 1) "" else "s"} installed • ~$mb MB"
                     } else {
-                        "0 offline packs installed • ~30 MB per pack"
+                        "Download language packs for offline translation"
                     }
 
-                    Text(
-                        text = "Translation Engine",
-                        style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
-                        color = MaterialTheme.colorScheme.onSurface
-                    )
-                    Spacer(modifier = Modifier.height(8.dp))
-
-                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        TranslationEngineMode.entries.forEach { engineMode ->
-                            val isSelected = uiState.settings.translationEngineMode == engineMode
-                            Surface(
-                                onClick = { viewModel.setTranslationEngineMode(engineMode) },
-                                shape = RoundedCornerShape(14.dp),
-                                color = if (isSelected) {
-                                    MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f)
-                                } else {
-                                    MaterialTheme.colorScheme.surfaceContainer
-                                },
-                                border = BorderStroke(
-                                    width = if (isSelected) 1.5.dp else 1.dp,
-                                    color = if (isSelected) {
-                                        MaterialTheme.colorScheme.primary
-                                    } else {
-                                        MaterialTheme.colorScheme.outlineVariant
-                                    }
-                                ),
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .testTag("translation_engine_${engineMode.name.lowercase()}")
-                            ) {
-                                Row(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .padding(horizontal = 12.dp, vertical = 10.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                                ) {
-                                    RadioButton(
-                                        selected = isSelected,
-                                        onClick = { viewModel.setTranslationEngineMode(engineMode) }
-                                    )
-                                    Column(modifier = Modifier.weight(1f)) {
-                                        Text(
-                                            text = engineMode.label,
-                                            style = MaterialTheme.typography.bodyMedium.copy(
-                                                fontWeight = FontWeight.SemiBold
-                                            ),
-                                            color = MaterialTheme.colorScheme.onSurface
-                                        )
-                                        Text(
-                                            text = engineMode.subtitle,
-                                            style = MaterialTheme.typography.bodySmall,
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                                        )
-                                    }
-                                }
-                            }
-                        }
-                    }
-
-                    Spacer(modifier = Modifier.height(14.dp))
-                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-                    Spacer(modifier = Modifier.height(12.dp))
-
-                    Text(
-                        text = "Manage offline ML Kit language packs for airplane mode or on-device translation. Zero packs are bundled inside the APK.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                    Spacer(modifier = Modifier.height(12.dp))
-                    Surface(
-                        onClick = onOpenTranslationLanguages,
-                        shape = RoundedCornerShape(14.dp),
-                        color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.55f),
-                        border = BorderStroke(
-                            1.dp,
-                            MaterialTheme.colorScheme.secondary.copy(alpha = 0.4f)
-                        ),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .testTag("open_translation_languages_button")
-                    ) {
+                    TranslationEngineMode.entries.forEachIndexed { index, engineMode ->
+                        if (index > 0) SettingsListDivider()
+                        val isSelected = uiState.settings.translationEngineMode == engineMode
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .padding(horizontal = 14.dp, vertical = 12.dp),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Row(
-                                modifier = Modifier.weight(1f),
-                                horizontalArrangement = Arrangement.spacedBy(10.dp),
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Rounded.Translate,
-                                    contentDescription = null,
-                                    tint = MaterialTheme.colorScheme.secondary,
-                                    modifier = Modifier.size(20.dp)
-                                )
-                                Column {
-                                    Text(
-                                        text = "Offline Language Packs (ML Kit)",
-                                        style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
-                                        color = MaterialTheme.colorScheme.onSurface
-                                    )
-                                    Text(
-                                        text = summaryLine,
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                                    )
-                                }
-                            }
-                            Icon(
-                                imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowRight,
-                                contentDescription = "Open Translation Languages",
-                                tint = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                        }
-                    }
-                }
-
-                SettingsSectionCard(
-                    title = "Deadlines & Expired Items",
-                    icon = Icons.Rounded.DeleteSweep
-                ) {
-                    Text(
-                        text = "Default Reminder Lead Time",
-                        style = MaterialTheme.typography.titleSmall
-                    )
-                    Spacer(modifier = Modifier.height(6.dp))
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        listOf(24, 48).forEach { hours ->
-                            FilterChip(
-                                selected = uiState.settings.defaultReminderLeadHours == hours,
-                                onClick = { viewModel.setDefaultReminderLeadHours(hours) },
-                                label = { Text("$hours hours before") }
-                            )
-                        }
-                    }
-
-                    Spacer(modifier = Modifier.height(10.dp))
-                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-                    Spacer(modifier = Modifier.height(10.dp))
-
-                    Text(
-                        text = "When Screenshots Expire",
-                        style = MaterialTheme.typography.titleSmall
-                    )
-                    Spacer(modifier = Modifier.height(4.dp))
-                    ExpiredHandlingMode.entries.forEach { mode ->
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(vertical = 2.dp),
-                            verticalAlignment = Alignment.CenterVertically
+                                .defaultMinSize(minHeight = 64.dp)
+                                .clickable { viewModel.setTranslationEngineMode(engineMode) }
+                                .padding(horizontal = 16.dp, vertical = 12.dp)
+                                .testTag("translation_engine_${engineMode.name.lowercase()}"),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(12.dp)
                         ) {
                             RadioButton(
-                                selected = uiState.settings.expiredHandlingMode == mode,
-                                onClick = { viewModel.setExpiredHandlingMode(mode) },
-                                modifier = Modifier.testTag("expired_mode_${mode.name.lowercase()}")
+                                selected = isSelected,
+                                onClick = { viewModel.setTranslationEngineMode(engineMode) }
                             )
-                            Column(modifier = Modifier.padding(start = 6.dp)) {
+                            Column(
+                                modifier = Modifier.weight(1f),
+                                verticalArrangement = Arrangement.spacedBy(2.dp)
+                            ) {
                                 Text(
-                                    text = mode.label,
-                                    style = MaterialTheme.typography.bodyMedium
+                                    text = engineMode.label,
+                                    style = MaterialTheme.typography.titleMedium,
+                                    color = MaterialTheme.colorScheme.onSurface
                                 )
                                 Text(
-                                    text = mode.description,
+                                    text = engineMode.subtitle,
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
                             }
                         }
                     }
+
+                    SettingsListDivider()
+                    SettingsNavRow(
+                        title = "Offline Language Packs",
+                        subtitle = summaryLine,
+                        icon = Icons.Rounded.Translate,
+                        onClick = onOpenTranslationLanguages,
+                        testTag = "open_translation_languages_button"
+                    )
                 }
 
-                SettingsSectionCard(
-                    title = "Appearance",
-                    icon = Icons.Rounded.Palette
-                ) {
+                // Deadlines & Expired Items
+                SettingsGroup(title = "Deadlines & Expired Items") {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 16.dp, vertical = 14.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Text(
+                            text = "Default Reminder Lead Time",
+                            style = MaterialTheme.typography.titleMedium,
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            listOf(24, 48).forEach { hours ->
+                                FilterChip(
+                                    selected = uiState.settings.defaultReminderLeadHours == hours,
+                                    onClick = { viewModel.setDefaultReminderLeadHours(hours) },
+                                    label = { Text("$hours hours before") },
+                                    colors = FilterChipDefaults.filterChipColors(
+                                        containerColor = MaterialTheme.colorScheme.surfaceContainer,
+                                        selectedContainerColor = MaterialTheme.colorScheme.primaryContainer,
+                                        selectedLabelColor = MaterialTheme.colorScheme.onPrimaryContainer
+                                    ),
+                                    border = null
+                                )
+                            }
+                        }
+                    }
+
+                    SettingsListDivider()
+
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(top = 14.dp, bottom = 6.dp)
+                    ) {
+                        Text(
+                            text = "When Items Expire",
+                            style = MaterialTheme.typography.titleMedium,
+                            color = MaterialTheme.colorScheme.onSurface,
+                            modifier = Modifier.padding(horizontal = 16.dp, vertical = 2.dp)
+                        )
+                        ExpiredHandlingMode.entries.forEach { mode ->
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .defaultMinSize(minHeight = 56.dp)
+                                    .clickable { viewModel.setExpiredHandlingMode(mode) }
+                                    .padding(horizontal = 16.dp, vertical = 8.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(12.dp)
+                            ) {
+                                RadioButton(
+                                    selected = uiState.settings.expiredHandlingMode == mode,
+                                    onClick = { viewModel.setExpiredHandlingMode(mode) },
+                                    modifier = Modifier.testTag("expired_mode_${mode.name.lowercase()}")
+                                )
+                                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                    Text(
+                                        text = mode.label,
+                                        style = MaterialTheme.typography.titleMedium,
+                                        color = MaterialTheme.colorScheme.onSurface
+                                    )
+                                    Text(
+                                        text = mode.description,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // Appearance
+                SettingsGroup(title = "Appearance") {
                     SettingsSwitchRow(
                         title = "Dark Mode",
-                        subtitle = "Crisp Obsidian Vault dark theme",
+                        subtitle = "Use dark theme",
                         icon = Icons.Rounded.DarkMode,
                         checked = uiState.settings.darkModeEnabled,
                         onCheckedChange = { viewModel.setDarkMode(it) },
                         testTag = "switch_dark_mode"
                     )
                     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-                        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                        SettingsListDivider()
                         SettingsSwitchRow(
-                            title = "Dynamic Color (Material You)",
-                            subtitle = "Adapt VaultShot accents to your device wallpaper",
+                            title = "Dynamic Color",
+                            subtitle = "Match app accents to your device wallpaper",
                             checked = uiState.settings.dynamicColorEnabled,
                             onCheckedChange = { viewModel.setDynamicColor(it) },
                             testTag = "switch_dynamic_color"
                         )
                     }
-                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                    SettingsListDivider()
                     SettingsSwitchRow(
                         title = "Floating Bottom Bar",
-                        subtitle = "Float the navigation bar as a compact pill over your gallery",
+                        subtitle = "Float the navigation bar as a pill over your gallery",
                         checked = uiState.settings.floatingBottomBarEnabled,
                         onCheckedChange = { viewModel.setFloatingBottomBarEnabled(it) },
                         testTag = "switch_floating_bottom_bar"
                     )
                 }
 
-                SettingsSectionCard(
+                // About & Updates
+                SettingsGroup(
                     title = "About & Updates",
-                    icon = Icons.Rounded.SystemUpdate,
                     modifier = Modifier.testTag("settings_about_updates_section")
                 ) {
                     Row(
-                        modifier = Modifier.fillMaxWidth(),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 16.dp, vertical = 14.dp),
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                             Text(
                                 text = "Installed Version",
-                                style = MaterialTheme.typography.titleSmall,
+                                style = MaterialTheme.typography.titleMedium,
                                 color = MaterialTheme.colorScheme.onSurface
                             )
                             Text(
@@ -1118,16 +924,12 @@ fun SettingsScreen(
                         }
                         Surface(
                             shape = RoundedCornerShape(999.dp),
-                            color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.65f),
-                            border = BorderStroke(
-                                1.dp,
-                                MaterialTheme.colorScheme.primary.copy(alpha = 0.45f)
-                            )
+                            color = MaterialTheme.colorScheme.secondaryContainer
                         ) {
                             Text(
                                 text = "v${BuildConfig.VERSION_NAME}",
-                                style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
-                                color = MaterialTheme.colorScheme.primary,
+                                style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Medium),
+                                color = MaterialTheme.colorScheme.onSecondaryContainer,
                                 modifier = Modifier
                                     .padding(horizontal = 12.dp, vertical = 5.dp)
                                     .testTag("settings_installed_version_badge")
@@ -1135,15 +937,14 @@ fun SettingsScreen(
                         }
                     }
 
-                    Spacer(modifier = Modifier.height(8.dp))
-                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                    SettingsListDivider()
 
                     SettingsSwitchRow(
                         title = "Automatically check for updates",
                         subtitle = if (uiState.settings.autoCheckUpdates) {
-                            "Checks GitHub Releases on launch for newer VaultShot versions"
+                            "Check for new versions when you open VaultShot"
                         } else {
-                            "Off — VaultShot makes zero network requests to GitHub"
+                            "Off — only check when you tap below"
                         },
                         icon = Icons.Rounded.Update,
                         checked = uiState.settings.autoCheckUpdates,
@@ -1151,44 +952,61 @@ fun SettingsScreen(
                         testTag = "switch_auto_check_updates"
                     )
 
-                    if (uiState.settings.skippedUpdateVersion.isNotBlank()) {
-                        Text(
-                            text = "Skipped auto-prompt for v${uiState.settings.skippedUpdateVersion} (manual checks still show it)",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.padding(bottom = 8.dp)
-                        )
-                    } else {
-                        Spacer(modifier = Modifier.height(8.dp))
-                    }
+                    SettingsListDivider()
 
-                    FilledTonalButton(
-                        onClick = { viewModel.checkForUpdatesManually() },
-                        enabled = !uiState.isCheckingForUpdates,
-                        shape = RoundedCornerShape(14.dp),
+                    Column(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .height(48.dp)
-                            .testTag("settings_check_updates_button")
+                            .padding(horizontal = 16.dp, vertical = 14.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        if (uiState.isCheckingForUpdates) {
-                            CircularProgressIndicator(
-                                modifier = Modifier.size(18.dp),
-                                strokeWidth = 2.dp
+                        if (uiState.settings.skippedUpdateVersion.isNotBlank()) {
+                            Text(
+                                text = "Skipped update prompt for v${uiState.settings.skippedUpdateVersion}",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
-                            Spacer(modifier = Modifier.width(8.dp))
-                            Text("Checking GitHub Releases…")
-                        } else {
-                            Icon(
-                                imageVector = Icons.Rounded.SystemUpdate,
-                                contentDescription = null,
-                                modifier = Modifier.size(18.dp)
-                            )
-                            Spacer(modifier = Modifier.width(8.dp))
-                            Text("Check for Updates (v${BuildConfig.VERSION_NAME})")
+                        }
+
+                        FilledTonalButton(
+                            onClick = { viewModel.checkForUpdatesManually() },
+                            enabled = !uiState.isCheckingForUpdates,
+                            shape = RoundedCornerShape(999.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(48.dp)
+                                .testTag("settings_check_updates_button")
+                        ) {
+                            if (uiState.isCheckingForUpdates) {
+                                CircularProgressIndicator(
+                                    modifier = Modifier.size(18.dp),
+                                    strokeWidth = 2.dp
+                                )
+                                Spacer(modifier = Modifier.width(8.dp))
+                                Text("Checking for updates…")
+                            } else {
+                                Icon(
+                                    imageVector = Icons.Rounded.SystemUpdate,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                                Spacer(modifier = Modifier.width(8.dp))
+                                Text("Check for Updates")
+                            }
                         }
                     }
                 }
+
+                // Subtle library stats footer at the very bottom
+                Text(
+                    text = "${uiState.totalIndexedCount} photos • ${uiState.archivedCount} archived • Last scan ${DateFormatters.formatTimestamp(uiState.settings.lastScanMillis)}",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    textAlign = TextAlign.Center,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 4.dp)
+                )
 
                 Spacer(modifier = Modifier.height(18.dp + com.example.ui.navigation.LocalBottomNavContentPadding.current))
             }
@@ -1205,10 +1023,10 @@ fun SettingsScreen(
     if (showAllPhotosWarning) {
         AlertDialog(
             onDismissRequest = { showAllPhotosWarning = false },
-            title = { Text("Index All Photos?") },
+            title = { Text("Include All Photos?") },
             text = {
                 Text(
-                    "Scanning your entire Camera Roll runs 100% on-device, so initial indexing may take longer if you have thousands of photos. Consider enabling \"Index Only While Charging\" to save battery."
+                    "Scanning your full photo library runs on-device, so the first scan may take a bit longer if you have thousands of photos. You can turn on \"Only while charging\" to save battery."
                 )
             },
             confirmButton = {
@@ -1228,7 +1046,7 @@ fun SettingsScreen(
                     },
                     modifier = Modifier.testTag("confirm_enable_all_photos_button")
                 ) {
-                    Text("Enable All Photos")
+                    Text("Include All Photos")
                 }
             },
             dismissButton = {
@@ -1245,7 +1063,7 @@ fun SettingsScreen(
             title = { Text("Re-index All Photos?") },
             text = {
                 Text(
-                    "This will clear existing AI summaries, tags, dynamic categories, and stale deadline flags across your gallery, then run a fresh Smart AI Indexing pass using ${uiState.settings.aiProviderDisplayLabel} (${uiState.settings.effectiveIndexingModel})."
+                    "This clears existing AI summaries, tags, categories, and outdated deadline flags, then runs a fresh pass using ${uiState.settings.aiProviderDisplayLabel}."
                 )
             },
             confirmButton = {
@@ -1269,38 +1087,86 @@ fun SettingsScreen(
 }
 
 @Composable
-private fun SettingsSectionCard(
+private fun SettingsGroup(
     title: String,
-    icon: ImageVector,
     modifier: Modifier = Modifier,
     content: @Composable ColumnScope.() -> Unit
 ) {
-    Surface(
-        shape = RoundedCornerShape(20.dp),
-        color = MaterialTheme.colorScheme.surfaceContainerLow,
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.7f)),
-        modifier = modifier.fillMaxWidth()
+    Column(
+        modifier = modifier.fillMaxWidth(),
+        verticalArrangement = Arrangement.spacedBy(8.dp)
     ) {
-        Column(modifier = Modifier.padding(16.dp)) {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                Icon(
-                    imageVector = icon,
-                    contentDescription = null,
-                    tint = MaterialTheme.colorScheme.primary,
-                    modifier = Modifier.size(20.dp)
-                )
-                Text(
-                    text = title,
-                    style = MaterialTheme.typography.titleMedium,
-                    color = MaterialTheme.colorScheme.onSurface
-                )
-            }
-            Spacer(modifier = Modifier.height(12.dp))
-            content()
+        Text(
+            text = title,
+            style = MaterialTheme.typography.labelLarge,
+            color = MaterialTheme.colorScheme.primary,
+            modifier = Modifier.padding(horizontal = 12.dp)
+        )
+        Surface(
+            shape = RoundedCornerShape(20.dp),
+            color = MaterialTheme.colorScheme.surfaceContainerLow,
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Column(
+                modifier = Modifier.fillMaxWidth(),
+                content = content
+            )
         }
+    }
+}
+
+@Composable
+private fun SettingsListDivider() {
+    HorizontalDivider(
+        color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f),
+        modifier = Modifier.padding(horizontal = 16.dp)
+    )
+}
+
+@Composable
+private fun SettingsNavRow(
+    title: String,
+    subtitle: String,
+    icon: ImageVector,
+    onClick: () -> Unit,
+    testTag: String
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .defaultMinSize(minHeight = 64.dp)
+            .clickable(onClick = onClick)
+            .padding(horizontal = 16.dp, vertical = 14.dp)
+            .testTag(testTag),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(14.dp)
+    ) {
+        Icon(
+            imageVector = icon,
+            contentDescription = null,
+            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.size(22.dp)
+        )
+        Column(
+            modifier = Modifier.weight(1f),
+            verticalArrangement = Arrangement.spacedBy(2.dp)
+        ) {
+            Text(
+                text = title,
+                style = MaterialTheme.typography.titleMedium,
+                color = MaterialTheme.colorScheme.onSurface
+            )
+            Text(
+                text = subtitle,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+        }
+        Icon(
+            imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowRight,
+            contentDescription = title,
+            tint = MaterialTheme.colorScheme.onSurfaceVariant
+        )
     }
 }
 
@@ -1317,7 +1183,9 @@ private fun SettingsSwitchRow(
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(vertical = 8.dp),
+            .defaultMinSize(minHeight = 64.dp)
+            .clickable(enabled = enabled) { onCheckedChange(!checked) }
+            .padding(horizontal = 16.dp, vertical = 12.dp),
         horizontalArrangement = Arrangement.SpaceBetween,
         verticalAlignment = Alignment.CenterVertically
     ) {
@@ -1326,7 +1194,7 @@ private fun SettingsSwitchRow(
                 .weight(1f)
                 .padding(end = 12.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(10.dp)
+            horizontalArrangement = Arrangement.spacedBy(14.dp)
         ) {
             if (icon != null) {
                 Icon(
@@ -1337,13 +1205,13 @@ private fun SettingsSwitchRow(
                     } else {
                         MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.45f)
                     },
-                    modifier = Modifier.size(20.dp)
+                    modifier = Modifier.size(22.dp)
                 )
             }
-            Column {
+            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                 Text(
                     text = title,
-                    style = MaterialTheme.typography.bodyLarge,
+                    style = MaterialTheme.typography.titleMedium,
                     color = if (enabled) {
                         MaterialTheme.colorScheme.onSurface
                     } else {

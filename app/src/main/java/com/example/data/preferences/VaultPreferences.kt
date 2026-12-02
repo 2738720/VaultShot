@@ -20,7 +20,7 @@ private val Context.vaultDataStore: DataStore<Preferences> by preferencesDataSto
 enum class ExpiredHandlingMode(val label: String, val description: String) {
     KEEP("Keep in Vault", "Leave expired items visible in the Expiring tab"),
     AUTO_ARCHIVE("Auto-Archive", "Move expired screenshots out of the main grid"),
-    AUTO_DELETE("Auto-Delete", "Remove expired screenshots from VaultShot index")
+    AUTO_DELETE("Auto-Delete", "Automatically delete expired screenshots")
 }
 
 enum class VaultGridLayout(
@@ -43,27 +43,27 @@ enum class BackgroundIndexFrequency(val minutes: Long, val label: String) {
 
 enum class TranslationEngineMode(val label: String, val subtitle: String) {
     AUTO(
-        label = "Auto (AI if connected, Offline fallback)",
-        subtitle = "Translates text with your fast AI model when online; falls back to offline ML Kit automatically"
+        label = "Auto (AI when online, offline fallback)",
+        subtitle = "Uses your connected AI provider when online and falls back to offline translation"
     ),
     ON_DEVICE_ONLY(
-        label = "On-Device Only (ML Kit)",
-        subtitle = "Always translates 100% offline using downloaded ML Kit language packs"
+        label = "On-Device Only",
+        subtitle = "Always translate offline using downloaded language packs"
     )
 }
 
 enum class AiProviderMode(val title: String, val subtitle: String) {
     GEMINI(
-        title = "Free Google Gemini (Recommended — No credit card)",
-        subtitle = "Fast free tier with vision summaries & Ask AI"
+        title = "Free Google Gemini (Recommended)",
+        subtitle = "Fast free tier with smart summaries and Ask AI"
     ),
     OTHER_PROVIDER(
         title = "Other Provider (OpenAI / Claude / OpenRouter)",
-        subtitle = "Bring your own key for OpenAI, Anthropic, or OpenRouter"
+        subtitle = "Use your own API key for OpenAI, Anthropic, or OpenRouter"
     ),
     OFFLINE_ONLY(
-        title = "100% Offline Only (Basic ML Kit)",
-        subtitle = "Zero cloud calls — on-device OCR, labels & FTS search"
+        title = "Offline Only",
+        subtitle = "No cloud calls — basic on-device search only"
     )
 }
 

@@ -136,12 +136,18 @@ class VaultViewModel(
                 val wasActive = lastState == WorkInfo.State.ENQUEUED || lastState == WorkInfo.State.RUNNING
                 val failedNow = status.workState == WorkInfo.State.FAILED &&
                     (wasActive || status.workId != lastWorkId)
+                val succeededWithSkips = status.workState == WorkInfo.State.SUCCEEDED &&
+                    wasActive &&
+                    status.skippedCount > 0 &&
+                    status.statusMessage.isNotBlank()
                 lastWorkId = status.workId
                 lastState = status.workState
 
                 if (failedNow) {
                     val err = status.errorMessage?.takeIf { it.isNotBlank() } ?: "Smart AI Indexing failed"
                     snackbarMessage.value = "AI Indexing error: $err"
+                } else if (succeededWithSkips) {
+                    snackbarMessage.value = status.statusMessage
                 }
             }
         }

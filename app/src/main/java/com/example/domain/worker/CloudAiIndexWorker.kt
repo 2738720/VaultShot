@@ -44,6 +44,7 @@ data class CloudAiIndexStatus(
     val isRunning: Boolean = false,
     val indexedCount: Int = 0,
     val totalCount: Int = 0,
+    val skippedCount: Int = 0,
     val statusMessage: String = "",
     val rateLimitPaused: Boolean = false,
     val errorMessage: String? = null
@@ -57,6 +58,7 @@ object CloudAiIndexManager {
 
     const val KEY_INDEXED_COUNT = "indexed_count"
     const val KEY_TOTAL_COUNT = "total_count"
+    const val KEY_SKIPPED_COUNT = "skipped_count"
     const val KEY_STATUS_MESSAGE = "status_message"
     const val KEY_RATE_LIMIT_PAUSED = "rate_limit_paused"
     const val KEY_ERROR = "error"
@@ -144,6 +146,7 @@ object CloudAiIndexManager {
                             isRunning = false,
                             indexedCount = latest.outputData.getInt(KEY_INDEXED_COUNT, 0),
                             totalCount = latest.outputData.getInt(KEY_TOTAL_COUNT, 0),
+                            skippedCount = latest.outputData.getInt(KEY_SKIPPED_COUNT, 0),
                             statusMessage = msg,
                             rateLimitPaused = rateLimited,
                             errorMessage = err
@@ -198,7 +201,8 @@ class CloudAiIndexWorker(
 
             var activeBatchSize = config.effectiveIndexingBatchSize
             var lastConfigSignature = configSignature(config)
-            val skippedIds = mutableSetOf<Long>()
+            val skippedParseIds = mutableSetOf<Long>()
+            var safetySkippedCount = 0
 
             publishProgress(
                 indexed = currentIndexed,
@@ -225,9 +229,9 @@ class CloudAiIndexWorker(
                     lastConfigSignature = liveSignature
                 }
 
-                val candidates = dao.getUnindexedActiveBatch(activeBatchSize + skippedIds.size)
+                val candidates = dao.getUnindexedActiveBatch(activeBatchSize + skippedParseIds.size)
                 val fetchedBatch = candidates
-                    .filterNot { it.id in skippedIds }
+                    .filterNot { it.id in skippedParseIds }
                     .take(activeBatchSize)
                 if (fetchedBatch.isEmpty()) {
                     break
@@ -316,6 +320,108 @@ class CloudAiIndexWorker(
                         continue
                     }
 
+                    if (isContentPolicyOrSafetyError(error)) {
+                        if (currentBatch.size > 1) {
+                            Log.w(
+                                TAG,
+                                "Batch of ${currentBatch.size} hit provider safety/content-policy filter; falling back to 1-by-1 indexing: ${error.message}"
+                            )
+                            publishProgress(
+                                indexed = currentIndexed,
+                                total = totalActive,
+                                message = "Provider filter hit — checking ${currentBatch.size} photos individually…"
+                            )
+                            for ((entity, input) in currentBatch.zip(currentInputs)) {
+                                if (isStopped) break
+                                val singleInput = listOf(input.copy(index = 0))
+                                val singleResult = executeWithRateLimitBackoff(
+                                    cloudAiClient = cloudAiClient,
+                                    config = liveConfig,
+                                    inputs = singleInput,
+                                    currentIndexed = currentIndexed,
+                                    totalActive = totalActive
+                                )
+                                if (singleResult == null) {
+                                    return@withContext Result.success(
+                                        Data.Builder()
+                                            .putInt(CloudAiIndexManager.KEY_INDEXED_COUNT, currentIndexed)
+                                            .putInt(CloudAiIndexManager.KEY_TOTAL_COUNT, totalActive)
+                                            .putInt(CloudAiIndexManager.KEY_SKIPPED_COUNT, safetySkippedCount)
+                                            .putBoolean(CloudAiIndexManager.KEY_RATE_LIMIT_PAUSED, true)
+                                            .putString(
+                                                CloudAiIndexManager.KEY_STATUS_MESSAGE,
+                                                CloudAiIndexManager.RATE_LIMIT_MESSAGE
+                                            )
+                                            .build()
+                                    )
+                                }
+                                val singleError = singleResult.exceptionOrNull()
+                                when {
+                                    singleError == null -> {
+                                        repo.applyCloudAiBatchResults(listOf(entity), singleResult.getOrThrow())
+                                        currentIndexed = dao.observeAiIndexedCount().first()
+                                        publishProgress(
+                                            indexed = currentIndexed,
+                                            total = totalActive,
+                                            message = "AI Indexed: $currentIndexed / $totalActive"
+                                        )
+                                    }
+                                    isContentPolicyOrSafetyError(singleError) -> {
+                                        Log.w(
+                                            TAG,
+                                            "Photo id=${entity.id} blocked by provider safety filter; keeping on-device metadata and marking indexed."
+                                        )
+                                        dao.markAiIndexed(entity.id)
+                                        safetySkippedCount++
+                                        currentIndexed = dao.observeAiIndexedCount().first()
+                                        publishProgress(
+                                            indexed = currentIndexed,
+                                            total = totalActive,
+                                            message = "AI Indexed: $currentIndexed / $totalActive"
+                                        )
+                                    }
+                                    isMalformedJsonError(singleError) -> {
+                                        Log.w(
+                                            TAG,
+                                            "Skipping photo id=${entity.id} after malformed JSON in 1-by-1 safety fallback: ${singleError.message}"
+                                        )
+                                        skippedParseIds.add(entity.id)
+                                    }
+                                    else -> {
+                                        val errText = singleError.message?.takeIf { it.isNotBlank() }
+                                            ?: singleError::class.java.simpleName
+                                        Log.w(TAG, "Cloud AI 1-by-1 safety fallback failed: $errText", singleError)
+                                        return@withContext Result.failure(
+                                            workDataOf(
+                                                CloudAiIndexManager.KEY_ERROR to errText,
+                                                CloudAiIndexManager.KEY_INDEXED_COUNT to currentIndexed,
+                                                CloudAiIndexManager.KEY_TOTAL_COUNT to totalActive,
+                                                CloudAiIndexManager.KEY_SKIPPED_COUNT to safetySkippedCount
+                                            )
+                                        )
+                                    }
+                                }
+                                delay(400L)
+                            }
+                        } else {
+                            val blockedItem = currentBatch.first()
+                            Log.w(
+                                TAG,
+                                "Photo id=${blockedItem.id} blocked by provider safety filter; keeping on-device metadata and marking indexed."
+                            )
+                            dao.markAiIndexed(blockedItem.id)
+                            safetySkippedCount++
+                            currentIndexed = dao.observeAiIndexedCount().first()
+                            publishProgress(
+                                indexed = currentIndexed,
+                                total = totalActive,
+                                message = "AI Indexed: $currentIndexed / $totalActive"
+                            )
+                        }
+                        handledViaFallback = true
+                        break
+                    }
+
                     if (isMalformedJsonError(error)) {
                         if (malformedJsonRetries < 1) {
                             malformedJsonRetries++
@@ -360,6 +466,7 @@ class CloudAiIndexWorker(
                                         Data.Builder()
                                             .putInt(CloudAiIndexManager.KEY_INDEXED_COUNT, currentIndexed)
                                             .putInt(CloudAiIndexManager.KEY_TOTAL_COUNT, totalActive)
+                                            .putInt(CloudAiIndexManager.KEY_SKIPPED_COUNT, safetySkippedCount)
                                             .putBoolean(CloudAiIndexManager.KEY_RATE_LIMIT_PAUSED, true)
                                             .putString(
                                                 CloudAiIndexManager.KEY_STATUS_MESSAGE,
@@ -369,31 +476,50 @@ class CloudAiIndexWorker(
                                     )
                                 }
                                 val singleError = singleResult.exceptionOrNull()
-                                if (singleError == null) {
-                                    repo.applyCloudAiBatchResults(listOf(entity), singleResult.getOrThrow())
-                                    currentIndexed = dao.observeAiIndexedCount().first()
-                                    publishProgress(
-                                        indexed = currentIndexed,
-                                        total = totalActive,
-                                        message = "AI Indexed: $currentIndexed / $totalActive"
-                                    )
-                                } else if (isMalformedJsonError(singleError)) {
-                                    Log.w(
-                                        TAG,
-                                        "Skipping photo id=${entity.id} after malformed JSON in 1-by-1 fallback: ${singleError.message}"
-                                    )
-                                    skippedIds.add(entity.id)
-                                } else {
-                                    val errText = singleError.message?.takeIf { it.isNotBlank() }
-                                        ?: singleError::class.java.simpleName
-                                    Log.w(TAG, "Cloud AI 1-by-1 fallback failed: $errText", singleError)
-                                    return@withContext Result.failure(
-                                        workDataOf(
-                                            CloudAiIndexManager.KEY_ERROR to errText,
-                                            CloudAiIndexManager.KEY_INDEXED_COUNT to currentIndexed,
-                                            CloudAiIndexManager.KEY_TOTAL_COUNT to totalActive
+                                when {
+                                    singleError == null -> {
+                                        repo.applyCloudAiBatchResults(listOf(entity), singleResult.getOrThrow())
+                                        currentIndexed = dao.observeAiIndexedCount().first()
+                                        publishProgress(
+                                            indexed = currentIndexed,
+                                            total = totalActive,
+                                            message = "AI Indexed: $currentIndexed / $totalActive"
                                         )
-                                    )
+                                    }
+                                    isContentPolicyOrSafetyError(singleError) -> {
+                                        Log.w(
+                                            TAG,
+                                            "Photo id=${entity.id} blocked by provider safety filter during 1-by-1 fallback; marking indexed."
+                                        )
+                                        dao.markAiIndexed(entity.id)
+                                        safetySkippedCount++
+                                        currentIndexed = dao.observeAiIndexedCount().first()
+                                        publishProgress(
+                                            indexed = currentIndexed,
+                                            total = totalActive,
+                                            message = "AI Indexed: $currentIndexed / $totalActive"
+                                        )
+                                    }
+                                    isMalformedJsonError(singleError) -> {
+                                        Log.w(
+                                            TAG,
+                                            "Skipping photo id=${entity.id} after malformed JSON in 1-by-1 fallback: ${singleError.message}"
+                                        )
+                                        skippedParseIds.add(entity.id)
+                                    }
+                                    else -> {
+                                        val errText = singleError.message?.takeIf { it.isNotBlank() }
+                                            ?: singleError::class.java.simpleName
+                                        Log.w(TAG, "Cloud AI 1-by-1 fallback failed: $errText", singleError)
+                                        return@withContext Result.failure(
+                                            workDataOf(
+                                                CloudAiIndexManager.KEY_ERROR to errText,
+                                                CloudAiIndexManager.KEY_INDEXED_COUNT to currentIndexed,
+                                                CloudAiIndexManager.KEY_TOTAL_COUNT to totalActive,
+                                                CloudAiIndexManager.KEY_SKIPPED_COUNT to safetySkippedCount
+                                            )
+                                        )
+                                    }
                                 }
                                 delay(400L)
                             }
@@ -403,7 +529,7 @@ class CloudAiIndexWorker(
                                 TAG,
                                 "Skipping photo id=${failedItem.id} after 2 malformed JSON responses: ${error.message}"
                             )
-                            skippedIds.add(failedItem.id)
+                            skippedParseIds.add(failedItem.id)
                         }
                         handledViaFallback = true
                         break
@@ -415,7 +541,8 @@ class CloudAiIndexWorker(
                         workDataOf(
                             CloudAiIndexManager.KEY_ERROR to errText,
                             CloudAiIndexManager.KEY_INDEXED_COUNT to currentIndexed,
-                            CloudAiIndexManager.KEY_TOTAL_COUNT to totalActive
+                            CloudAiIndexManager.KEY_TOTAL_COUNT to totalActive,
+                            CloudAiIndexManager.KEY_SKIPPED_COUNT to safetySkippedCount
                         )
                     )
                 }
@@ -435,16 +562,22 @@ class CloudAiIndexWorker(
                 delay(1_200L)
             }
 
-            val finalMessage = if (skippedIds.isEmpty()) {
-                "All $currentIndexed photos indexed with AI"
-            } else {
-                "AI indexed $currentIndexed / $totalActive (${skippedIds.size} skipped due to malformed AI response)"
+            val finalMessage = when {
+                safetySkippedCount > 0 && skippedParseIds.isEmpty() ->
+                    "Indexed $currentIndexed photos • $safetySkippedCount skipped by provider filter"
+                safetySkippedCount > 0 && skippedParseIds.isNotEmpty() ->
+                    "Indexed $currentIndexed photos • $safetySkippedCount skipped by provider filter"
+                skippedParseIds.isNotEmpty() ->
+                    "Indexed $currentIndexed / $totalActive (${skippedParseIds.size} skipped on response error)"
+                else ->
+                    "Indexed $currentIndexed photos"
             }
 
             Result.success(
                 Data.Builder()
                     .putInt(CloudAiIndexManager.KEY_INDEXED_COUNT, currentIndexed)
                     .putInt(CloudAiIndexManager.KEY_TOTAL_COUNT, totalActive)
+                    .putInt(CloudAiIndexManager.KEY_SKIPPED_COUNT, safetySkippedCount)
                     .putString(
                         CloudAiIndexManager.KEY_STATUS_MESSAGE,
                         finalMessage
@@ -484,6 +617,33 @@ class CloudAiIndexWorker(
         return msg.contains("too many images") ||
             msg.contains("maximum") ||
             msg.contains("up to")
+    }
+
+    private fun isContentPolicyOrSafetyError(error: Throwable): Boolean {
+        val statusCode = (error as? CloudAiHttpException)?.statusCode
+        val combinedMessage = buildString {
+            var current: Throwable? = error
+            while (current != null) {
+                current.message?.let { append(it).append(' ') }
+                current = current.cause
+            }
+        }.lowercase()
+
+        val hasSafetyKeyword = combinedMessage.contains("content policy") ||
+            combinedMessage.contains("policy violation") ||
+            combinedMessage.contains("safety") ||
+            combinedMessage.contains("moderation") ||
+            combinedMessage.contains("blocked") ||
+            combinedMessage.contains("prohibited") ||
+            combinedMessage.contains("inappropriate") ||
+            combinedMessage.contains("nsfw") ||
+            combinedMessage.contains("harmful") ||
+            combinedMessage.contains("sensitive content")
+
+        if (hasSafetyKeyword) return true
+        // Some OpenRouter / upstream vision providers return HTTP 502 with generic image processing failure on policy blocks
+        if (statusCode == 502 && combinedMessage.contains("image")) return true
+        return false
     }
 
     private fun isMalformedJsonError(error: Throwable): Boolean {

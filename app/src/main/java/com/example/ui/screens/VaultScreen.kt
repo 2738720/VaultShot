@@ -714,12 +714,7 @@ fun VaultScreen(
                                 selectedContainerColor = MaterialTheme.colorScheme.primaryContainer,
                                 selectedLabelColor = MaterialTheme.colorScheme.onPrimaryContainer
                             ),
-                            border = FilterChipDefaults.filterChipBorder(
-                                enabled = true,
-                                selected = selected,
-                                borderColor = MaterialTheme.colorScheme.outlineVariant,
-                                selectedBorderColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.6f)
-                            ),
+                            border = null,
                             modifier = Modifier.testTag("filter_chip_all")
                         )
                     }
@@ -734,11 +729,7 @@ fun VaultScreen(
                         val count = uiState.collectionItemCounts[collection.id] ?: 0
                         Surface(
                             shape = RoundedCornerShape(999.dp),
-                            color = if (isSelected) accent.copy(alpha = 0.22f) else MaterialTheme.colorScheme.surfaceContainer,
-                            border = BorderStroke(
-                                width = if (isSelected) 1.5.dp else 1.dp,
-                                color = if (isSelected) accent else MaterialTheme.colorScheme.outlineVariant
-                            ),
+                            color = if (isSelected) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceContainer,
                             modifier = Modifier
                                 .clip(RoundedCornerShape(999.dp))
                                 .combinedClickable(
@@ -811,12 +802,7 @@ fun VaultScreen(
                                 selectedLabelColor = MaterialTheme.colorScheme.onPrimaryContainer,
                                 selectedLeadingIconColor = MaterialTheme.colorScheme.primary
                             ),
-                            border = FilterChipDefaults.filterChipBorder(
-                                enabled = true,
-                                selected = selected,
-                                borderColor = MaterialTheme.colorScheme.outlineVariant,
-                                selectedBorderColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.6f)
-                            ),
+                            border = null,
                             modifier = Modifier.testTag(
                                 "filter_chip_${categoryChip.label.lowercase().replace(Regex("[^a-z0-9]+"), "_")}"
                             )
@@ -829,9 +815,8 @@ fun VaultScreen(
             uiState.selectedCollection?.let { activeCol ->
                 val accent = CollectionVisuals.colorFor(activeCol.colorHex)
                 Surface(
-                    shape = RoundedCornerShape(14.dp),
-                    color = accent.copy(alpha = 0.12f),
-                    border = BorderStroke(1.dp, accent.copy(alpha = 0.4f)),
+                    shape = RoundedCornerShape(16.dp),
+                    color = MaterialTheme.colorScheme.surfaceContainerHigh,
                     modifier = Modifier
                         .fillMaxWidth()
                         .padding(horizontal = 16.dp, vertical = 6.dp)
@@ -931,15 +916,11 @@ fun VaultScreen(
 
                 Surface(
                     shape = RoundedCornerShape(16.dp),
-                    color = MaterialTheme.colorScheme.surfaceContainer,
-                    border = BorderStroke(
-                        1.dp,
-                        if (cloudAiError != null) {
-                            MaterialTheme.colorScheme.error.copy(alpha = 0.6f)
-                        } else {
-                            MaterialTheme.colorScheme.primary.copy(alpha = 0.4f)
-                        }
-                    ),
+                    color = if (cloudAiError != null) {
+                        MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.45f)
+                    } else {
+                        MaterialTheme.colorScheme.surfaceContainerHigh
+                    },
                     modifier = Modifier
                         .fillMaxWidth()
                         .padding(horizontal = 16.dp, vertical = 6.dp)
@@ -948,13 +929,13 @@ fun VaultScreen(
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(horizontal = 14.dp, vertical = 12.dp),
+                            .padding(horizontal = 16.dp, vertical = 12.dp),
                         verticalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                            horizontalArrangement = Arrangement.spacedBy(12.dp)
                         ) {
                             Icon(
                                 imageVector = if (uiState.cloudAiIndexStatus.rateLimitPaused || cloudAiError != null) {
@@ -970,71 +951,86 @@ fun VaultScreen(
                                 },
                                 modifier = Modifier.size(20.dp)
                             )
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(
-                                    text = "Smart AI Indexing • $indexed / $total",
-                                    style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
-                                    color = MaterialTheme.colorScheme.onSurface
-                                )
-                                Text(
-                                    text = when {
-                                        uiState.cloudAiIndexStatus.rateLimitPaused ->
-                                            uiState.cloudAiIndexStatus.statusMessage
-                                        uiState.cloudAiIndexStatus.isRunning ->
-                                            uiState.cloudAiIndexStatus.statusMessage.ifBlank { "Indexing in batches of 5…" }
-                                        else ->
-                                            "${uiState.unindexedAiCount} photos ready for smart tags & summaries (${uiState.settings.aiProviderDisplayLabel})"
-                                    },
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = if (uiState.cloudAiIndexStatus.rateLimitPaused) {
-                                        MaterialTheme.colorScheme.tertiary
-                                    } else {
-                                        MaterialTheme.colorScheme.onSurfaceVariant
-                                    },
-                                    maxLines = 2,
-                                    overflow = TextOverflow.Ellipsis
-                                )
+                            Column(
+                                modifier = Modifier.weight(1f),
+                                verticalArrangement = Arrangement.spacedBy(2.dp)
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    Text(
+                                        text = when {
+                                            uiState.cloudAiIndexStatus.isRunning -> "Indexing photos"
+                                            uiState.cloudAiIndexStatus.rateLimitPaused -> "Indexing paused"
+                                            cloudAiError != null -> "Indexing paused"
+                                            else -> "Index photos"
+                                        },
+                                        style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Medium),
+                                        color = MaterialTheme.colorScheme.onSurface
+                                    )
+                                    Text(
+                                        text = "$indexed / $total",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                                val secondaryLine = when {
+                                    uiState.cloudAiIndexStatus.rateLimitPaused ->
+                                        uiState.cloudAiIndexStatus.statusMessage
+                                    !uiState.cloudAiIndexStatus.isRunning && cloudAiError == null ->
+                                        "${uiState.unindexedAiCount} photo${if (uiState.unindexedAiCount == 1) "" else "s"} ready"
+                                    else -> null
+                                }
+                                if (secondaryLine != null) {
+                                    Text(
+                                        text = secondaryLine,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = if (uiState.cloudAiIndexStatus.rateLimitPaused) {
+                                            MaterialTheme.colorScheme.tertiary
+                                        } else {
+                                            MaterialTheme.colorScheme.onSurfaceVariant
+                                        },
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
                             }
 
                             if (uiState.cloudAiIndexStatus.isRunning) {
-                                OutlinedButton(
+                                FilledTonalButton(
                                     onClick = { viewModel.cancelCloudAiIndexing() },
-                                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
-                                    shape = RoundedCornerShape(10.dp),
+                                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
+                                    shape = RoundedCornerShape(999.dp),
                                     modifier = Modifier.testTag("home_pause_ai_indexing_button")
                                 ) {
-                                    Icon(
-                                        imageVector = Icons.Rounded.Pause,
-                                        contentDescription = null,
-                                        modifier = Modifier.size(16.dp)
-                                    )
-                                    Spacer(modifier = Modifier.width(4.dp))
                                     Text("Pause")
                                 }
                             } else {
                                 FilledTonalButton(
                                     onClick = { viewModel.startCloudAiIndexing() },
-                                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
-                                    shape = RoundedCornerShape(10.dp),
+                                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
+                                    shape = RoundedCornerShape(999.dp),
                                     modifier = Modifier.testTag("home_start_ai_indexing_button")
                                 ) {
                                     Text(
                                         when {
                                             uiState.cloudAiIndexStatus.rateLimitPaused -> "Resume"
                                             cloudAiError != null -> "Retry"
-                                            else -> "Index AI"
+                                            indexed > 0 -> "Resume"
+                                            else -> "Start"
                                         }
                                     )
                                 }
                                 IconButton(
                                     onClick = { viewModel.dismissVaultAiBanner() },
-                                    modifier = Modifier.size(34.dp)
+                                    modifier = Modifier.size(36.dp)
                                 ) {
                                     Icon(
                                         imageVector = Icons.Rounded.Close,
                                         contentDescription = "Dismiss AI indexing banner",
                                         tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                        modifier = Modifier.size(16.dp)
+                                        modifier = Modifier.size(18.dp)
                                     )
                                 }
                             }
@@ -1043,7 +1039,7 @@ fun VaultScreen(
                         if (cloudAiError != null) {
                             Text(
                                 text = cloudAiError,
-                                style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Medium),
+                                style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.error,
                                 maxLines = 4,
                                 overflow = TextOverflow.Ellipsis,
@@ -1058,8 +1054,9 @@ fun VaultScreen(
                                 progress = { progressFraction },
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .height(5.dp)
-                                    .clip(RoundedCornerShape(4.dp))
+                                    .height(4.dp)
+                                    .clip(RoundedCornerShape(999.dp)),
+                                trackColor = MaterialTheme.colorScheme.surfaceContainerHighest
                             )
                         }
                     }
@@ -1075,8 +1072,7 @@ fun VaultScreen(
                 Surface(
                     onClick = { showAiSetupSheet = true },
                     shape = RoundedCornerShape(16.dp),
-                    color = MaterialTheme.colorScheme.surfaceContainer,
-                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.35f)),
+                    color = MaterialTheme.colorScheme.surfaceContainerHigh,
                     modifier = Modifier
                         .fillMaxWidth()
                         .padding(horizontal = 16.dp, vertical = 6.dp)
@@ -1572,7 +1568,6 @@ private fun MultiSelectTopActionBar(
     val canCompare = selectedCount in 2..3
     Surface(
         color = MaterialTheme.colorScheme.surfaceContainerHigh,
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.35f)),
         shape = RoundedCornerShape(18.dp),
         modifier = Modifier
             .fillMaxWidth()
@@ -1909,15 +1904,12 @@ private fun ScreenshotMasonryCard(
                 MaterialTheme.colorScheme.surfaceContainerLow
             }
         ),
-        border = BorderStroke(
-            width = if (isSelected) 2.5.dp else 1.dp,
-            color = if (isSelected) {
-                MaterialTheme.colorScheme.primary
-            } else {
-                MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.7f)
-            }
-        ),
-        elevation = CardDefaults.cardElevation(defaultElevation = if (isSelected) 6.dp else 2.dp)
+        border = if (isSelected) {
+            BorderStroke(width = 2.dp, color = MaterialTheme.colorScheme.primary)
+        } else {
+            null
+        },
+        elevation = CardDefaults.cardElevation(defaultElevation = if (isSelected) 4.dp else 0.dp)
     ) {
         Column {
             Box(
@@ -2112,11 +2104,6 @@ private fun InitialIndexingSetupState(
         Surface(
             shape = RoundedCornerShape(24.dp),
             color = MaterialTheme.colorScheme.surfaceContainerLow,
-            border = BorderStroke(
-                width = 1.dp,
-                color = MaterialTheme.colorScheme.primary.copy(alpha = 0.35f)
-            ),
-            tonalElevation = 2.dp,
             modifier = Modifier
                 .fillMaxWidth()
                 .widthIn(max = 480.dp)
@@ -2142,7 +2129,7 @@ private fun InitialIndexingSetupState(
                                 Icons.Rounded.AutoAwesome
                             },
                             contentDescription = null,
-                            tint = MaterialTheme.colorScheme.primary,
+                            tint = MaterialTheme.colorScheme.onPrimaryContainer,
                             modifier = Modifier.size(28.dp)
                         )
                     }
@@ -2157,9 +2144,9 @@ private fun InitialIndexingSetupState(
 
                 Text(
                     text = if (isCloudAiConfigured) {
-                        "$providerLabel is connected. Start scanning your screenshots for instant offline OCR search, smart categories, and Ask AI."
+                        "$providerLabel is connected. Start scanning your photos for instant search, smart categories, and Ask AI."
                     } else {
-                        "VaultShot indexes your screenshots 100% offline with fast ML Kit OCR. You can also connect a free Google Gemini API key anytime for instant Ask AI and visual summaries."
+                        "VaultShot indexes your photos offline on your device. You can also connect a free Google Gemini API key anytime for smart summaries and Ask AI."
                     },
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -2234,7 +2221,6 @@ private fun EmptyVaultState(
         ) {
             Surface(
                 shape = RoundedCornerShape(24.dp),
-                border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.28f)),
                 color = MaterialTheme.colorScheme.surfaceContainerLow,
                 modifier = Modifier
                     .fillMaxWidth()
@@ -2425,11 +2411,6 @@ private fun OnThisDayMemoriesStrip(
                     onClick = { onMemoryClick(memory.item.id) },
                     shape = RoundedCornerShape(20.dp),
                     color = MaterialTheme.colorScheme.surfaceContainerHigh,
-                    border = BorderStroke(
-                        width = 1.dp,
-                        color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f)
-                    ),
-                    tonalElevation = 2.dp,
                     modifier = Modifier
                         .width(136.dp)
                         .height(172.dp)
