@@ -20,8 +20,10 @@ import java.net.UnknownHostException
 import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import kotlinx.serialization.SerializationException
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonArray
@@ -196,9 +198,10 @@ class CloudAiClient {
         }
 
         val systemInstruction = """
-            You are VaultShot's visual media indexer and OCR engine. For each numbered item below, inspect its image (if provided) and draft OCR hint, then return ONLY a valid JSON array with one object per item:
-            [{"index": 0, "summary": "Short 1-2 sentence plain-English description of what is in the image", "tags": ["tag1", "tag2", "tag3"], "category": "Screenshots", "ocrText": "Clean accurate transcription of all readable text visible in the image (or empty string if none)", "deadlineDate": null, "deadlineLabel": null}]
+            You are VaultShot's visual media indexer and OCR engine. For each numbered item below, inspect its image (if provided) and draft OCR hint, then return ONLY a valid JSON object with an "items" array containing one object per item:
+            {"items": [{"index": 0, "summary": "Short 1-2 sentence plain-English description of what is in the image", "tags": ["tag1", "tag2", "tag3"], "category": "Screenshots", "ocrText": "Clean accurate transcription of all readable text visible in the image (or empty string if none)", "deadlineDate": null, "deadlineLabel": null}]}
             Rules:
+            - Root MUST be a valid JSON object with a single key "items" whose value is an array.
             - "index" MUST match the item number (0..${items.lastIndex}).
             - "summary" MUST be concise, natural, and factual (max 180 chars).
             - "tags" MUST have 3 to 6 short lowercase searchable keywords (objects, brands, topics, colors, places).
@@ -206,11 +209,11 @@ class CloudAiClient {
             - "ocrText": Accurately transcribe all visible text from the image (fixing garbled draft OCR, preserving line breaks for receipts, messages, code, or documents). Return "" if the image has no meaningful text.
             - "deadlineDate": ISO date string "YYYY-MM-DD" ONLY if this image contains an actionable expiration or scheduled event (coupon expiry, return window closing, bill due date, flight/boarding pass, concert/event ticket, appointment). Return null for shopping product pages, delivery estimates, timestamps, chat dates, or general photos.
             - "deadlineLabel": Short 2-3 word label (e.g. "Return deadline", "Coupon expires", "Bill due", "Boarding pass", "Appointment") when deadlineDate is non-null, otherwise null.
-            - Output ONLY raw JSON array. No markdown fences, no commentary.
+            - Output ONLY the raw JSON object. No markdown fences, no commentary.
         """.trimIndent()
 
         val parts = mutableListOf<MultimodalPart>()
-        parts += MultimodalPart.Text("Analyze these ${items.size} items and return the JSON array:")
+        parts += MultimodalPart.Text("Analyze these ${items.size} items and return the JSON object {\"items\": [...]}:")
         items.forEach { item ->
             val snippet = item.ocrSnippet.take(600).ifBlank { "(none)" }
             parts += MultimodalPart.Text(
@@ -346,12 +349,12 @@ class CloudAiClient {
         val sourceHint = sourceLanguageName?.takeIf { it.isNotBlank() } ?: "auto-detected language"
         val systemInstruction = """
             You are a fast, accurate translator. Translate each numbered text block from $sourceHint into $targetLanguageName.
-            Return ONLY a valid JSON array with one object per block:
-            [{"i": 0, "t": "translated text"}]
+            Return ONLY a valid JSON object with an "items" array containing one object per block:
+            {"items": [{"i": 0, "t": "translated text"}]}
             Rules:
             - "i" MUST match the input block index (0..${texts.lastIndex}).
             - "t" MUST contain ONLY the natural $targetLanguageName translation (preserve numbers, prices, units, and line breaks where helpful).
-            - Do not add explanations, notes, or markdown fences. Output raw JSON array only.
+            - Do not add explanations, notes, or markdown fences. Output raw JSON object only.
         """.trimIndent()
 
         val payloadText = buildJsonArray {
@@ -372,7 +375,7 @@ class CloudAiClient {
                 systemInstruction = systemInstruction,
                 parts = listOf(
                     MultimodalPart.Text(
-                        "Translate these ${texts.size} text blocks into $targetLanguageName:\n$payloadText"
+                        "Translate these ${texts.size} text blocks into $targetLanguageName and return JSON {\"items\": [...]}:\n$payloadText"
                     )
                 ),
                 maxOutputTokens = 2048,
@@ -384,20 +387,28 @@ class CloudAiClient {
 
     private fun parseTranslationArray(raw: String, originalTexts: List<String>): List<String> {
         val cleaned = stripCodeFences(raw)
-        val start = cleaned.indexOf('[')
-        val end = cleaned.lastIndexOf(']')
-        val arrayStr = if (start >= 0 && end > start) cleaned.substring(start, end + 1) else cleaned
-        val arr = json.parseToJsonElement(arrayStr).jsonArray
+        val root = parseJsonElementLeniently(cleaned)
+        val arr: JsonArray = when (root) {
+            is JsonArray -> root
+            is JsonObject -> {
+                (root["items"] as? JsonArray)
+                    ?: (root["translations"] as? JsonArray)
+                    ?: (root["results"] as? JsonArray)
+                    ?: root.values.firstOrNull { it is JsonArray } as? JsonArray
+                    ?: throw SerializationException("Expected JSON object with 'items' array for translation.")
+            }
+            else -> throw SerializationException("Expected JSON object or array for translation.")
+        }
         val byIndex = mutableMapOf<Int, String>()
         arr.forEachIndexed { pos, element ->
             when (element) {
                 is JsonObject -> {
-                    val idx = element["i"]?.jsonPrimitive?.intOrNull
-                        ?: element["index"]?.jsonPrimitive?.intOrNull
+                    val idx = (element["i"] as? JsonPrimitive)?.intOrNull
+                        ?: (element["index"] as? JsonPrimitive)?.intOrNull
                         ?: pos
-                    val translated = element["t"]?.jsonPrimitive?.contentOrNull
-                        ?: element["text"]?.jsonPrimitive?.contentOrNull
-                        ?: element["translation"]?.jsonPrimitive?.contentOrNull
+                    val translated = (element["t"] as? JsonPrimitive)?.contentOrNull
+                        ?: (element["text"] as? JsonPrimitive)?.contentOrNull
+                        ?: (element["translation"] as? JsonPrimitive)?.contentOrNull
                     if (idx in originalTexts.indices && !translated.isNullOrBlank()) {
                         byIndex[idx] = translated.trim()
                     }
@@ -436,7 +447,7 @@ class CloudAiClient {
                 callAnthropic(config, model, systemInstruction, parts, maxOutputTokens)
 
             else ->
-                callOpenAiCompatible(config, model, systemInstruction, parts, maxOutputTokens)
+                callOpenAiCompatible(config, model, systemInstruction, parts, maxOutputTokens, jsonMode)
         }
     }
 
@@ -628,7 +639,8 @@ class CloudAiClient {
         model: String,
         systemInstruction: String,
         parts: List<MultimodalPart>,
-        maxOutputTokens: Int
+        maxOutputTokens: Int,
+        jsonMode: Boolean
     ): String {
         val rawBase = config.effectiveBaseUrl.trim().trimEnd('/')
         if (rawBase.isBlank()) {
@@ -642,10 +654,25 @@ class CloudAiClient {
             "$rawBase/chat/completions"
         }
 
-        val payload = buildJsonObject {
+        val shouldRequestJsonObject = jsonMode && (
+            config.otherPreset == OtherAiProviderPreset.OPENAI ||
+                config.otherPreset == OtherAiProviderPreset.OPENROUTER ||
+                rawBase.contains("api.openai.com", ignoreCase = true) ||
+                rawBase.contains("openrouter.ai", ignoreCase = true)
+            )
+
+        fun buildOpenAiPayload(includeJsonResponseFormat: Boolean): String = buildJsonObject {
             put("model", model)
             put("temperature", 0.2)
             put("max_tokens", maxOutputTokens)
+            if (includeJsonResponseFormat) {
+                put(
+                    "response_format",
+                    buildJsonObject {
+                        put("type", "json_object")
+                    }
+                )
+            }
             put(
                 "messages",
                 buildJsonArray {
@@ -697,27 +724,57 @@ class CloudAiClient {
                     )
                 }
             )
+        }.toString()
+
+        fun buildRequest(includeJsonResponseFormat: Boolean): Request {
+            val reqBuilder = Request.Builder()
+                .url(url)
+                .header("Authorization", "Bearer ${config.cleanApiKey}")
+                .header("Content-Type", "application/json")
+                .post(buildOpenAiPayload(includeJsonResponseFormat).toRequestBody(JSON_MEDIA_TYPE))
+
+            if (config.otherPreset == OtherAiProviderPreset.OPENROUTER ||
+                rawBase.contains("openrouter.ai", ignoreCase = true)
+            ) {
+                reqBuilder.header("HTTP-Referer", "https://github.com/2738720/VaultShot")
+                reqBuilder.header("X-Title", "VaultShot")
+            }
+            return reqBuilder.build()
         }
 
-        val reqBuilder = Request.Builder()
-            .url(url)
-            .header("Authorization", "Bearer ${config.cleanApiKey}")
-            .header("Content-Type", "application/json")
-            .post(payload.toString().toRequestBody(JSON_MEDIA_TYPE))
-
-        if (config.otherPreset == OtherAiProviderPreset.OPENROUTER) {
-            reqBuilder.header("HTTP-Referer", "https://github.com/2738720/VaultShot")
-            reqBuilder.header("X-Title", "VaultShot")
+        val bodyString = try {
+            executeRequest(
+                request = buildRequest(includeJsonResponseFormat = shouldRequestJsonObject),
+                providerName = config.providerDisplayLabel,
+                model = model
+            )
+        } catch (http: CloudAiHttpException) {
+            val msgLower = http.message.orEmpty().lowercase()
+            val rejectedResponseFormat = shouldRequestJsonObject &&
+                http.statusCode == 400 &&
+                (msgLower.contains("response_format") || msgLower.contains("json_object"))
+            if (rejectedResponseFormat) {
+                Log.i(
+                    TAG,
+                    "Model $model rejected response_format=json_object; retrying without response_format."
+                )
+                executeRequest(
+                    request = buildRequest(includeJsonResponseFormat = false),
+                    providerName = config.providerDisplayLabel,
+                    model = model
+                )
+            } else {
+                throw http
+            }
         }
 
-        val bodyString = executeRequest(request = reqBuilder.build(), providerName = config.providerDisplayLabel, model = model)
         val root = json.parseToJsonElement(bodyString).jsonObject
         val messageObj = root["choices"]?.jsonArray?.firstOrNull()?.jsonObject?.get("message")?.jsonObject
         val contentEl = messageObj?.get("content")
         val text = when (contentEl) {
             is JsonPrimitive -> contentEl.contentOrNull.orEmpty()
             is JsonArray -> contentEl.mapNotNull {
-                it.jsonObject["text"]?.jsonPrimitive?.contentOrNull
+                (it as? JsonObject)?.get("text")?.let { t -> (t as? JsonPrimitive)?.contentOrNull }
             }.joinToString("\n")
             else -> ""
         }.trim()
@@ -819,15 +876,53 @@ class CloudAiClient {
         }.getOrDefault("")
     }
 
+    private fun parseJsonElementLeniently(cleaned: String): JsonElement {
+        val trimmed = cleaned.trim()
+        try {
+            return json.parseToJsonElement(trimmed)
+        } catch (firstErr: SerializationException) {
+            val objStart = trimmed.indexOf('{')
+            val objEnd = trimmed.lastIndexOf('}')
+            val arrStart = trimmed.indexOf('[')
+            val arrEnd = trimmed.lastIndexOf(']')
+
+            val candidate = when {
+                objStart >= 0 && objEnd > objStart && (arrStart < 0 || objStart <= arrStart) ->
+                    trimmed.substring(objStart, objEnd + 1)
+                arrStart >= 0 && arrEnd > arrStart ->
+                    trimmed.substring(arrStart, arrEnd + 1)
+                objStart >= 0 && objEnd > objStart ->
+                    trimmed.substring(objStart, objEnd + 1)
+                else -> throw firstErr
+            }
+            if (candidate == trimmed) throw firstErr
+            return json.parseToJsonElement(candidate)
+        }
+    }
+
     private fun parseBatchJson(raw: String, expectedCount: Int): List<CloudAiBatchItemResult> {
         val cleaned = stripCodeFences(raw)
-        val start = cleaned.indexOf('[')
-        val end = cleaned.lastIndexOf(']')
-        val arrayStr = if (start >= 0 && end > start) cleaned.substring(start, end + 1) else cleaned
-        val arr = json.parseToJsonElement(arrayStr).jsonArray
+        val root = parseJsonElementLeniently(cleaned)
+        val arr: JsonArray = when (root) {
+            is JsonArray -> root
+            is JsonObject -> {
+                (root["items"] as? JsonArray)
+                    ?: (root["results"] as? JsonArray)
+                    ?: (root["photos"] as? JsonArray)
+                    ?: (root["images"] as? JsonArray)
+                    ?: (root["data"] as? JsonArray)
+                    ?: root.values.firstOrNull { it is JsonArray } as? JsonArray
+                    ?: if (root.containsKey("summary") || root.containsKey("tags") || root.containsKey("category")) {
+                        JsonArray(listOf(root))
+                    } else {
+                        throw SerializationException("Expected JSON object with an 'items' array.")
+                    }
+            }
+            else -> throw SerializationException("Expected JSON object or array for batch indexing.")
+        }
         return arr.mapIndexedNotNull { pos, element ->
             val obj = element as? JsonObject ?: return@mapIndexedNotNull null
-            val idx = obj["index"]?.jsonPrimitive?.intOrNull ?: pos
+            val idx = (obj["index"] as? JsonPrimitive)?.intOrNull ?: pos
             if (idx !in 0 until expectedCount) return@mapIndexedNotNull null
             parseResultObject(idx, obj)
         }
@@ -835,34 +930,45 @@ class CloudAiClient {
 
     private fun parseSingleJson(raw: String): CloudAiBatchItemResult {
         val cleaned = stripCodeFences(raw)
-        val start = cleaned.indexOf('{')
-        val end = cleaned.lastIndexOf('}')
-        val objStr = if (start >= 0 && end > start) cleaned.substring(start, end + 1) else cleaned
-        val obj = json.parseToJsonElement(objStr).jsonObject
+        val root = parseJsonElementLeniently(cleaned)
+        val obj = when (root) {
+            is JsonObject -> (root["items"] as? JsonArray)?.firstOrNull() as? JsonObject ?: root
+            is JsonArray -> root.firstOrNull() as? JsonObject
+                ?: throw SerializationException("Expected JSON object for item analysis.")
+            else -> throw SerializationException("Expected JSON object for item analysis.")
+        }
         return parseResultObject(0, obj)
     }
 
     private fun parseResultObject(index: Int, obj: JsonObject): CloudAiBatchItemResult {
-        val summary = obj["summary"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
-        val tags = obj["tags"]?.jsonArray
-            ?.mapNotNull { it.jsonPrimitive.contentOrNull?.trim()?.lowercase() }
-            ?.filter { it.isNotBlank() }
-            ?.distinct()
-            ?.take(8)
-            .orEmpty()
-        val rawCat = obj["category"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
+        val summary = (obj["summary"] as? JsonPrimitive)?.contentOrNull?.trim().orEmpty()
+        val tags = when (val tagsEl = obj["tags"]) {
+            is JsonArray -> tagsEl
+                .mapNotNull { (it as? JsonPrimitive)?.contentOrNull?.trim()?.lowercase() }
+                .filter { it.isNotBlank() }
+                .distinct()
+                .take(8)
+            is JsonPrimitive -> tagsEl.contentOrNull.orEmpty()
+                .split(',', ';')
+                .map { it.trim().lowercase() }
+                .filter { it.isNotBlank() }
+                .distinct()
+                .take(8)
+            else -> emptyList()
+        }
+        val rawCat = (obj["category"] as? JsonPrimitive)?.contentOrNull?.trim().orEmpty()
         val normalizedCat = com.example.data.model.DynamicCategoryHelper.normalizeDisplayCategory(rawCat)
             ?: ScreenshotCategory.OTHER.name
 
-        val rawOcr = obj["ocrText"]?.jsonPrimitive?.contentOrNull
+        val rawOcr = (obj["ocrText"] as? JsonPrimitive)?.contentOrNull
             ?.trim()
             ?.takeIf { !it.equals("null", ignoreCase = true) }
 
-        val rawDeadline = obj["deadlineDate"]?.jsonPrimitive?.contentOrNull
+        val rawDeadline = (obj["deadlineDate"] as? JsonPrimitive)?.contentOrNull
             ?.trim()
             ?.takeIf { it.isNotBlank() && !it.equals("null", ignoreCase = true) }
         val deadlineMillis = rawDeadline?.let { parseIsoDeadlineDate(it) }
-        val rawDeadlineLabel = obj["deadlineLabel"]?.jsonPrimitive?.contentOrNull
+        val rawDeadlineLabel = (obj["deadlineLabel"] as? JsonPrimitive)?.contentOrNull
             ?.trim()
             ?.takeIf { it.isNotBlank() && !it.equals("null", ignoreCase = true) }
 

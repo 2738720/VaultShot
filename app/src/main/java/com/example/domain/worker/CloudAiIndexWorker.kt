@@ -36,6 +36,7 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.withContext
+import kotlinx.serialization.SerializationException
 
 data class CloudAiIndexStatus(
     val workId: String? = null,
@@ -197,6 +198,7 @@ class CloudAiIndexWorker(
 
             var activeBatchSize = config.effectiveIndexingBatchSize
             var lastConfigSignature = configSignature(config)
+            val skippedIds = mutableSetOf<Long>()
 
             publishProgress(
                 indexed = currentIndexed,
@@ -223,7 +225,10 @@ class CloudAiIndexWorker(
                     lastConfigSignature = liveSignature
                 }
 
-                val fetchedBatch = dao.getUnindexedActiveBatch(activeBatchSize)
+                val candidates = dao.getUnindexedActiveBatch(activeBatchSize + skippedIds.size)
+                val fetchedBatch = candidates
+                    .filterNot { it.id in skippedIds }
+                    .take(activeBatchSize)
                 if (fetchedBatch.isEmpty()) {
                     break
                 }
@@ -247,6 +252,8 @@ class CloudAiIndexWorker(
                 var currentBatch = fetchedBatch
                 var currentInputs = encodedInputs
                 var resolvedResults: List<com.example.domain.ai.CloudAiBatchItemResult>? = null
+                var malformedJsonRetries = 0
+                var handledViaFallback = false
 
                 while (!isStopped) {
                     publishProgress(
@@ -300,12 +307,106 @@ class CloudAiIndexWorker(
                         currentInputs = currentInputs
                             .take(loweredBatchSize)
                             .mapIndexed { idx, item -> item.copy(index = idx) }
+                        malformedJsonRetries = 0
                         publishProgress(
                             indexed = currentIndexed,
                             total = totalActive,
                             message = "Model image limit hit — switching to $loweredBatchSize/batch and retrying…"
                         )
                         continue
+                    }
+
+                    if (isMalformedJsonError(error)) {
+                        if (malformedJsonRetries < 1) {
+                            malformedJsonRetries++
+                            Log.w(
+                                TAG,
+                                "Malformed JSON from AI on batch of ${currentBatch.size}; retrying batch once.",
+                                error
+                            )
+                            publishProgress(
+                                indexed = currentIndexed,
+                                total = totalActive,
+                                message = "Malformed AI response — retrying batch…"
+                            )
+                            delay(600L)
+                            continue
+                        }
+
+                        // Second malformed JSON failure: fall back to 1-by-1 indexing (or skip failed single item)
+                        if (currentBatch.size > 1) {
+                            Log.w(
+                                TAG,
+                                "Batch of ${currentBatch.size} failed JSON parsing twice; falling back to 1-by-1 indexing.",
+                                error
+                            )
+                            publishProgress(
+                                indexed = currentIndexed,
+                                total = totalActive,
+                                message = "AI JSON retry failed — indexing ${currentBatch.size} photos 1-by-1…"
+                            )
+                            for ((entity, input) in currentBatch.zip(currentInputs)) {
+                                if (isStopped) break
+                                val singleInput = listOf(input.copy(index = 0))
+                                val singleResult = executeWithRateLimitBackoff(
+                                    cloudAiClient = cloudAiClient,
+                                    config = liveConfig,
+                                    inputs = singleInput,
+                                    currentIndexed = currentIndexed,
+                                    totalActive = totalActive
+                                )
+                                if (singleResult == null) {
+                                    return@withContext Result.success(
+                                        Data.Builder()
+                                            .putInt(CloudAiIndexManager.KEY_INDEXED_COUNT, currentIndexed)
+                                            .putInt(CloudAiIndexManager.KEY_TOTAL_COUNT, totalActive)
+                                            .putBoolean(CloudAiIndexManager.KEY_RATE_LIMIT_PAUSED, true)
+                                            .putString(
+                                                CloudAiIndexManager.KEY_STATUS_MESSAGE,
+                                                CloudAiIndexManager.RATE_LIMIT_MESSAGE
+                                            )
+                                            .build()
+                                    )
+                                }
+                                val singleError = singleResult.exceptionOrNull()
+                                if (singleError == null) {
+                                    repo.applyCloudAiBatchResults(listOf(entity), singleResult.getOrThrow())
+                                    currentIndexed = dao.observeAiIndexedCount().first()
+                                    publishProgress(
+                                        indexed = currentIndexed,
+                                        total = totalActive,
+                                        message = "AI Indexed: $currentIndexed / $totalActive"
+                                    )
+                                } else if (isMalformedJsonError(singleError)) {
+                                    Log.w(
+                                        TAG,
+                                        "Skipping photo id=${entity.id} after malformed JSON in 1-by-1 fallback: ${singleError.message}"
+                                    )
+                                    skippedIds.add(entity.id)
+                                } else {
+                                    val errText = singleError.message?.takeIf { it.isNotBlank() }
+                                        ?: singleError::class.java.simpleName
+                                    Log.w(TAG, "Cloud AI 1-by-1 fallback failed: $errText", singleError)
+                                    return@withContext Result.failure(
+                                        workDataOf(
+                                            CloudAiIndexManager.KEY_ERROR to errText,
+                                            CloudAiIndexManager.KEY_INDEXED_COUNT to currentIndexed,
+                                            CloudAiIndexManager.KEY_TOTAL_COUNT to totalActive
+                                        )
+                                    )
+                                }
+                                delay(400L)
+                            }
+                        } else {
+                            val failedItem = currentBatch.first()
+                            Log.w(
+                                TAG,
+                                "Skipping photo id=${failedItem.id} after 2 malformed JSON responses: ${error.message}"
+                            )
+                            skippedIds.add(failedItem.id)
+                        }
+                        handledViaFallback = true
+                        break
                     }
 
                     val errText = error.message?.takeIf { it.isNotBlank() } ?: error::class.java.simpleName
@@ -319,17 +420,25 @@ class CloudAiIndexWorker(
                     )
                 }
 
-                val results = resolvedResults ?: break
-                repo.applyCloudAiBatchResults(currentBatch, results)
-                currentIndexed = dao.observeAiIndexedCount().first()
-                publishProgress(
-                    indexed = currentIndexed,
-                    total = totalActive,
-                    message = "AI Indexed: $currentIndexed / $totalActive"
-                )
+                if (!handledViaFallback) {
+                    val results = resolvedResults ?: break
+                    repo.applyCloudAiBatchResults(currentBatch, results)
+                    currentIndexed = dao.observeAiIndexedCount().first()
+                    publishProgress(
+                        indexed = currentIndexed,
+                        total = totalActive,
+                        message = "AI Indexed: $currentIndexed / $totalActive"
+                    )
+                }
 
                 // Gentle spacing between batches to stay well within free-tier RPM/TPM limits
                 delay(1_200L)
+            }
+
+            val finalMessage = if (skippedIds.isEmpty()) {
+                "All $currentIndexed photos indexed with AI"
+            } else {
+                "AI indexed $currentIndexed / $totalActive (${skippedIds.size} skipped due to malformed AI response)"
             }
 
             Result.success(
@@ -338,7 +447,7 @@ class CloudAiIndexWorker(
                     .putInt(CloudAiIndexManager.KEY_TOTAL_COUNT, totalActive)
                     .putString(
                         CloudAiIndexManager.KEY_STATUS_MESSAGE,
-                        "All $currentIndexed photos indexed with AI"
+                        finalMessage
                     )
                     .build()
             )
@@ -375,6 +484,15 @@ class CloudAiIndexWorker(
         return msg.contains("too many images") ||
             msg.contains("maximum") ||
             msg.contains("up to")
+    }
+
+    private fun isMalformedJsonError(error: Throwable): Boolean {
+        var current: Throwable? = error
+        while (current != null) {
+            if (current is SerializationException) return true
+            current = current.cause
+        }
+        return false
     }
 
     private fun nextLowerBatchSize(current: Int): Int? = when {
