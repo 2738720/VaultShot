@@ -183,6 +183,20 @@ object LifespanClassifier {
         "errands"
     )
 
+    private val ticketProtectionKeywords = listOf(
+        "concert",
+        "ticket",
+        "admit one",
+        "boarding pass",
+        "flight",
+        "showtime",
+        "arena",
+        "stadium",
+        "festival",
+        "warranty",
+        "reservation"
+    )
+
     fun classify(
         ocrText: String,
         displayName: String,
@@ -193,6 +207,7 @@ object LifespanClassifier {
     ): LifespanResult {
         val combined = "$displayName\n$summary\n$ocrText"
         val lower = combined.lowercase()
+        val nowMillis = System.currentTimeMillis()
 
         if (category == ScreenshotCategory.RECIPES ||
             permanentIdKeywords.any { lower.contains(it) }
@@ -204,11 +219,24 @@ object LifespanClassifier {
             )
         }
 
+        // Never auto-assign a 24h or premature self-destruct timer to items with a future deadline
+        // (e.g., upcoming concert tickets, flights, coupons, return deadlines, warranties).
+        if (detectedExpirationMillis != null && detectedExpirationMillis > nowMillis) {
+            return LifespanResult(
+                lifespan = ItemLifespan.PERMANENT,
+                selfDestructAtMillis = null,
+                reason = "Kept permanently (upcoming deadline)"
+            )
+        }
+
+        val isProtectedTicketOrEvent = category == ScreenshotCategory.TICKETS_EVENTS ||
+            ticketProtectionKeywords.any { lower.contains(it) }
+
         val isOtp = otpAnd2faKeywords.any { lower.contains(it) } || otpSixDigitRegex.containsMatchIn(combined)
         val isParking = parkingKeywords.any { lower.contains(it) } ||
             (category == ScreenshotCategory.PARKING_NOTES && parkingSpotRegex.containsMatchIn(combined))
 
-        if (isOtp || isParking) {
+        if ((isOtp || isParking) && !isProtectedTicketOrEvent) {
             return LifespanResult(
                 lifespan = ItemLifespan.TEMPORARY_24H,
                 selfDestructAtMillis = capturedAtMillis + DAY_MS,
@@ -216,7 +244,7 @@ object LifespanClassifier {
             )
         }
 
-        val isEventOrReturn = category == ScreenshotCategory.TICKETS_EVENTS ||
+        val isEventOrReturn = isProtectedTicketOrEvent ||
             category == ScreenshotCategory.RECEIPTS_RETURNS ||
             eventKeywords.any { lower.contains(it) }
 
@@ -233,7 +261,7 @@ object LifespanClassifier {
         val isTempNote = tempNoteKeywords.any { lower.contains(it) } ||
             category == ScreenshotCategory.PARKING_NOTES
 
-        if (isTracking || isMeme || isTempNote) {
+        if ((isTracking || isMeme || isTempNote) && !isProtectedTicketOrEvent) {
             val reason = when {
                 isTracking -> "Tracking info (7d)"
                 isMeme -> "Meme / social clip (7d)"

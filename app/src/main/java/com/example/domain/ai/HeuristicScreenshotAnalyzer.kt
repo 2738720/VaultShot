@@ -180,6 +180,139 @@ class HeuristicScreenshotAnalyzer {
                     }
                 }
             }
+
+            if (category == ScreenshotCategory.TICKETS_EVENTS) {
+                val fallback = extractDeadlineFallbackForCategory(
+                    extractedText = originalText,
+                    summary = "",
+                    rawCategory = category.name,
+                    tags = emptyList(),
+                    capturedAtMillis = capturedAtMillis
+                )
+                if (fallback.first != null) {
+                    return fallback
+                }
+            }
+        }
+
+        return null to null
+    }
+
+    /**
+     * Local regex fallback used when Smart AI Indexing returns `deadlineDate = null`
+     * (or during offline scanning / healing) on time-sensitive categories such as
+     * Tickets, Events, Receipts, Coupons, Bills, Warranties, and Flights.
+     */
+    fun extractDeadlineFallbackForCategory(
+        extractedText: String,
+        summary: String,
+        rawCategory: String,
+        tags: List<String>,
+        capturedAtMillis: Long
+    ): Pair<Long?, String?> {
+        val primaryText = extractedText.trim()
+        val secondaryText = summary.trim()
+        if (primaryText.isBlank() && secondaryText.isBlank()) return null to null
+
+        val catLower = rawCategory.trim().lowercase(Locale.US)
+        val tagLowerSet = tags.map { it.trim().lowercase(Locale.US) }.toSet()
+        val combinedLower = "$primaryText\n$secondaryText".lowercase(Locale.US)
+
+        val resolvedCategory = ScreenshotCategory.fromStored(rawCategory)
+        val isTicketOrEventCategory = resolvedCategory == ScreenshotCategory.TICKETS_EVENTS ||
+            TICKET_EVENT_CATEGORY_TOKENS.any { token ->
+                catLower.contains(token) || tagLowerSet.any { it.contains(token) }
+            }
+        val isTimeSensitiveCategory = isTicketOrEventCategory ||
+            resolvedCategory == ScreenshotCategory.RECEIPTS_RETURNS ||
+            TIME_SENSITIVE_CATEGORY_TOKENS.any { token ->
+                catLower.contains(token) || tagLowerSet.any { it.contains(token) }
+            }
+
+        if (!isTimeSensitiveCategory) return null to null
+
+        val isGenericShoppingPage = !isTicketOrEventCategory &&
+            SHOPPING_PAGE_SIGNALS.any { combinedLower.contains(it) }
+
+        val startOfToday = startOfTodayMillis()
+        val minAllowedMillis = startOfToday - (730L * DAY_MS)
+        val maxAllowedMillis = startOfToday + (1825L * DAY_MS)
+
+        data class DateCandidate(
+            val millis: Long,
+            val lineLower: String,
+            val hasCue: Boolean
+        )
+
+        fun collectCandidates(sourceText: String, allowMonthDayOnly: Boolean): List<DateCandidate> {
+            if (sourceText.isBlank()) return emptyList()
+            val results = mutableListOf<DateCandidate>()
+            val lines = sourceText.lines().map { it.trim() }.filter { it.isNotEmpty() }
+            for (line in lines) {
+                val lineLower = line.lowercase(Locale.US)
+                if (NON_DEADLINE_LINE_SIGNALS.any { lineLower.contains(it) }) continue
+
+                val hasStrictShoppingCue = STRICT_SHOPPING_DEADLINE_KEYWORDS.any { lineLower.contains(it) }
+                if (isGenericShoppingPage && !hasStrictShoppingCue) continue
+
+                val hasCue = EXPLICIT_DEADLINE_KEYWORDS.any { lineLower.contains(it) } ||
+                    FALLBACK_DATE_CUE_KEYWORDS.any { lineLower.contains(it) }
+
+                val dates = parseAllExplicitDates(line, allowMonthDayOnly = allowMonthDayOnly)
+                for (dateMillis in dates) {
+                    if (dateMillis in minAllowedMillis..maxAllowedMillis) {
+                        results.add(DateCandidate(dateMillis, lineLower, hasCue))
+                    }
+                }
+            }
+            return results
+        }
+
+        // First scan extractedText for full year-bearing dates, then summary as secondary fallback
+        var candidates = collectCandidates(primaryText, allowMonthDayOnly = false)
+        if (candidates.isEmpty() && secondaryText.isNotBlank()) {
+            candidates = collectCandidates(secondaryText, allowMonthDayOnly = false)
+        }
+        // For tickets/events/coupons/bills, allow month+day without year if no year-bearing date exists
+        if (candidates.isEmpty() && (isTicketOrEventCategory || catLower.contains("coupon") || catLower.contains("bill"))) {
+            candidates = collectCandidates(primaryText, allowMonthDayOnly = true)
+            if (candidates.isEmpty() && secondaryText.isNotBlank()) {
+                candidates = collectCandidates(secondaryText, allowMonthDayOnly = true)
+            }
+        }
+
+        if (candidates.isNotEmpty()) {
+            val upcoming = candidates.filter { it.millis >= startOfToday }
+            val best = when {
+                upcoming.any { it.hasCue } -> upcoming.filter { it.hasCue }.minBy { it.millis }
+                upcoming.isNotEmpty() -> upcoming.minBy { it.millis }
+                candidates.any { it.hasCue } -> candidates.filter { it.hasCue }.maxBy { it.millis }
+                else -> candidates.maxBy { it.millis }
+            }
+            val label = inferFallbackDeadlineLabel(best.lineLower, combinedLower, catLower, tagLowerSet, resolvedCategory)
+            return best.millis to label
+        }
+
+        // Relative window fallback ("expires in 14 days" / "30-day return window")
+        if (!isGenericShoppingPage) {
+            IN_DAYS_REGEX.find(combinedLower)?.let { match ->
+                val days = match.groupValues[1].toIntOrNull()
+                if (days != null && days in 1..365) {
+                    val target = addDaysAtNoon(capturedAtMillis, days)
+                    if (target in minAllowedMillis..maxAllowedMillis) {
+                        return target to inferDeadlineLabel(match.value.lowercase(Locale.US), resolvedCategory)
+                    }
+                }
+            }
+            RETURN_WINDOW_REGEX.find(combinedLower)?.let { match ->
+                val days = match.groupValues[1].toIntOrNull()
+                if (days != null && days in 1..180) {
+                    val target = addDaysAtNoon(capturedAtMillis, days)
+                    if (target in minAllowedMillis..maxAllowedMillis) {
+                        return target to "$days-day return deadline"
+                    }
+                }
+            }
         }
 
         return null to null
@@ -196,66 +329,113 @@ class HeuristicScreenshotAnalyzer {
     }
 
     private fun parseExplicitDate(line: String): Long? {
-        MONTH_DAY_YEAR_REGEX.find(line)?.let { match ->
-            val monthStr = match.groupValues[1]
-            val day = match.groupValues[2].toIntOrNull() ?: return@let
-            val year = match.groupValues[3].toIntOrNull() ?: currentYear()
-            val monthIndex = parseMonth(monthStr)
-            if (monthIndex != null && day in 1..31) {
-                return buildDateMillis(year, monthIndex, day)
+        return parseAllExplicitDates(line, allowMonthDayOnly = true).firstOrNull()
+    }
+
+    private fun parseAllExplicitDates(line: String, allowMonthDayOnly: Boolean): List<Long> {
+        val found = mutableListOf<Long>()
+
+        // 1. Named month + day + year: "DECEMBER 18, 2026", "Dec 18, 2026", "Dec. 18th, 2026"
+        MONTH_DAY_YEAR_REGEX.findAll(line).forEach { match ->
+            val monthIndex = parseMonth(match.groupValues[1]) ?: return@forEach
+            val day = match.groupValues[2].toIntOrNull() ?: return@forEach
+            val year = match.groupValues[3].toIntOrNull() ?: return@forEach
+            if (year in 2020..2040 && day in 1..31) {
+                buildDateMillis(year, monthIndex, day)?.let { found.add(it) }
             }
         }
 
-        ISO_DATE_REGEX.find(line)?.let { match ->
-            val year = match.groupValues[1].toIntOrNull() ?: return@let
-            val month = match.groupValues[2].toIntOrNull() ?: return@let
-            val day = match.groupValues[3].toIntOrNull() ?: return@let
-            if (month in 1..12 && day in 1..31 && year in 2020..2035) {
-                return buildDateMillis(year, month - 1, day)
+        // 2. Day + named month + year: "18 December 2026", "18 Dec 2026"
+        DAY_MONTH_YEAR_REGEX.findAll(line).forEach { match ->
+            val day = match.groupValues[1].toIntOrNull() ?: return@forEach
+            val monthIndex = parseMonth(match.groupValues[2]) ?: return@forEach
+            val year = match.groupValues[3].toIntOrNull() ?: return@forEach
+            if (year in 2020..2040 && day in 1..31) {
+                buildDateMillis(year, monthIndex, day)?.let { found.add(it) }
             }
         }
 
-        SLASH_DATE_REGEX.find(line)?.let { match ->
-            val month = match.groupValues[1].toIntOrNull() ?: return@let
-            val day = match.groupValues[2].toIntOrNull() ?: return@let
-            val rawYear = match.groupValues[3].toIntOrNull() ?: return@let
+        // 3. ISO YYYY-MM-DD or YYYY/MM/DD
+        ISO_DATE_REGEX.findAll(line).forEach { match ->
+            val year = match.groupValues[1].toIntOrNull() ?: return@forEach
+            val month = match.groupValues[2].toIntOrNull() ?: return@forEach
+            val day = match.groupValues[3].toIntOrNull() ?: return@forEach
+            if (year in 2020..2040 && month in 1..12 && day in 1..31) {
+                buildDateMillis(year, month - 1, day)?.let { found.add(it) }
+            }
+        }
+
+        // 4. Numeric DD/MM/YYYY or MM/DD/YYYY (supports '/', '-', '.')
+        SLASH_DATE_REGEX.findAll(line).forEach { match ->
+            val first = match.groupValues[1].toIntOrNull() ?: return@forEach
+            val second = match.groupValues[2].toIntOrNull() ?: return@forEach
+            val rawYear = match.groupValues[3].toIntOrNull() ?: return@forEach
             val year = if (rawYear < 100) 2000 + rawYear else rawYear
-            if (month in 1..12 && day in 1..31 && year in 2020..2035) {
-                return buildDateMillis(year, month - 1, day)
+            if (year !in 2020..2040) return@forEach
+            val (month, day) = when {
+                first > 12 && second in 1..12 -> second to first
+                second > 12 && first in 1..12 -> first to second
+                first in 1..12 && second in 1..31 -> first to second
+                else -> return@forEach
             }
+            buildDateMillis(year, month - 1, day)?.let { found.add(it) }
         }
 
-        MONTH_DAY_ONLY_REGEX.find(line)?.let { match ->
-            val monthStr = match.groupValues[1]
-            val day = match.groupValues[2].toIntOrNull() ?: return@let
-            val monthIndex = parseMonth(monthStr)
-            if (monthIndex != null && day in 1..31) {
-                val cal = Calendar.getInstance()
-                val year = cal.get(Calendar.YEAR)
-                val candidate = buildDateMillis(year, monthIndex, day)
-                val startOfToday = startOfTodayMillis()
-                return if (candidate < startOfToday) {
-                    null
-                } else {
-                    candidate
+        // 5. Optional month + day without year (only when no year-bearing date was matched on this line)
+        if (found.isEmpty() && allowMonthDayOnly) {
+            MONTH_DAY_ONLY_REGEX.findAll(line).forEach { match ->
+                val monthIndex = parseMonth(match.groupValues[1]) ?: return@forEach
+                val day = match.groupValues[2].toIntOrNull() ?: return@forEach
+                if (day in 1..31) {
+                    val year = currentYear()
+                    buildDateMillis(year, monthIndex, day)?.let { candidate ->
+                        if (candidate >= startOfTodayMillis()) {
+                            found.add(candidate)
+                        }
+                    }
                 }
             }
         }
 
-        return null
+        return found.distinct()
     }
 
     private fun inferDeadlineLabel(lower: String, category: ScreenshotCategory): String {
         return when {
             lower.contains("return") || lower.contains("refund") -> "Return deadline"
+            lower.contains("warranty") || lower.contains("guarantee") -> "Warranty expires"
             lower.contains("coupon") || lower.contains("promo") || lower.contains("discount") ||
-                lower.contains("offer") || lower.contains("redeem") -> "Coupon expires"
-            lower.contains("due") || lower.contains("pay by") || lower.contains("bill") -> "Bill due"
-            lower.contains("concert") || lower.contains("live") || lower.contains("doors") -> "Event date"
+                lower.contains("offer") || lower.contains("redeem") || lower.contains("voucher") -> "Coupon expires"
+            lower.contains("due") || lower.contains("pay by") || lower.contains("bill") ||
+                lower.contains("invoice") -> "Bill due"
             lower.contains("flight") || lower.contains("boarding") || lower.contains("gate closes") -> "Boarding pass"
+            lower.contains("concert") || lower.contains("live") || lower.contains("doors") ||
+                lower.contains("ticket") || lower.contains("show") -> "Event date"
             lower.contains("appointment") || lower.contains("reservation") || lower.contains("check-in") ||
                 lower.contains("check in") -> "Appointment"
             category == ScreenshotCategory.TICKETS_EVENTS -> "Event date"
+            category == ScreenshotCategory.RECEIPTS_RETURNS -> "Return deadline"
+            else -> "Expires"
+        }
+    }
+
+    private fun inferFallbackDeadlineLabel(
+        lineLower: String,
+        combinedLower: String,
+        catLower: String,
+        tags: Set<String>,
+        category: ScreenshotCategory
+    ): String {
+        val fromLine = inferDeadlineLabel(lineLower, ScreenshotCategory.OTHER)
+        if (fromLine != "Expires") return fromLine
+        return when {
+            combinedLower.contains("warranty") || catLower.contains("warrant") || tags.any { it.contains("warrant") } -> "Warranty expires"
+            combinedLower.contains("flight") || combinedLower.contains("boarding") || catLower.contains("flight") || tags.contains("flight") -> "Flight date"
+            combinedLower.contains("coupon") || combinedLower.contains("voucher") || combinedLower.contains("promo") || catLower.contains("coupon") || tags.contains("coupon") -> "Coupon expires"
+            combinedLower.contains("bill") || combinedLower.contains("payment due") || combinedLower.contains("invoice") || catLower.contains("bill") || tags.contains("bill") -> "Bill due"
+            combinedLower.contains("return") || combinedLower.contains("refund") -> "Return deadline"
+            combinedLower.contains("appointment") || combinedLower.contains("reservation") -> "Appointment"
+            category == ScreenshotCategory.TICKETS_EVENTS || catLower.contains("ticket") || catLower.contains("event") || tags.any { it.contains("ticket") || it.contains("concert") || it.contains("event") } -> "Event date"
             category == ScreenshotCategory.RECEIPTS_RETURNS -> "Return deadline"
             else -> "Expires"
         }
@@ -407,17 +587,20 @@ class HeuristicScreenshotAnalyzer {
         return cal.timeInMillis
     }
 
-    private fun buildDateMillis(year: Int, monthZeroBased: Int, day: Int): Long {
-        val cal = Calendar.getInstance().apply {
-            set(Calendar.YEAR, year)
-            set(Calendar.MONTH, monthZeroBased)
-            set(Calendar.DAY_OF_MONTH, day)
-            set(Calendar.HOUR_OF_DAY, 18)
-            set(Calendar.MINUTE, 0)
-            set(Calendar.SECOND, 0)
-            set(Calendar.MILLISECOND, 0)
-        }
-        return cal.timeInMillis
+    private fun buildDateMillis(year: Int, monthZeroBased: Int, day: Int): Long? {
+        return runCatching {
+            val cal = Calendar.getInstance().apply {
+                isLenient = false
+                set(Calendar.YEAR, year)
+                set(Calendar.MONTH, monthZeroBased)
+                set(Calendar.DAY_OF_MONTH, day)
+                set(Calendar.HOUR_OF_DAY, 18)
+                set(Calendar.MINUTE, 0)
+                set(Calendar.SECOND, 0)
+                set(Calendar.MILLISECOND, 0)
+            }
+            cal.timeInMillis
+        }.getOrNull()
     }
 
     private fun currentYear(): Int = Calendar.getInstance().get(Calendar.YEAR)
@@ -439,6 +622,8 @@ class HeuristicScreenshotAnalyzer {
     }
 
     companion object {
+        private const val DAY_MS = 24L * 60L * 60L * 1000L
+
         private val IN_DAYS_REGEX = Regex(
             """(?:expires?|return|valid|due)\s+(?:in\s+)?(\d{1,3})\s+days?""",
             RegexOption.IGNORE_CASE
@@ -451,12 +636,16 @@ class HeuristicScreenshotAnalyzer {
             """\b(Jan(?:uary)?|Feb(?:ruary)?|Mar(?:ch)?|Apr(?:il)?|May|Jun(?:e)?|Jul(?:y)?|Aug(?:ust)?|Sep(?:tember)?|Oct(?:ober)?|Nov(?:ember)?|Dec(?:ember)?)\.?\s+(\d{1,2})(?:st|nd|rd|th)?,?\s+(20\d{2})\b""",
             RegexOption.IGNORE_CASE
         )
+        private val DAY_MONTH_YEAR_REGEX = Regex(
+            """\b(\d{1,2})(?:st|nd|rd|th)?\s+(Jan(?:uary)?|Feb(?:ruary)?|Mar(?:ch)?|Apr(?:il)?|May|Jun(?:e)?|Jul(?:y)?|Aug(?:ust)?|Sep(?:tember)?|Oct(?:ober)?|Nov(?:ember)?|Dec(?:ember)?)\.?,?\s+(20\d{2})\b""",
+            RegexOption.IGNORE_CASE
+        )
         private val MONTH_DAY_ONLY_REGEX = Regex(
             """\b(Jan(?:uary)?|Feb(?:ruary)?|Mar(?:ch)?|Apr(?:il)?|May|Jun(?:e)?|Jul(?:y)?|Aug(?:ust)?|Sep(?:tember)?|Oct(?:ober)?|Nov(?:ember)?|Dec(?:ember)?)\.?\s+(\d{1,2})(?:st|nd|rd|th)?\b""",
             RegexOption.IGNORE_CASE
         )
-        private val ISO_DATE_REGEX = Regex("""\b(20\d{2})-(\d{1,2})-(\d{1,2})\b""")
-        private val SLASH_DATE_REGEX = Regex("""\b(\d{1,2})/(\d{1,2})/(20\d{2}|\d{2})\b""")
+        private val ISO_DATE_REGEX = Regex("""\b(20\d{2})[-/](\d{1,2})[-/](\d{1,2})\b""")
+        private val SLASH_DATE_REGEX = Regex("""\b(\d{1,2})[/.\-](\d{1,2})[/.\-](20\d{2}|\d{2})\b""")
         private val WIFI_SSID_REGEX = Regex(
             """(?:network|ssid|wi-?fi)\s*[:\-]?\s*([A-Za-z0-9_\-\. ]{2,28})""",
             RegexOption.IGNORE_CASE
@@ -537,6 +726,15 @@ class HeuristicScreenshotAnalyzer {
             "purchased",
             "order placed",
             "ordered on",
+            "order date",
+            "issued on",
+            "issue date",
+            "date of birth",
+            "birth date",
+            "dob:",
+            "dob ",
+            "printed on",
+            "transaction date",
             "delivered on",
             "posted on",
             "published",
@@ -546,6 +744,65 @@ class HeuristicScreenshotAnalyzer {
             "copyright",
             "©",
             "reviewed on"
+        )
+
+        private val TICKET_EVENT_CATEGORY_TOKENS = listOf(
+            "ticket",
+            "event",
+            "concert",
+            "flight",
+            "boarding",
+            "travel",
+            "appointment",
+            "reservation",
+            "show",
+            "festival"
+        )
+
+        private val TIME_SENSITIVE_CATEGORY_TOKENS = listOf(
+            "receipt",
+            "return",
+            "coupon",
+            "voucher",
+            "promo",
+            "bill",
+            "invoice",
+            "warrant",
+            "deadline",
+            "expir"
+        )
+
+        private val FALLBACK_DATE_CUE_KEYWORDS = listOf(
+            "monday",
+            "tuesday",
+            "wednesday",
+            "thursday",
+            "friday",
+            "saturday",
+            "sunday",
+            "mon,",
+            "tue,",
+            "wed,",
+            "thu,",
+            "fri,",
+            "sat,",
+            "sun,",
+            "doors",
+            "showtime",
+            "concert",
+            "ticket",
+            "admit",
+            "event",
+            "venue",
+            "arena",
+            "stadium",
+            "theater",
+            "theatre",
+            "warranty",
+            "depart",
+            "arrive",
+            "pm",
+            "am"
         )
     }
 }

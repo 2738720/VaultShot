@@ -49,6 +49,7 @@ class ExpiringViewModel(
     init {
         viewModelScope.launch {
             repository.pruneFalseHeuristicDeadlines()
+            repository.healDeadlinesAndSelfDestructTimers()
         }
         viewModelScope.launch {
             repository.cleanupCandidates.collect { candidates ->

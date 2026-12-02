@@ -207,8 +207,8 @@ class CloudAiClient {
             - "tags" MUST have 3 to 6 short lowercase searchable keywords (objects, brands, topics, colors, places).
             - "category" MUST be a concise, natural 1-2 word Title Case category that genuinely fits the photo (e.g. "Screenshots", "Pets", "Code & Tech", "Documents", "People", "Gaming", "Food", "Travel", "Receipts", "Tickets", "Notes", "Memes", "Nature", "Shopping", "Art", "Vehicles", "Music", "Fitness"). Avoid generic words like "Other" or "General" when a specific category fits.
             - "ocrText": Accurately transcribe all visible text from the image (fixing garbled draft OCR, preserving line breaks for receipts, messages, code, or documents). Return "" if the image has no meaningful text.
-            - "deadlineDate": ISO date string "YYYY-MM-DD" ONLY if this image contains an actionable expiration or scheduled event (coupon expiry, return window closing, bill due date, flight/boarding pass, concert/event ticket, appointment). Return null for shopping product pages, delivery estimates, timestamps, chat dates, or general photos.
-            - "deadlineLabel": Short 2-3 word label (e.g. "Return deadline", "Coupon expires", "Bill due", "Boarding pass", "Appointment") when deadlineDate is non-null, otherwise null.
+            - "deadlineDate": Optional ISO date string "YYYY-MM-DD" (or null if none) specifically for time-sensitive items: concert/event tickets, flights/boarding passes, coupons/vouchers, bill due dates, warranties, appointments, reservations, and return deadlines. For tickets, concerts, flights, and events, ALWAYS extract the event/travel date as "YYYY-MM-DD" (e.g. "2026-12-18"). Return null for general photos, chat timestamps, or plain shopping product pages with no deadline.
+            - "deadlineLabel": Short 2-3 word label (e.g. "Concert ticket", "Event date", "Flight date", "Coupon expires", "Bill due", "Warranty expires", "Return deadline", "Appointment") when deadlineDate is non-null, otherwise null.
             - Output ONLY the raw JSON object. No markdown fences, no commentary.
         """.trimIndent()
 
@@ -252,8 +252,8 @@ class CloudAiClient {
             Rules:
             - "category": concise natural 1-2 word Title Case category fitting the actual content (e.g. "Screenshots", "Pets", "Code & Tech", "Documents", "People", "Gaming", "Food", "Travel", "Receipts", "Tickets", "Notes", "Memes", "Nature", "Shopping").
             - "ocrText": Accurate transcription of visible text in the image with clean formatting and line breaks; return "" if there is no readable text.
-            - "deadlineDate": "YYYY-MM-DD" ONLY for an actionable expiration/event (coupon expiry, return deadline, bill due date, ticket/boarding pass, appointment); otherwise null. Never flag random shopping product pages or timestamps.
-            - "deadlineLabel": short 2-3 word label or null.
+            - "deadlineDate": Optional ISO date string "YYYY-MM-DD" (or null if none) for time-sensitive items: concert/event tickets, flights/boarding passes, coupons/vouchers, bill due dates, warranties, appointments, reservations, and return deadlines (e.g. "2026-12-18"). Return null for general photos, chat timestamps, or plain shopping product pages with no deadline.
+            - "deadlineLabel": short 2-3 word label (e.g. "Concert ticket", "Flight date", "Coupon expires", "Bill due", "Warranty expires", "Return deadline") or null.
             Output ONLY valid JSON.
         """.trimIndent()
 
@@ -1008,11 +1008,21 @@ class CloudAiClient {
             ?.trim()
             ?.takeIf { !it.equals("null", ignoreCase = true) }
 
-        val rawDeadline = (obj["deadlineDate"] as? JsonPrimitive)?.contentOrNull
-            ?.trim()
-            ?.takeIf { it.isNotBlank() && !it.equals("null", ignoreCase = true) }
-        val deadlineMillis = rawDeadline?.let { parseIsoDeadlineDate(it) }
-        val rawDeadlineLabel = (obj["deadlineLabel"] as? JsonPrimitive)?.contentOrNull
+        val rawDeadline = listOf(
+            obj["deadlineDate"],
+            obj["deadline_date"],
+            obj["expiryDate"],
+            obj["expirationDate"],
+            obj["eventDate"]
+        ).firstNotNullOfOrNull { el ->
+            (el as? JsonPrimitive)?.contentOrNull
+                ?.trim()
+                ?.takeIf { it.isNotBlank() && !it.equals("null", ignoreCase = true) && !it.equals("none", ignoreCase = true) }
+        }
+        val deadlineMillis = rawDeadline?.let { parseFlexibleDeadlineDate(it) }
+        val rawDeadlineLabel = (obj["deadlineLabel"] ?: obj["deadline_label"])
+            ?.let { it as? JsonPrimitive }
+            ?.contentOrNull
             ?.trim()
             ?.takeIf { it.isNotBlank() && !it.equals("null", ignoreCase = true) }
 
@@ -1027,13 +1037,76 @@ class CloudAiClient {
         )
     }
 
-    private fun parseIsoDeadlineDate(isoDate: String): Long? {
-        val match = Regex("""^(\d{4})-(\d{2})-(\d{2})""").find(isoDate) ?: return null
-        val year = match.groupValues[1].toIntOrNull() ?: return null
-        val month = match.groupValues[2].toIntOrNull() ?: return null
-        val day = match.groupValues[3].toIntOrNull() ?: return null
-        if (year !in 2020..2035 || month !in 1..12 || day !in 1..31) return null
+    private fun parseFlexibleDeadlineDate(rawDate: String): Long? {
+        val trimmed = rawDate.trim()
+        // 1. Preferred ISO YYYY-MM-DD (or YYYY/MM/DD, including ISO timestamps)
+        Regex("""^(\d{4})[-/](\d{1,2})[-/](\d{1,2})""").find(trimmed)?.let { match ->
+            val year = match.groupValues[1].toIntOrNull()
+            val month = match.groupValues[2].toIntOrNull()
+            val day = match.groupValues[3].toIntOrNull()
+            if (year != null && month != null && day != null) {
+                return buildDeadlineMillis(year, month, day)
+            }
+        }
+        // 2. Named month formats: "DECEMBER 18, 2026" / "Dec 18, 2026"
+        Regex(
+            """\b(jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|jul(?:y)?|aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)\.?\s+(\d{1,2})(?:st|nd|rd|th)?(?:\s*,?\s*|\s+)(\d{4})\b""",
+            RegexOption.IGNORE_CASE
+        ).find(trimmed)?.let { match ->
+            val month = parseMonthNumber(match.groupValues[1])
+            val day = match.groupValues[2].toIntOrNull()
+            val year = match.groupValues[3].toIntOrNull()
+            if (month != null && day != null && year != null) {
+                return buildDeadlineMillis(year, month, day)
+            }
+        }
+        // 3. Day-first named month: "18 December 2026" / "18 Dec 2026"
+        Regex(
+            """\b(\d{1,2})(?:st|nd|rd|th)?\s+(?:of\s+)?(jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|jul(?:y)?|aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)\.?(?:\s*,?\s*|\s+)(\d{4})\b""",
+            RegexOption.IGNORE_CASE
+        ).find(trimmed)?.let { match ->
+            val day = match.groupValues[1].toIntOrNull()
+            val month = parseMonthNumber(match.groupValues[2])
+            val year = match.groupValues[3].toIntOrNull()
+            if (month != null && day != null && year != null) {
+                return buildDeadlineMillis(year, month, day)
+            }
+        }
+        // 4. Numeric DD/MM/YYYY or MM/DD/YYYY
+        Regex("""^(\d{1,2})[/.-](\d{1,2})[/.-](\d{4})$""").find(trimmed)?.let { match ->
+            val a = match.groupValues[1].toIntOrNull() ?: return@let
+            val b = match.groupValues[2].toIntOrNull() ?: return@let
+            val year = match.groupValues[3].toIntOrNull() ?: return@let
+            val (month, day) = when {
+                a > 12 && b in 1..12 -> b to a
+                b > 12 && a in 1..12 -> a to b
+                else -> a to b
+            }
+            return buildDeadlineMillis(year, month, day)
+        }
+        return null
+    }
+
+    private fun parseMonthNumber(token: String): Int? = when (token.lowercase(java.util.Locale.US).take(3)) {
+        "jan" -> 1
+        "feb" -> 2
+        "mar" -> 3
+        "apr" -> 4
+        "may" -> 5
+        "jun" -> 6
+        "jul" -> 7
+        "aug" -> 8
+        "sep" -> 9
+        "oct" -> 10
+        "nov" -> 11
+        "dec" -> 12
+        else -> null
+    }
+
+    private fun buildDeadlineMillis(year: Int, month: Int, day: Int): Long? {
+        if (year !in 2020..2040 || month !in 1..12 || day !in 1..31) return null
         val cal = java.util.Calendar.getInstance().apply {
+            isLenient = false
             set(java.util.Calendar.YEAR, year)
             set(java.util.Calendar.MONTH, month - 1)
             set(java.util.Calendar.DAY_OF_MONTH, day)
@@ -1042,7 +1115,7 @@ class CloudAiClient {
             set(java.util.Calendar.SECOND, 0)
             set(java.util.Calendar.MILLISECOND, 0)
         }
-        return cal.timeInMillis
+        return runCatching { cal.timeInMillis }.getOrNull()
     }
 
     private fun stripCodeFences(raw: String): String {

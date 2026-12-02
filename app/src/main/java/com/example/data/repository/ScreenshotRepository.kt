@@ -416,6 +416,70 @@ class ScreenshotRepository(
     }
 
     /**
+     * Backfills missing deadlines via the local regex fallback for already-indexed
+     * time-sensitive items (Tickets, Events, Receipts, Coupons, Bills, Warranties)
+     * and clears premature 24h/short-term self-destruct timers on items with upcoming deadlines.
+     */
+    suspend fun healDeadlinesAndSelfDestructTimers() = withContext(Dispatchers.IO) {
+        val allActive = dao.getAllActiveOnce()
+        val nowMillis = System.currentTimeMillis()
+        var anyUpdated = false
+
+        allActive.forEach { item ->
+            var effectiveExpiryMillis = item.expirationDateMillis
+            var effectiveExpiryLabel = item.expirationLabel
+            var needsUpdate = false
+
+            if (effectiveExpiryMillis == null) {
+                val (fallbackMillis, fallbackLabel) = heuristicAnalyzer.extractDeadlineFallbackForCategory(
+                    extractedText = item.ocrText,
+                    summary = item.aiSummary,
+                    rawCategory = item.category,
+                    tags = item.tagList,
+                    capturedAtMillis = item.capturedAtMillis
+                )
+                if (fallbackMillis != null) {
+                    effectiveExpiryMillis = fallbackMillis
+                    effectiveExpiryLabel = fallbackLabel
+                    needsUpdate = true
+                }
+            }
+
+            var effectiveLifespanType = item.lifespanType
+            var effectiveSelfDestructAt = item.selfDestructAtMillis
+            val expiryMillis = effectiveExpiryMillis
+            val currentSelfDestructAt = effectiveSelfDestructAt
+            val hasFutureDeadline = expiryMillis != null && expiryMillis > nowMillis
+            val hasPrematureTimer = hasFutureDeadline && (
+                item.lifespanEnum == ItemLifespan.TEMPORARY_24H ||
+                    (currentSelfDestructAt != null && currentSelfDestructAt < expiryMillis)
+                )
+
+            if (hasPrematureTimer) {
+                effectiveLifespanType = ItemLifespan.PERMANENT.name
+                effectiveSelfDestructAt = null
+                needsUpdate = true
+            }
+
+            if (needsUpdate) {
+                dao.update(
+                    item.copy(
+                        expirationDateMillis = effectiveExpiryMillis,
+                        expirationLabel = effectiveExpiryLabel,
+                        lifespanType = effectiveLifespanType,
+                        selfDestructAtMillis = effectiveSelfDestructAt
+                    )
+                )
+                anyUpdated = true
+            }
+        }
+
+        if (anyUpdated) {
+            VaultShotWidgetUpdater.requestRefreshAll(context)
+        }
+    }
+
+    /**
      * Computes SHA-256 content hashes lazily ONLY for items sharing an identical
      * non-zero file size with at least one other item, enabling 100% accurate
      * byte-identical duplicate detection without unnecessary disk I/O.
@@ -1794,16 +1858,45 @@ class ScreenshotRepository(
                     displayName = current.displayName,
                     summary = resolvedSummary
                 ).isSensitive
-                // Trust Cloud AI deadline judgment; clear false heuristic deadlines unless user explicitly enabled a reminder
+                // Prefer Cloud AI deadlineDate; fall back to local regex extraction on time-sensitive categories
+                val (fallbackExpiryMillis, fallbackExpiryLabel) = if (aiRes.deadlineDateMillis == null) {
+                    heuristicAnalyzer.extractDeadlineFallbackForCategory(
+                        extractedText = resolvedOcrText,
+                        summary = resolvedSummary,
+                        rawCategory = aiRes.category,
+                        tags = mergedTags,
+                        capturedAtMillis = current.capturedAtMillis
+                    )
+                } else {
+                    null to null
+                }
                 val resolvedExpiryMillis = when {
                     aiRes.deadlineDateMillis != null -> aiRes.deadlineDateMillis
+                    fallbackExpiryMillis != null -> fallbackExpiryMillis
                     current.reminderEnabled -> current.expirationDateMillis
                     else -> null
                 }
                 val resolvedExpiryLabel = when {
-                    aiRes.deadlineDateMillis != null -> aiRes.deadlineLabel
+                    aiRes.deadlineDateMillis != null -> aiRes.deadlineLabel ?: fallbackExpiryLabel
+                    fallbackExpiryMillis != null -> fallbackExpiryLabel
                     current.reminderEnabled -> current.expirationLabel
                     else -> null
+                }
+                val nowMillis = System.currentTimeMillis()
+                val hasFutureDeadline = resolvedExpiryMillis != null && resolvedExpiryMillis > nowMillis
+                val shouldResetPrematureTimer = hasFutureDeadline && (
+                    current.lifespanEnum == ItemLifespan.TEMPORARY_24H ||
+                        (current.selfDestructAtMillis != null && current.selfDestructAtMillis < resolvedExpiryMillis)
+                    )
+                val resolvedLifespanType = if (shouldResetPrematureTimer) {
+                    ItemLifespan.PERMANENT.name
+                } else {
+                    current.lifespanType
+                }
+                val resolvedSelfDestructAt = if (shouldResetPrematureTimer) {
+                    null
+                } else {
+                    current.selfDestructAtMillis
                 }
                 current.copy(
                     ocrText = resolvedOcrText,
@@ -1812,6 +1905,8 @@ class ScreenshotRepository(
                     tags = mergedTags.joinToString(", "),
                     expirationDateMillis = resolvedExpiryMillis,
                     expirationLabel = resolvedExpiryLabel,
+                    lifespanType = resolvedLifespanType,
+                    selfDestructAtMillis = resolvedSelfDestructAt,
                     analyzedByLlm = true,
                     aiIndexed = true,
                     isSensitive = sensitive || current.isSensitive
@@ -1867,13 +1962,31 @@ class ScreenshotRepository(
             displayName = current.displayName,
             summary = resolvedSummary
         ).isSensitive
+        val mergedTags = buildList {
+            if (current.isVideo) add("video")
+            addAll(parsed.tags)
+            addAll(visualLabelsList.take(4))
+        }.distinct().take(10)
+        val (fallbackExpiryMillis, fallbackExpiryLabel) = if (parsed.deadlineDateMillis == null) {
+            heuristicAnalyzer.extractDeadlineFallbackForCategory(
+                extractedText = resolvedOcrText,
+                summary = resolvedSummary,
+                rawCategory = parsed.category,
+                tags = mergedTags,
+                capturedAtMillis = current.capturedAtMillis
+            )
+        } else {
+            null to null
+        }
         val resolvedExpiryMillis = when {
             parsed.deadlineDateMillis != null -> parsed.deadlineDateMillis
+            fallbackExpiryMillis != null -> fallbackExpiryMillis
             current.reminderEnabled -> current.expirationDateMillis
             else -> null
         }
         val resolvedExpiryLabel = when {
-            parsed.deadlineDateMillis != null -> parsed.deadlineLabel
+            parsed.deadlineDateMillis != null -> parsed.deadlineLabel ?: fallbackExpiryLabel
+            fallbackExpiryMillis != null -> fallbackExpiryLabel
             current.reminderEnabled -> current.expirationLabel
             else -> null
         }
@@ -1885,11 +1998,6 @@ class ScreenshotRepository(
             detectedExpirationMillis = resolvedExpiryMillis,
             capturedAtMillis = current.capturedAtMillis
         )
-        val mergedTags = buildList {
-            if (current.isVideo) add("video")
-            addAll(parsed.tags)
-            addAll(visualLabelsList.take(4))
-        }.distinct().take(10)
 
         val updated = current.copy(
             ocrText = resolvedOcrText,
