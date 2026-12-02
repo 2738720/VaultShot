@@ -385,6 +385,50 @@ class CloudAiClient {
         }
     }
 
+    suspend fun translateImageToStructuredMarkdown(
+        config: CloudAiConfig,
+        jpegBytes: ByteArray,
+        sourceLanguageName: String?,
+        targetLanguageName: String
+    ): Result<String> = withContext(Dispatchers.IO) {
+        if (!config.isConfigured) {
+            return@withContext Result.failure(IllegalStateException("Cloud AI is not configured."))
+        }
+        val sourceHint = sourceLanguageName?.takeIf { it.isNotBlank() } ?: "the detected language"
+        val systemInstruction = """
+            You are a precise document and screenshot translator.
+            Look directly at the image and translate ALL visible text from $sourceHint into clean, natural $targetLanguageName.
+            Format the output in clean, readable Markdown that preserves the visual structure of the image:
+            - Use headings (## or ###) for titles, dates, or section headers.
+            - Use Markdown tables (| Column | Column |) for schedules, timetables, menus, receipts, or multi-column grids so times, labels, and details stay cleanly aligned instead of fragmented.
+            - Use concise bullet lists (- item) for lists or grouped details.
+            - Keep paragraphs tight and readable with logical grouping.
+            - Preserve numbers, times, dates, currencies, and proper names accurately.
+            - Do NOT add introductory remarks, explanations, or wrap the response in ```markdown fences. Output ONLY the clean translated Markdown.
+        """.trimIndent()
+
+        runCatching {
+            val raw = sendRequest(
+                config = config,
+                model = config.effectiveIndexingModel,
+                systemInstruction = systemInstruction,
+                parts = listOf(
+                    MultimodalPart.Text(
+                        "Translate all visible text in this image into well-structured $targetLanguageName Markdown."
+                    ),
+                    MultimodalPart.JpegImage(jpegBytes)
+                ),
+                maxOutputTokens = 2400,
+                jsonMode = false
+            )
+            stripCodeFences(raw).trim().also { cleaned ->
+                if (cleaned.isBlank()) {
+                    throw IOException("AI structured translation returned empty text.")
+                }
+            }
+        }
+    }
+
     private fun parseTranslationArray(raw: String, originalTexts: List<String>): List<String> {
         val cleaned = stripCodeFences(raw)
         val root = parseJsonElementLeniently(cleaned)
@@ -1061,6 +1105,36 @@ class CloudAiClient {
                     finalBitmap.compress(Bitmap.CompressFormat.JPEG, quality, out)
                     finalBitmap.recycle()
                     out.toByteArray()
+                }
+            }.getOrNull()
+        }
+
+        fun encodeBitmapToJpeg(
+            bitmap: Bitmap,
+            maxDimensionPx: Int = 1440,
+            quality: Int = 84
+        ): ByteArray? {
+            if (bitmap.isRecycled || bitmap.width <= 0 || bitmap.height <= 0) return null
+            return runCatching {
+                val longest = maxOf(bitmap.width, bitmap.height)
+                val scaled: Bitmap? = if (longest > maxDimensionPx) {
+                    val scale = maxDimensionPx.toFloat() / longest.toFloat()
+                    val targetW = (bitmap.width * scale).toInt().coerceAtLeast(1)
+                    val targetH = (bitmap.height * scale).toInt().coerceAtLeast(1)
+                    Bitmap.createScaledBitmap(bitmap, targetW, targetH, true)
+                } else {
+                    null
+                }
+                val toEncode = scaled ?: bitmap
+                try {
+                    ByteArrayOutputStream().use { out ->
+                        toEncode.compress(Bitmap.CompressFormat.JPEG, quality, out)
+                        out.toByteArray()
+                    }
+                } finally {
+                    if (scaled != null && scaled !== bitmap && !scaled.isRecycled) {
+                        scaled.recycle()
+                    }
                 }
             }.getOrNull()
         }

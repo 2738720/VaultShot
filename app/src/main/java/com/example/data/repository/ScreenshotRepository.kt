@@ -1924,6 +1924,31 @@ class ScreenshotRepository(
         }
     }
 
+    suspend fun translateImageToStructuredText(
+        bitmap: android.graphics.Bitmap,
+        sourceLang: String,
+        targetLang: String
+    ): Result<String> = withContext(Dispatchers.IO) {
+        val config = preferences.settingsFlow.first().toCloudAiConfig()
+        if (!config.isConfigured) {
+            return@withContext Result.failure(IllegalStateException("Cloud AI is not configured."))
+        }
+        val jpegBytes = CloudAiClient.encodeBitmapToJpeg(
+            bitmap = bitmap,
+            maxDimensionPx = 1440,
+            quality = 84
+        ) ?: return@withContext Result.failure(IllegalStateException("Could not encode image for translation."))
+
+        val sourceName = com.example.domain.translate.TranslateLanguageCatalog.displayNameFor(sourceLang)
+        val targetName = com.example.domain.translate.TranslateLanguageCatalog.displayNameFor(targetLang)
+        cloudAiClient.translateImageToStructuredMarkdown(
+            config = config,
+            jpegBytes = jpegBytes,
+            sourceLanguageName = sourceName,
+            targetLanguageName = targetName
+        )
+    }
+
     private suspend fun extractVisualLabelsForEntity(entity: ScreenshotEntity): List<String> {
         return runCatching {
             imageLabeler.extractLabels(entity.previewUri)

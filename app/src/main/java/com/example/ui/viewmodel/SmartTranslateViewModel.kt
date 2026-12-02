@@ -38,6 +38,10 @@ data class SmartTranslateUiState(
     val detectedBlocks: List<DetectedOcrBlock> = emptyList(),
     val translatedBlocks: List<TranslatedBlock> = emptyList(),
     val selectedBlock: TranslatedBlock? = null,
+    val structuredTranslatedText: String? = null,
+    val isLoadingStructuredText: Boolean = false,
+    val isStructuredTextFromAi: Boolean = false,
+    val structuredTextProviderLabel: String? = null,
     val sourceLang: String = TranslateLanguage.ENGLISH,
     val targetLang: String = TranslateLanguageCatalog.resolveSystemTargetLanguage(),
     val isAutoDetectedSource: Boolean = true,
@@ -74,6 +78,7 @@ class SmartTranslateViewModel(
     val uiState: StateFlow<SmartTranslateUiState> = _uiState.asStateFlow()
 
     private var translationJob: Job? = null
+    private var structuredTextJob: Job? = null
 
     init {
         loadAndDetect()
@@ -217,6 +222,7 @@ class SmartTranslateViewModel(
 
     private fun runTranslation(sourceLang: String, targetLang: String) {
         translationJob?.cancel()
+        structuredTextJob?.cancel()
         val current = _uiState.value
         val bitmap = current.sourceBitmap ?: return
         val blocks = current.detectedBlocks
@@ -236,6 +242,10 @@ class SmartTranslateViewModel(
                     isDownloadingModel = false,
                     errorMessage = null,
                     selectedBlock = null,
+                    structuredTranslatedText = null,
+                    isLoadingStructuredText = shouldUseCloudAi,
+                    isStructuredTextFromAi = false,
+                    structuredTextProviderLabel = null,
                     statusMessage = when {
                         sourceLang == targetLang ->
                             "Same language detected — tap target language to translate"
@@ -245,6 +255,36 @@ class SmartTranslateViewModel(
                             "Checking offline language pack…"
                     }
                 )
+            }
+
+            if (shouldUseCloudAi && settings != null) {
+                val providerLabel = settings.aiProviderDisplayLabel
+                structuredTextJob = viewModelScope.launch {
+                    val structuredResult = repository.translateImageToStructuredText(
+                        bitmap = bitmap,
+                        sourceLang = sourceLang,
+                        targetLang = targetLang
+                    )
+                    structuredResult.fold(
+                        onSuccess = { markdown ->
+                            _uiState.update { state ->
+                                state.copy(
+                                    structuredTranslatedText = markdown,
+                                    isLoadingStructuredText = false,
+                                    isStructuredTextFromAi = true,
+                                    structuredTextProviderLabel = providerLabel
+                                )
+                            }
+                        },
+                        onFailure = {
+                            _uiState.update { state ->
+                                state.copy(
+                                    isLoadingStructuredText = false
+                                )
+                            }
+                        }
+                    )
+                }
             }
 
             var usedAiProviderLabel: String? = null
@@ -437,6 +477,7 @@ class SmartTranslateViewModel(
     override fun onCleared() {
         super.onCleared()
         translationJob?.cancel()
+        structuredTextJob?.cancel()
         _uiState.value.renderedBitmap?.let { if (!it.isRecycled) it.recycle() }
         _uiState.value.sourceBitmap?.let { if (!it.isRecycled) it.recycle() }
     }

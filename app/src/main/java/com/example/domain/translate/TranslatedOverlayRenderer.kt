@@ -18,27 +18,54 @@ import android.provider.MediaStore
 import android.text.Layout
 import android.text.StaticLayout
 import android.text.TextPaint
+import android.text.TextUtils
 import androidx.core.content.FileProvider
 import androidx.core.graphics.ColorUtils
 import com.google.mlkit.vision.text.Text
 import java.io.File
 import java.io.FileOutputStream
+import kotlin.math.abs
 import kotlin.math.max
 import kotlin.math.min
+import kotlin.math.sqrt
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
 /**
- * Samples seamless background colors around OCR text boxes, picks high-contrast
- * foreground ink, auto-fits translated text via StaticLayout, renders the overlay
- * onto a clean bitmap copy, and handles Copy / Share / Save Copy exports.
+ * Splits OCR lines/elements along background color boundaries, runs a strict 2-pass
+ * overlay renderer (Pass 1: erase all original text with outer-perimeter median colors;
+ * Pass 2: draw word-boundary auto-fitted & clipped translated text), groups offline
+ * blocks into compact reading paragraphs, and handles Copy / Share / Save exports.
  */
 object TranslatedOverlayRenderer {
 
     private const val TRANSLATE_CACHE_DIR = "translated_images"
-    private const val LIGHT_TEXT_ARGB = 0xFFF9FAFB.toInt()
-    private const val DARK_TEXT_ARGB = 0xFF14181F.toInt()
+    private const val LIGHT_TEXT_ARGB = 0xFFF8FAFC.toInt()
+    private const val DARK_TEXT_ARGB = 0xFF1C2026.toInt()
+    private const val MASK_PAD_PX = 3
+    private const val MASK_CORNER_RADIUS_PX = 2f
+    private const val HORIZONTAL_COLOR_SPLIT_THRESHOLD = 36.0
+    private const val VERTICAL_COLOR_MERGE_THRESHOLD = 32.0
 
+    private data class ElementCluster(
+        val text: String,
+        val box: Rect,
+        val bgColor: Int,
+        val lineHeightPx: Float
+    )
+
+    private data class PreparedRenderBlock(
+        val block: TranslatedBlock,
+        val paddedRect: RectF,
+        val bgColor: Int,
+        val textColor: Int
+    )
+
+    /**
+     * Extracts color-consistent OCR clusters at the line/element-cluster level so text
+     * sitting on different background colors (e.g. a white time column next to a colored
+     * schedule cell) is NEVER merged into a single box.
+     */
     suspend fun extractDetectedBlocks(
         bitmap: Bitmap,
         visionText: Text
@@ -47,104 +74,311 @@ object TranslatedOverlayRenderer {
         var nextId = 1
 
         for (block in visionText.textBlocks) {
-            val rawText = block.text.trim()
-            val rawBox = block.boundingBox ?: continue
-            if (rawText.isEmpty() || rawBox.width() < 6 || rawBox.height() < 6) continue
+            val lineClusters = mutableListOf<ElementCluster>()
 
-            // Clamp bounding box safely inside bitmap bounds
-            val box = Rect(
-                rawBox.left.coerceIn(0, (bitmap.width - 1).coerceAtLeast(0)),
-                rawBox.top.coerceIn(0, (bitmap.height - 1).coerceAtLeast(0)),
-                rawBox.right.coerceIn(1, bitmap.width),
-                rawBox.bottom.coerceIn(1, bitmap.height)
-            )
-            if (box.width() < 6 || box.height() < 6) continue
+            for (line in block.lines) {
+                val lineRaw = line.text.trim()
+                val lineRawBox = line.boundingBox ?: continue
+                if (lineRaw.isEmpty() || lineRawBox.width() < 4 || lineRawBox.height() < 4) continue
 
-            val lineHeights = block.lines.mapNotNull { it.boundingBox?.height()?.toFloat() }
-            val avgLineHeight = if (lineHeights.isNotEmpty()) {
-                lineHeights.average().toFloat()
-            } else {
-                box.height().toFloat()
+                val lineBox = clampRect(lineRawBox, bitmap.width, bitmap.height)
+                if (lineBox.width() < 4 || lineBox.height() < 4) continue
+
+                val elements = line.elements
+                    .mapNotNull { elem ->
+                        val t = elem.text.trim()
+                        val raw = elem.boundingBox ?: return@mapNotNull null
+                        if (t.isEmpty()) return@mapNotNull null
+                        val clamped = clampRect(raw, bitmap.width, bitmap.height)
+                        if (clamped.width() < 2 || clamped.height() < 2) return@mapNotNull null
+                        t to clamped
+                    }
+                    .sortedBy { it.second.left }
+
+                if (elements.size <= 1) {
+                    val bg = sampleOutsideBackgroundColor(bitmap, lineBox)
+                    lineClusters.add(
+                        ElementCluster(
+                            text = lineRaw,
+                            box = lineBox,
+                            bgColor = bg,
+                            lineHeightPx = lineBox.height().toFloat().coerceAtLeast(8f)
+                        )
+                    )
+                    continue
+                }
+
+                // Split elements on the same OCR line whenever background color or column gap changes
+                var curText = StringBuilder(elements[0].first)
+                var curBox = Rect(elements[0].second)
+                var curBg = sampleOutsideBackgroundColor(bitmap, curBox)
+                var curHeight = curBox.height().toFloat().coerceAtLeast(8f)
+
+                for (i in 1 until elements.size) {
+                    val (elemText, elemBox) = elements[i]
+                    val elemBg = sampleOutsideBackgroundColor(bitmap, elemBox)
+                    val gapPx = elemBox.left - curBox.right
+                    val refHeight = max(curHeight, elemBox.height().toFloat())
+                    val sameColor = colorDistance(curBg, elemBg) <= HORIZONTAL_COLOR_SPLIT_THRESHOLD
+                    val smallHorizontalGap = gapPx <= refHeight * 1.45f
+                    val gapHasSameBg = if (gapPx > 2 && sameColor && smallHorizontalGap) {
+                        val gapMidX = (curBox.right + elemBox.left) / 2
+                        val gapMidY = ((curBox.centerY() + elemBox.centerY()) / 2).coerceIn(0, bitmap.height - 1)
+                        val midPixel = bitmap.getPixel(gapMidX.coerceIn(0, bitmap.width - 1), gapMidY)
+                        colorDistance(curBg, midPixel) <= HORIZONTAL_COLOR_SPLIT_THRESHOLD + 12.0
+                    } else {
+                        true
+                    }
+
+                    if (sameColor && smallHorizontalGap && gapHasSameBg) {
+                        curText.append(' ').append(elemText)
+                        curBox.union(elemBox)
+                        curHeight = (curHeight + elemBox.height().toFloat()) / 2f
+                        curBg = sampleOutsideBackgroundColor(bitmap, curBox)
+                    } else {
+                        lineClusters.add(
+                            ElementCluster(
+                                text = curText.toString().trim(),
+                                box = Rect(curBox),
+                                bgColor = curBg,
+                                lineHeightPx = curHeight.coerceAtLeast(8f)
+                            )
+                        )
+                        curText = StringBuilder(elemText)
+                        curBox = Rect(elemBox)
+                        curBg = elemBg
+                        curHeight = elemBox.height().toFloat().coerceAtLeast(8f)
+                    }
+                }
+
+                lineClusters.add(
+                    ElementCluster(
+                        text = curText.toString().trim(),
+                        box = Rect(curBox),
+                        bgColor = curBg,
+                        lineHeightPx = curHeight.coerceAtLeast(8f)
+                    )
+                )
             }
 
-            val sampledBg = sampleBorderBackgroundColor(bitmap, box)
-            val textColor = chooseContrastTextColor(sampledBg)
+            // Carefully merge vertically stacked wrapped lines ONLY when they share the exact
+            // same uniform background color, column alignment, and font height with no divider between them.
+            val mergedClusters = mergeSameColorParagraphLines(bitmap, lineClusters)
 
-            result.add(
-                DetectedOcrBlock(
-                    id = nextId++,
-                    originalText = rawText,
-                    boundingBox = box,
-                    sampledBgColor = sampledBg,
-                    textColor = textColor,
-                    estimatedLineHeightPx = avgLineHeight.coerceAtLeast(10f)
+            for (cluster in mergedClusters) {
+                val box = cluster.box
+                if (cluster.text.isBlank() || box.width() < 4 || box.height() < 4) continue
+                val sampledBg = sampleOutsideBackgroundColor(bitmap, box)
+                val textColor = chooseContrastTextColor(sampledBg)
+                result.add(
+                    DetectedOcrBlock(
+                        id = nextId++,
+                        originalText = cluster.text,
+                        boundingBox = box,
+                        sampledBgColor = sampledBg,
+                        textColor = textColor,
+                        estimatedLineHeightPx = cluster.lineHeightPx.coerceAtLeast(8f)
+                    )
                 )
-            )
+            }
         }
+
         result
     }
 
+    private fun mergeSameColorParagraphLines(
+        bitmap: Bitmap,
+        clusters: List<ElementCluster>
+    ): List<ElementCluster> {
+        if (clusters.size <= 1) return clusters
+        val sorted = clusters.sortedWith(compareBy<ElementCluster> { it.box.top }.thenBy { it.box.left })
+        val merged = mutableListOf<ElementCluster>()
+
+        for (next in sorted) {
+            val matchIndex = merged.indexOfLast { prev ->
+                canMergeVertically(bitmap, prev, next)
+            }
+            if (matchIndex >= 0) {
+                val prev = merged[matchIndex]
+                val combinedBox = Rect(prev.box).apply { union(next.box) }
+                val avgHeight = (prev.lineHeightPx + next.lineHeightPx) / 2f
+                merged[matchIndex] = ElementCluster(
+                    text = "${prev.text}\n${next.text}",
+                    box = combinedBox,
+                    bgColor = prev.bgColor,
+                    lineHeightPx = avgHeight
+                )
+            } else {
+                merged.add(next)
+            }
+        }
+        return merged
+    }
+
+    private fun canMergeVertically(
+        bitmap: Bitmap,
+        upper: ElementCluster,
+        lower: ElementCluster
+    ): Boolean {
+        val verticalGap = lower.box.top - upper.box.bottom
+        val refHeight = max(upper.lineHeightPx, lower.lineHeightPx)
+        // Must be directly below (tight paragraph leading, not a separate row/cell)
+        if (verticalGap < -refHeight * 0.25f || verticalGap > refHeight * 0.65f) return false
+
+        // Must have similar font size (keep headings separate from body lines)
+        val heightRatio = max(upper.lineHeightPx, lower.lineHeightPx) /
+            min(upper.lineHeightPx, lower.lineHeightPx).coerceAtLeast(1f)
+        if (heightRatio > 1.32f) return false
+
+        // Must sit on the same background color
+        if (colorDistance(upper.bgColor, lower.bgColor) > VERTICAL_COLOR_MERGE_THRESHOLD) return false
+
+        // Must overlap substantially horizontally and share a similar left column edge
+        val overlapLeft = max(upper.box.left, lower.box.left)
+        val overlapRight = min(upper.box.right, lower.box.right)
+        val overlapWidth = (overlapRight - overlapLeft).coerceAtLeast(0)
+        val minWidth = min(upper.box.width(), lower.box.width()).coerceAtLeast(1)
+        if (overlapWidth.toFloat() / minWidth.toFloat() < 0.45f) return false
+        if (abs(upper.box.left - lower.box.left) > refHeight * 1.6f) return false
+
+        // Verify there is no horizontal border/divider or background shift between the two lines
+        if (verticalGap >= 2 && overlapWidth >= 4) {
+            val midY = ((upper.box.bottom + lower.box.top) / 2).coerceIn(0, bitmap.height - 1)
+            val samples = 5
+            var mismatched = 0
+            for (s in 0 until samples) {
+                val sampleX = (overlapLeft + (overlapWidth * (s + 0.5f) / samples).toInt())
+                    .coerceIn(0, bitmap.width - 1)
+                val pixel = bitmap.getPixel(sampleX, midY)
+                if (colorDistance(upper.bgColor, pixel) > VERTICAL_COLOR_MERGE_THRESHOLD + 12.0) {
+                    mismatched++
+                }
+            }
+            if (mismatched >= 2) return false
+        }
+
+        return true
+    }
+
+    private fun clampRect(raw: Rect, width: Int, height: Int): Rect {
+        val left = raw.left.coerceIn(0, (width - 1).coerceAtLeast(0))
+        val top = raw.top.coerceIn(0, (height - 1).coerceAtLeast(0))
+        val right = raw.right.coerceIn(left, width)
+        val bottom = raw.bottom.coerceIn(top, height)
+        return Rect(left, top, right, bottom)
+    }
+
+    private fun colorDistance(c1: Int, c2: Int): Double {
+        val dr = (Color.red(c1) - Color.red(c2)).toDouble()
+        val dg = (Color.green(c1) - Color.green(c2)).toDouble()
+        val db = (Color.blue(c1) - Color.blue(c2)).toDouble()
+        return sqrt(dr * dr + dg * dg + db * db)
+    }
+
     /**
-     * Expands [box] by 2–4px on all sides (clamped strictly to image bounds) so
-     * background masking completely covers serifs, descenders, and anti-aliased edges
-     * of the original text without bleeding outside the bitmap.
+     * Expands [box] by 3px on all sides (clamped strictly to image bounds) so background
+     * masking covers serifs, descenders, and anti-aliased edges of the original text.
      */
-    private fun computePaddedBox(box: Rect, imageWidth: Int, imageHeight: Int): Rect {
-        val padPx = (min(imageWidth, imageHeight) * 0.0035f)
-            .toInt()
-            .coerceIn(2, 4)
-        val left = (box.left - padPx).coerceIn(0, imageWidth)
-        val top = (box.top - padPx).coerceIn(0, imageHeight)
-        val right = (box.right + padPx).coerceIn(left, imageWidth)
-        val bottom = (box.bottom + padPx).coerceIn(top, imageHeight)
+    private fun computeMaskBox(box: Rect, imageWidth: Int, imageHeight: Int): Rect {
+        val left = (box.left - MASK_PAD_PX).coerceIn(0, imageWidth)
+        val top = (box.top - MASK_PAD_PX).coerceIn(0, imageHeight)
+        val right = (box.right + MASK_PAD_PX).coerceIn(left, imageWidth)
+        val bottom = (box.bottom + MASK_PAD_PX).coerceIn(top, imageHeight)
         return Rect(left, top, right, bottom)
     }
 
     /**
-     * Samples pixels along the outer edges of the padded box and computes the per-channel
-     * median RGB so ink strokes or thin UI borders don't pollute the background fill.
+     * Samples pixels strictly 2–4px OUTSIDE [box]'s perimeter, filters out dark ink /
+     * contrasting text outlier pixels, and computes the per-channel median RGB color.
      */
-    fun sampleBorderBackgroundColor(bitmap: Bitmap, box: Rect): Int {
+    fun sampleOutsideBackgroundColor(bitmap: Bitmap, box: Rect): Int {
         val w = bitmap.width
         val h = bitmap.height
         if (w <= 0 || h <= 0) return Color.BLACK
 
-        val padded = computePaddedBox(box, w, h)
-        val left = padded.left.coerceIn(0, w - 1)
-        val right = (padded.right - 1).coerceIn(0, w - 1)
-        val top = padded.top.coerceIn(0, h - 1)
-        val bottom = (padded.bottom - 1).coerceIn(0, h - 1)
-
-        val reds = ArrayList<Int>(128)
-        val greens = ArrayList<Int>(128)
-        val blues = ArrayList<Int>(128)
+        val pixels = ArrayList<Int>(192)
+        val lums = ArrayList<Double>(192)
 
         fun addSample(x: Int, y: Int) {
-            val pixel = bitmap.getPixel(x.coerceIn(0, w - 1), y.coerceIn(0, h - 1))
+            if (x < 0 || x >= w || y < 0 || y >= h) return
+            val pixel = bitmap.getPixel(x, y)
             if (Color.alpha(pixel) < 32) return
-            reds.add(Color.red(pixel))
-            greens.add(Color.green(pixel))
-            blues.add(Color.blue(pixel))
+            pixels.add(pixel)
+            lums.add(ColorUtils.calculateLuminance(pixel))
         }
 
-        val stepX = max(1, (right - left) / 28)
-        val stepY = max(1, (bottom - top) / 24)
+        val stepX = max(1, box.width() / 20)
+        val stepY = max(1, box.height() / 16)
 
-        var x = left
-        while (x <= right) {
-            addSample(x, top)
-            addSample(x, bottom)
-            x += stepX
+        // Sample rings 2px, 3px, and 4px outside the perimeter
+        for (offset in 2..4) {
+            val outerLeft = box.left - offset
+            val outerRight = box.right + offset
+            val outerTop = box.top - offset
+            val outerBottom = box.bottom + offset
+
+            var x = max(0, outerLeft)
+            val endX = min(w - 1, outerRight)
+            while (x <= endX) {
+                addSample(x, outerTop)
+                addSample(x, outerBottom)
+                x += stepX
+            }
+
+            var y = max(0, outerTop + 1)
+            val endY = min(h - 1, outerBottom - 1)
+            while (y <= endY) {
+                addSample(outerLeft, y)
+                addSample(outerRight, y)
+                y += stepY
+            }
         }
-        var y = top
-        while (y <= bottom) {
-            addSample(left, y)
-            addSample(right, y)
-            y += stepY
+
+        // Fallback if box touches all 4 image edges
+        if (pixels.isEmpty()) {
+            val clamped = clampRect(box, w, h)
+            val edgeL = clamped.left.coerceIn(0, w - 1)
+            val edgeR = (clamped.right - 1).coerceIn(0, w - 1)
+            val edgeT = clamped.top.coerceIn(0, h - 1)
+            val edgeB = (clamped.bottom - 1).coerceIn(0, h - 1)
+            addSample(edgeL, edgeT)
+            addSample(edgeR, edgeT)
+            addSample(edgeL, edgeB)
+            addSample(edgeR, edgeB)
+        }
+
+        if (pixels.isEmpty()) return Color.DKGRAY
+
+        val sortedLums = lums.sorted()
+        val p75Lum = sortedLums[(sortedLums.size * 3 / 4).coerceAtMost(sortedLums.lastIndex)]
+        val p25Lum = sortedLums[(sortedLums.size / 4).coerceAtMost(sortedLums.lastIndex)]
+
+        val reds = ArrayList<Int>(pixels.size)
+        val greens = ArrayList<Int>(pixels.size)
+        val blues = ArrayList<Int>(pixels.size)
+
+        // Filter out dark text pixels on light backgrounds (or bright text pixels on dark backgrounds)
+        for (i in pixels.indices) {
+            val lum = lums[i]
+            val keep = when {
+                p75Lum >= 0.45 -> lum >= max(0.28, p75Lum - 0.24)
+                p25Lum <= 0.28 -> lum <= min(0.55, p25Lum + 0.24)
+                else -> true
+            }
+            if (keep) {
+                val px = pixels[i]
+                reds.add(Color.red(px))
+                greens.add(Color.green(px))
+                blues.add(Color.blue(px))
+            }
         }
 
         if (reds.isEmpty()) {
-            return Color.DKGRAY
+            for (px in pixels) {
+                reds.add(Color.red(px))
+                greens.add(Color.green(px))
+                blues.add(Color.blue(px))
+            }
         }
 
         reds.sort()
@@ -160,8 +394,9 @@ object TranslatedOverlayRenderer {
     }
 
     /**
-     * Renders every translated block directly onto a copy of [source], preserving
-     * seamless sampled background patches and dynamically auto-fitted wrapped text.
+     * Strict 2-pass overlay renderer (used identically for both live preview and exported bitmaps):
+     * - PASS 1: Erase ALL original text boxes using their outer-perimeter median background color.
+     * - PASS 2: Draw auto-fitted, word-wrapped, strictly clipped translated text inside every box.
      */
     suspend fun renderTranslatedBitmap(
         source: Bitmap,
@@ -170,44 +405,65 @@ object TranslatedOverlayRenderer {
         val output = source.copy(Bitmap.Config.ARGB_8888, true)
         val canvas = Canvas(output)
 
-        val bgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            style = Paint.Style.FILL
-        }
-        val textPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
-            typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.NORMAL)
-        }
-
+        val prepared = ArrayList<PreparedRenderBlock>(blocks.size)
         for (block in blocks) {
             val b = block.boundingBox
             if (b.width() <= 2 || b.height() <= 2) continue
+            val maskRect = computeMaskBox(b, source.width, source.height)
+            if (maskRect.width() <= 2 || maskRect.height() <= 2) continue
 
-            val paddedRect = computePaddedBox(b, source.width, source.height)
-            if (paddedRect.width() <= 2 || paddedRect.height() <= 2) continue
-            val expanded = RectF(paddedRect)
-
-            // Re-sample median edge color from the clean source bitmap on the exact padded box
-            val sampledBg = sampleBorderBackgroundColor(source, b)
+            // Always sample from the clean untouched source bitmap
+            val sampledBg = sampleOutsideBackgroundColor(source, b)
             val resolvedTextColor = chooseContrastTextColor(sampledBg)
+            prepared.add(
+                PreparedRenderBlock(
+                    block = block,
+                    paddedRect = RectF(maskRect),
+                    bgColor = sampledBg,
+                    textColor = resolvedTextColor
+                )
+            )
+        }
 
-            // Solid opaque rectangle guarantees 100% coverage of original characters (no rounded-corner bleed)
-            bgPaint.color = sampledBg
+        // PASS 1: Cleanly erase ALL original text boxes before any translated text is drawn
+        val bgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            style = Paint.Style.FILL
+        }
+        for (item in prepared) {
+            bgPaint.color = item.bgColor
             bgPaint.alpha = 255
-            canvas.drawRect(expanded, bgPaint)
+            canvas.drawRoundRect(
+                item.paddedRect,
+                MASK_CORNER_RADIUS_PX,
+                MASK_CORNER_RADIUS_PX,
+                bgPaint
+            )
+        }
 
-            val padX = min(3f, expanded.width() * 0.04f).coerceAtLeast(1f)
-            val padY = min(2f, expanded.height() * 0.04f).coerceAtLeast(1f)
-            val availWidth = (expanded.width() - padX * 2f).toInt().coerceAtLeast(4)
-            val availHeight = (expanded.height() - padY * 2f).coerceAtLeast(4f)
+        // PASS 2: Draw word-wrapped, auto-fitted translated text clipped strictly to each box
+        val textPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
+            typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.NORMAL)
+        }
+        for (item in prepared) {
+            val expanded = item.paddedRect
+            val block = item.block
+            val text = block.translatedText.trim()
+            if (text.isEmpty()) continue
 
-            textPaint.color = resolvedTextColor
-            textPaint.typeface = if (block.estimatedLineHeightPx > 34f && block.translatedText.length < 48) {
+            val innerPadX = min(2f, expanded.width() * 0.03f)
+            val innerPadY = min(1.5f, expanded.height() * 0.03f)
+            val availWidth = (expanded.width() - innerPadX * 2f).toInt().coerceAtLeast(4)
+            val availHeight = (expanded.height() - innerPadY * 2f).coerceAtLeast(4f)
+
+            textPaint.color = item.textColor
+            textPaint.typeface = if (block.estimatedLineHeightPx > 34f && text.length < 44) {
                 Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
             } else {
                 Typeface.create(Typeface.SANS_SERIF, Typeface.NORMAL)
             }
 
             val fittedLayout = buildAutoFitStaticLayout(
-                text = block.translatedText.trim(),
+                text = text,
                 paint = textPaint,
                 maxWidthPx = availWidth,
                 maxHeightPx = availHeight,
@@ -217,7 +473,7 @@ object TranslatedOverlayRenderer {
             canvas.save()
             canvas.clipRect(expanded)
             val verticalOffset = ((availHeight - fittedLayout.height) / 2f).coerceAtLeast(0f)
-            canvas.translate(expanded.left + padX, expanded.top + padY + verticalOffset)
+            canvas.translate(expanded.left + innerPadX, expanded.top + innerPadY + verticalOffset)
             fittedLayout.draw(canvas)
             canvas.restore()
         }
@@ -232,18 +488,18 @@ object TranslatedOverlayRenderer {
         maxHeightPx: Float,
         preferredLineHeightPx: Float
     ): StaticLayout {
-        val minSize = 4f
-        // Start near the original line height, capped to available box height
+        // Keep a readable floor scaled gracefully for small cells, ellipsizing if still too long
+        val minReadableSize = min(9f, max(6.5f, maxHeightPx * 0.58f))
         val maxSize = min(
-            maxHeightPx * 0.94f,
-            max(minSize + 2f, preferredLineHeightPx * 1.05f)
-        ).coerceAtLeast(minSize)
+            maxHeightPx * 0.92f,
+            max(minReadableSize + 2f, preferredLineHeightPx * 1.02f)
+        ).coerceAtLeast(minReadableSize)
 
         val nonBreakableWords = extractNonBreakableWords(text)
 
         fun fitsCleanly(sizePx: Float): StaticLayout? {
             paint.textSize = sizePx
-            // Guarantee no non-CJK word is wider than the bounding box so StaticLayout never splits mid-word
+            // Prevent mid-word splits by verifying every non-CJK word fits horizontally
             for (word in nonBreakableWords) {
                 if (paint.measureText(word) > maxWidthPx.toFloat()) {
                     return null
@@ -256,10 +512,10 @@ object TranslatedOverlayRenderer {
             return layout
         }
 
-        // Binary search to find the largest font size that fits cleanly inside width & height
-        var low = minSize
+        // Binary-search font-sizing loop to find the largest size fitting both width & height
+        var low = minReadableSize
         var high = maxSize
-        var bestSize = minSize
+        var bestSize = minReadableSize
         var bestLayout: StaticLayout? = null
 
         repeat(14) {
@@ -274,44 +530,48 @@ object TranslatedOverlayRenderer {
             }
         }
 
-        // Explicit shrink loop fallback if the binary search never found a clean fit above minSize
-        if (bestLayout == null) {
-            var currentSize = bestSize
-            while (currentSize > minSize) {
-                val candidate = fitsCleanly(currentSize)
-                if (candidate != null) {
-                    return candidate
-                }
-                currentSize = (currentSize - 0.5f).coerceAtLeast(minSize)
-            }
-            paint.textSize = minSize
-            return createStaticLayout(text, paint, maxWidthPx)
+        if (bestLayout != null) {
+            paint.textSize = bestSize
+            return bestLayout!!
         }
 
-        paint.textSize = bestSize
-        return bestLayout!!
+        // At minimum readable floor and still too long: ellipsize cleanly within max fitting lines
+        paint.textSize = minReadableSize
+        val probeLine = createStaticLayout("Ag", paint, maxWidthPx)
+        val singleLineHeight = probeLine.height.toFloat().coerceAtLeast(minReadableSize)
+        val maxLines = max(1, (maxHeightPx / singleLineHeight).toInt())
+        return createStaticLayout(
+            text = text,
+            paint = paint,
+            widthPx = maxWidthPx,
+            maxLines = maxLines,
+            ellipsize = true
+        )
     }
 
     private fun createStaticLayout(
         text: String,
         paint: TextPaint,
-        widthPx: Int
+        widthPx: Int,
+        maxLines: Int = Int.MAX_VALUE,
+        ellipsize: Boolean = false
     ): StaticLayout {
-        return StaticLayout.Builder
+        val builder = StaticLayout.Builder
             .obtain(text, 0, text.length, paint, widthPx.coerceAtLeast(1))
             .setAlignment(Layout.Alignment.ALIGN_NORMAL)
             .setLineSpacing(0f, 1.02f)
             .setIncludePad(false)
             .setBreakStrategy(Layout.BREAK_STRATEGY_SIMPLE)
             .setHyphenationFrequency(Layout.HYPHENATION_FREQUENCY_NONE)
-            .build()
+        if (maxLines < Int.MAX_VALUE) {
+            builder.setMaxLines(maxLines)
+        }
+        if (ellipsize) {
+            builder.setEllipsize(TextUtils.TruncateAt.END)
+        }
+        return builder.build()
     }
 
-    /**
-     * Extracts contiguous runs of non-whitespace, non-CJK characters (words) so we can
-     * ensure every word fits horizontally without ever being split mid-word, while still
-     * allowing CJK/ideographic scripts to wrap naturally between characters.
-     */
     private fun extractNonBreakableWords(text: String): List<String> {
         val words = ArrayList<String>()
         val current = StringBuilder()
@@ -358,9 +618,6 @@ object TranslatedOverlayRenderer {
         return false
     }
 
-    /**
-     * Detects whether StaticLayout split a non-CJK word across two consecutive lines.
-     */
     private fun hasMidWordBreak(text: String, layout: StaticLayout): Boolean {
         if (layout.lineCount <= 1) return false
         for (i in 0 until layout.lineCount - 1) {
@@ -368,13 +625,97 @@ object TranslatedOverlayRenderer {
             if (lineEnd <= 0 || lineEnd >= text.length) continue
             val prevCp = Character.codePointBefore(text, lineEnd)
             val nextCp = Character.codePointAt(text, lineEnd)
-            val prevIsWordChar = !Character.isWhitespace(prevCp) && !isCjkOrIdeograph(prevCp) && prevCp != '-'.code && prevCp != '/'.code
+            val prevIsWordChar = !Character.isWhitespace(prevCp) &&
+                !isCjkOrIdeograph(prevCp) &&
+                prevCp != '-'.code &&
+                prevCp != '/'.code
             val nextIsWordChar = !Character.isWhitespace(nextCp) && !isCjkOrIdeograph(nextCp)
             if (prevIsWordChar && nextIsWordChar) {
                 return true
             }
         }
         return false
+    }
+
+    /**
+     * Groups translated OCR blocks by spatial proximity into clean, compact rows and
+     * paragraphs for the offline Text tab fallback (avoiding isolated lines with huge gaps).
+     */
+    fun formatBlocksAsCompactParagraphs(
+        blocks: List<TranslatedBlock>,
+        useOriginalText: Boolean = false
+    ): String {
+        if (blocks.isEmpty()) return ""
+        val ordered = blocks.sortedWith(
+            compareBy<TranslatedBlock> { it.boundingBox.top }.thenBy { it.boundingBox.left }
+        )
+
+        // Group blocks sharing the same visual horizontal row (e.g. time + event label)
+        val rows = mutableListOf<MutableList<TranslatedBlock>>()
+        for (block in ordered) {
+            val row = rows.lastOrNull { existingRow ->
+                val anchor = existingRow.first()
+                val overlapTop = max(anchor.boundingBox.top, block.boundingBox.top)
+                val overlapBottom = min(anchor.boundingBox.bottom, block.boundingBox.bottom)
+                val overlapH = (overlapBottom - overlapTop).coerceAtLeast(0)
+                val minH = min(anchor.boundingBox.height(), block.boundingBox.height()).coerceAtLeast(1)
+                overlapH.toFloat() / minH.toFloat() >= 0.45f
+            }
+            if (row != null) {
+                row.add(block)
+            } else {
+                rows.add(mutableListOf(block))
+            }
+        }
+
+        val sb = StringBuilder()
+        var prevBottom: Int? = null
+        var prevLineHeight = 20f
+
+        for (row in rows) {
+            row.sortBy { it.boundingBox.left }
+            val rowTop = row.minOf { it.boundingBox.top }
+            val rowBottom = row.maxOf { it.boundingBox.bottom }
+            val rowLineHeight = row.map { it.estimatedLineHeightPx }.average().toFloat().coerceAtLeast(12f)
+
+            val rowText = buildString {
+                row.forEachIndexed { idx, block ->
+                    val piece = (if (useOriginalText) block.originalText else block.translatedText)
+                        .lines()
+                        .map { it.trim() }
+                        .filter { it.isNotEmpty() }
+                        .joinToString(" ")
+                    if (piece.isEmpty()) return@forEachIndexed
+                    if (isNotEmpty()) {
+                        val prevRight = row[idx - 1].boundingBox.right
+                        val hGap = block.boundingBox.left - prevRight
+                        if (hGap > rowLineHeight * 1.8f) {
+                            append(" — ")
+                        } else {
+                            append(" ")
+                        }
+                    }
+                    append(piece)
+                }
+            }.trim()
+
+            if (rowText.isEmpty()) continue
+
+            if (sb.isNotEmpty() && prevBottom != null) {
+                val vGap = rowTop - prevBottom
+                val refH = max(prevLineHeight, rowLineHeight)
+                if (vGap > refH * 1.35f) {
+                    sb.append("\n\n")
+                } else {
+                    sb.append("\n")
+                }
+            }
+            sb.append(rowText)
+            prevBottom = rowBottom
+            prevLineHeight = rowLineHeight
+        }
+
+        return sb.toString().trim()
     }
 
     suspend fun exportToShareCacheUri(

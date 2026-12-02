@@ -100,9 +100,13 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.example.domain.translate.DetectedOcrBlock
 import com.example.domain.translate.SupportedLanguage
 import com.example.domain.translate.TranslateLanguageCatalog
 import com.example.domain.translate.TranslatedBlock
+import com.example.domain.translate.TranslatedOverlayRenderer
+import com.example.ui.components.StructuredMarkdownDocument
+import com.example.ui.components.formatStructuredMarkdownForClipboard
 import com.example.ui.theme.SafeExpiryColor
 import com.example.ui.viewmodel.SmartTranslateViewModel
 import kotlin.math.min
@@ -292,6 +296,10 @@ fun SmartTranslateScreen(
                 TranslateFullTextView(
                     translatedBlocks = uiState.translatedBlocks,
                     detectedBlocks = uiState.detectedBlocks,
+                    structuredTranslatedText = uiState.structuredTranslatedText,
+                    isLoadingStructuredText = uiState.isLoadingStructuredText,
+                    isStructuredTextFromAi = uiState.isStructuredTextFromAi,
+                    structuredTextProviderLabel = uiState.structuredTextProviderLabel,
                     sourceName = TranslateLanguageCatalog.displayNameFor(uiState.sourceLang),
                     targetName = TranslateLanguageCatalog.displayNameFor(uiState.targetLang),
                     isSameLanguage = uiState.isSameLanguage,
@@ -850,7 +858,11 @@ private fun TranslateViewModeToggle(
 @Composable
 private fun TranslateFullTextView(
     translatedBlocks: List<TranslatedBlock>,
-    detectedBlocks: List<com.example.domain.translate.DetectedOcrBlock>,
+    detectedBlocks: List<DetectedOcrBlock>,
+    structuredTranslatedText: String?,
+    isLoadingStructuredText: Boolean,
+    isStructuredTextFromAi: Boolean,
+    structuredTextProviderLabel: String?,
     sourceName: String,
     targetName: String,
     isSameLanguage: Boolean,
@@ -861,15 +873,64 @@ private fun TranslateFullTextView(
 ) {
     var showOriginal by rememberSaveable { mutableStateOf(false) }
 
-    val fullTranslatedText = remember(translatedBlocks, detectedBlocks, isSameLanguage) {
+    val compactFallbackText = remember(translatedBlocks, detectedBlocks) {
         if (translatedBlocks.isNotEmpty()) {
-            translatedBlocks.joinToString("\n\n") { it.translatedText.trim() }.trim()
+            TranslatedOverlayRenderer.formatBlocksAsCompactParagraphs(
+                blocks = translatedBlocks,
+                useOriginalText = false
+            )
         } else if (detectedBlocks.isNotEmpty()) {
-            detectedBlocks.joinToString("\n\n") { it.originalText.trim() }.trim()
+            val asTranslated = detectedBlocks.map { block ->
+                TranslatedBlock(
+                    id = block.id,
+                    originalText = block.originalText,
+                    translatedText = block.originalText,
+                    boundingBox = block.boundingBox,
+                    sampledBgColor = block.sampledBgColor,
+                    textColor = block.textColor,
+                    estimatedLineHeightPx = block.estimatedLineHeightPx
+                )
+            }
+            TranslatedOverlayRenderer.formatBlocksAsCompactParagraphs(
+                blocks = asTranslated,
+                useOriginalText = true
+            )
         } else {
             ""
         }
     }
+
+    val compactOriginalText = remember(translatedBlocks, detectedBlocks) {
+        if (translatedBlocks.isNotEmpty()) {
+            TranslatedOverlayRenderer.formatBlocksAsCompactParagraphs(
+                blocks = translatedBlocks,
+                useOriginalText = true
+            )
+        } else {
+            compactFallbackText
+        }
+    }
+
+    val useStructuredAiView = !isSameLanguage &&
+        !showOriginal &&
+        isStructuredTextFromAi &&
+        !structuredTranslatedText.isNullOrBlank()
+
+    val clipboardText = remember(
+        useStructuredAiView,
+        structuredTranslatedText,
+        showOriginal,
+        compactOriginalText,
+        compactFallbackText
+    ) {
+        when {
+            showOriginal -> compactOriginalText
+            useStructuredAiView -> formatStructuredMarkdownForClipboard(structuredTranslatedText.orEmpty())
+            else -> compactFallbackText
+        }
+    }
+
+    val hasAnyContent = useStructuredAiView || compactFallbackText.isNotEmpty()
 
     Box(
         modifier = modifier
@@ -877,7 +938,7 @@ private fun TranslateFullTextView(
             .testTag("translate_full_text_view")
     ) {
         when {
-            isBusy && fullTranslatedText.isEmpty() -> {
+            (isBusy || isLoadingStructuredText) && !hasAnyContent -> {
                 Column(
                     modifier = Modifier.align(Alignment.Center),
                     horizontalAlignment = Alignment.CenterHorizontally,
@@ -885,14 +946,18 @@ private fun TranslateFullTextView(
                 ) {
                     CircularProgressIndicator(color = MaterialTheme.colorScheme.primary)
                     Text(
-                        text = statusMessage,
+                        text = if (isLoadingStructuredText) {
+                            "Formatting structured translation…"
+                        } else {
+                            statusMessage
+                        },
                         style = MaterialTheme.typography.bodyMedium,
                         color = Color.White.copy(alpha = 0.8f)
                     )
                 }
             }
 
-            fullTranslatedText.isEmpty() -> {
+            !hasAnyContent -> {
                 Column(
                     modifier = Modifier.align(Alignment.Center),
                     horizontalAlignment = Alignment.CenterHorizontally,
@@ -931,9 +996,19 @@ private fun TranslateFullTextView(
                                 overflow = TextOverflow.Ellipsis
                             )
                             Text(
-                                text = "Long-press text to select",
+                                text = when {
+                                    showOriginal -> "Original text • Long-press to select"
+                                    useStructuredAiView && !structuredTextProviderLabel.isNullOrBlank() ->
+                                        "Formatted by $structuredTextProviderLabel • Select to copy"
+                                    useStructuredAiView ->
+                                        "Structured translation • Select to copy"
+                                    else ->
+                                        "Long-press text to select"
+                                },
                                 style = MaterialTheme.typography.labelSmall,
-                                color = Color.White.copy(alpha = 0.62f)
+                                color = Color.White.copy(alpha = 0.62f),
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
                             )
                         }
 
@@ -964,7 +1039,7 @@ private fun TranslateFullTextView(
                             }
 
                             FilledTonalButton(
-                                onClick = { onCopyAll(fullTranslatedText) },
+                                onClick = { onCopyAll(clipboardText) },
                                 shape = RoundedCornerShape(999.dp),
                                 contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
                                 modifier = Modifier
@@ -992,47 +1067,70 @@ private fun TranslateFullTextView(
                             .weight(1f)
                             .fillMaxWidth()
                     ) {
-                        SelectionContainer {
-                            Column(
-                                modifier = Modifier
-                                    .fillMaxSize()
-                                    .verticalScroll(rememberScrollState())
-                                    .padding(18.dp),
-                                verticalArrangement = Arrangement.spacedBy(14.dp)
-                            ) {
-                                if (showOriginal && !isSameLanguage && translatedBlocks.isNotEmpty()) {
-                                    translatedBlocks.forEachIndexed { idx, block ->
-                                        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                                            Text(
-                                                text = block.translatedText.trim(),
-                                                style = MaterialTheme.typography.bodyLarge.copy(
-                                                    lineHeight = 24.sp
-                                                ),
-                                                color = Color.White
-                                            )
-                                            Text(
-                                                text = block.originalText.trim(),
-                                                style = MaterialTheme.typography.bodySmall.copy(
-                                                    lineHeight = 18.sp
-                                                ),
-                                                color = Color.White.copy(alpha = 0.58f)
-                                            )
-                                        }
-                                        if (idx < translatedBlocks.lastIndex) {
-                                            HorizontalDivider(
-                                                color = Color.White.copy(alpha = 0.1f)
-                                            )
-                                        }
+                        Column(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .verticalScroll(rememberScrollState())
+                                .padding(horizontal = 16.dp, vertical = 14.dp),
+                            verticalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            if (isLoadingStructuredText && !showOriginal && !isSameLanguage && !useStructuredAiView) {
+                                Surface(
+                                    shape = RoundedCornerShape(12.dp),
+                                    color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.25f),
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Row(
+                                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                    ) {
+                                        CircularProgressIndicator(
+                                            strokeWidth = 2.dp,
+                                            color = MaterialTheme.colorScheme.primary,
+                                            modifier = Modifier.size(14.dp)
+                                        )
+                                        Text(
+                                            text = "Formatting structured layout with AI…",
+                                            style = MaterialTheme.typography.labelMedium,
+                                            color = Color.White.copy(alpha = 0.85f)
+                                        )
                                     }
-                                } else {
-                                    Text(
-                                        text = fullTranslatedText,
-                                        style = MaterialTheme.typography.bodyLarge.copy(
-                                            lineHeight = 25.sp
-                                        ),
-                                        color = Color.White,
-                                        modifier = Modifier.testTag("translate_full_text_content")
-                                    )
+                                }
+                            }
+
+                            SelectionContainer {
+                                when {
+                                    useStructuredAiView -> {
+                                        StructuredMarkdownDocument(
+                                            markdown = structuredTranslatedText.orEmpty(),
+                                            modifier = Modifier.testTag("translate_structured_text_content")
+                                        )
+                                    }
+
+                                    showOriginal && !isSameLanguage -> {
+                                        Text(
+                                            text = compactOriginalText,
+                                            style = MaterialTheme.typography.bodyMedium.copy(
+                                                fontSize = 15.sp,
+                                                lineHeight = 22.sp
+                                            ),
+                                            color = Color.White.copy(alpha = 0.92f),
+                                            modifier = Modifier.testTag("translate_original_text_content")
+                                        )
+                                    }
+
+                                    else -> {
+                                        Text(
+                                            text = compactFallbackText,
+                                            style = MaterialTheme.typography.bodyMedium.copy(
+                                                fontSize = 15.sp,
+                                                lineHeight = 22.sp
+                                            ),
+                                            color = Color.White.copy(alpha = 0.94f),
+                                            modifier = Modifier.testTag("translate_full_text_content")
+                                        )
+                                    }
                                 }
                             }
                         }

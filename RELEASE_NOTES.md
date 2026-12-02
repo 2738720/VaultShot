@@ -1,3 +1,9 @@
+## What's New in VaultShot v2.2.3
+
+- **Overhauled In-Image Translation Overlay:** Upgraded both the live preview and exported/copied images to a strict 2-pass renderer that splits text boxes across background color boundaries, masks original letters cleanly using outer-perimeter median background sampling, and auto-fits translated text with word-boundary wrapping, readable sizing, and strict clipping so no letters bleed through or overflow.
+- **Structured AI Translation Text Tab:** When online with a configured Vision AI model, the Text tab now formats translations directly from the image into clean headings, aligned schedule/table layouts, and bullet lists with full text selection and one-tap Copy All. When offline, OCR lines are grouped by spatial proximity into compact, readable rows and paragraphs.
+- **Gallery Layout & Indexing Polish:** Added the "List (Details)" view and persistent "Group by date" toggle in the gallery layout menu, fixed the "1 photo left" indexing counter mismatch, and updated GitHub Releases to publish only the latest version's release notes.
+
 ## What's New in VaultShot v2.2.0
 
 - **Native Material 3 UI Redesign:** Replaced custom teal card borders and dark navy chrome with clean Material 3 neutral tonal surfaces, refined elevation hierarchy, and standard tonal controls across the gallery, Expiring, Lockbox, and Settings screens.
