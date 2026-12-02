@@ -1,11 +1,11 @@
-## What's New
+## What's New in VaultShot v2.1.0
 
-- **Fast-scroll timeline scrubber:** Drag the right-edge thumb to fly through hundreds or thousands of photos with a floating Month/Year date bubble and subtle haptic ticks as you cross each month.
-- **Instant gallery sync:** New photos and screenshots now pop into your gallery right away without waiting on OCR or Cloud AI indexing.
-- **Cleaner top header and pinned "+" button:** Removed the extra badges and subtitle clutter so your photos start higher on screen, and pinned the new collection "+" button right onto the categories bar.
-- **Compact floating bottom bar:** Slimmed down the bottom nav into a rounded pill that floats over your gallery, plus a new "Floating Bottom Bar" switch in Settings -> Appearance if you prefer it docked.
-- **Fixed search back button:** Pressing Back while searching now clears your search and brings you back to your gallery instead of closing the app.
-- **Dynamic AI categories:** Replaced the fixed default category list with real categories generated from your own photos, showing only tabs that actually have items in them.
-- **Much more accurate duplicates and deadlines:** Tightened duplicate matching with stricter visual checks and exact file hashing, and stopped Expiring from flagging random dates on shopping pages.
-- **"On This Day" memories strip:** Added a throwback strip at the top of your gallery for photos taken on this day in past years (and it stays hidden when there are none).
-- **Streamlined Photo Studio and Guided BYOK AI:** Lightweight Photo Studio without local LLM/LaMa bloat, plus 30-second setup for free Google Gemini, OpenAI, Claude, OpenRouter, or 100% offline ML Kit.
+- **AI-first OCR & Translation with offline ML Kit fallback:** Uses your configured AI model when online for much cleaner text extraction (both during Smart AI Indexing and via "Extract & Copy Text") and fast, accurate translation, automatically falling back to on-device ML Kit when offline—plus fixed ML Kit language pack downloads.
+- **Dedicated Archived Gallery:** View archived photos from the Vault top bar or Settings, restore individual items or everything at once back to your Vault, or permanently delete them.
+- **Dynamic AI Indexing Batch Size & Auto-Retry:** Automatically adapts batch sizes per provider (5 images/batch for Gemini/OpenAI/Claude/OpenRouter, 2 images/batch for Groq/Qwen), auto-lowers batch size on HTTP 400 image-limit errors, retries HTTP 429 rate limits, and adds an optional batch-size override in Advanced Settings.
+- **Re-index All Photos:** Switch AI models anytime with a new "Re-index All Photos" action in Settings that clears old AI tags, summaries, categories, and stale deadline flags before starting a fresh pass.
+- **Fixed Fast-Scroll Timeline Scrubber:** Improved right-edge touch handling so dragging the fast-scroll thumb smoothly scrubs through your gallery with a live Month/Year bubble and haptic ticks.
+- **Looping Videos & Cleaner Category Organization:** Videos now loop continuously by default, the pinned "+" new collection button sits on the left edge of the category bar, and hardcoded preset categories and the Checklist tool have been removed in favor of your own collections and dynamic AI categories.
+- **Accurate Expiring Tab & Badge:** Automatically purges legacy false-positive on-device expiring dates and keeps the bottom navigation Expiring badge synced directly to visible Expiring items.
+- **Settings Reliability Fix:** Fixed the AI provider selector in Settings so it always reflects your saved provider instead of resetting to Offline when opened.
+- **Instant Gallery Sync & Floating Bottom Bar:** New photos and screenshots appear immediately without waiting for AI indexing, paired with a cleaner top header, compact floating/docked bottom bar toggle, "On This Day" memories, and proper search Back-button handling.
