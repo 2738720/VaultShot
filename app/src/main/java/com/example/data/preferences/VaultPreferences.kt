@@ -41,6 +41,17 @@ enum class BackgroundIndexFrequency(val minutes: Long, val label: String) {
     DAILY(1440L, "Daily")
 }
 
+enum class TranslationEngineMode(val label: String, val subtitle: String) {
+    AUTO(
+        label = "Auto (AI if connected, Offline fallback)",
+        subtitle = "Translates text with your fast AI model when online; falls back to offline ML Kit automatically"
+    ),
+    ON_DEVICE_ONLY(
+        label = "On-Device Only (ML Kit)",
+        subtitle = "Always translates 100% offline using downloaded ML Kit language packs"
+    )
+}
+
 enum class AiProviderMode(val title: String, val subtitle: String) {
     GEMINI(
         title = "Free Google Gemini (Recommended — No credit card)",
@@ -150,6 +161,7 @@ data class VaultSettingsState(
     val floatingBottomBarEnabled: Boolean = true,
     val lastScanMillis: Long = 0L,
     val translateWifiOnly: Boolean = false,
+    val translationEngineMode: TranslationEngineMode = TranslationEngineMode.AUTO,
     val useMonitoredFolders: Boolean = false,
     val monitoredBucketIds: Set<String> = emptySet(),
     val monitoredFolderNames: Set<String> = emptySet(),
@@ -215,6 +227,7 @@ class VaultPreferences(private val context: Context) {
         val FLOATING_BOTTOM_BAR = booleanPreferencesKey("floating_bottom_bar_enabled")
         val LAST_SCAN_MILLIS = longPreferencesKey("last_scan_millis")
         val TRANSLATE_WIFI_ONLY = booleanPreferencesKey("translate_wifi_only")
+        val TRANSLATION_ENGINE_MODE = stringPreferencesKey("translation_engine_mode")
         val USE_MONITORED_FOLDERS = booleanPreferencesKey("use_monitored_folders")
         val MONITORED_BUCKET_IDS = stringSetPreferencesKey("monitored_bucket_ids")
         val MONITORED_FOLDER_NAMES = stringSetPreferencesKey("monitored_folder_names")
@@ -249,6 +262,9 @@ class VaultPreferences(private val context: Context) {
         val otherPresetName = prefs[Keys.OTHER_AI_PROVIDER_PRESET] ?: OtherAiProviderPreset.OPENAI.name
         val otherPreset = OtherAiProviderPreset.entries.firstOrNull { it.name == otherPresetName }
             ?: OtherAiProviderPreset.OPENAI
+        val translationEngineName = prefs[Keys.TRANSLATION_ENGINE_MODE] ?: TranslationEngineMode.AUTO.name
+        val translationEngineMode = TranslationEngineMode.entries.firstOrNull { it.name == translationEngineName }
+            ?: TranslationEngineMode.AUTO
 
         VaultSettingsState(
             hasCompletedInitialSetup = prefs[Keys.HAS_COMPLETED_INITIAL_SETUP] ?: false,
@@ -268,6 +284,7 @@ class VaultPreferences(private val context: Context) {
             floatingBottomBarEnabled = prefs[Keys.FLOATING_BOTTOM_BAR] ?: true,
             lastScanMillis = prefs[Keys.LAST_SCAN_MILLIS] ?: 0L,
             translateWifiOnly = prefs[Keys.TRANSLATE_WIFI_ONLY] ?: false,
+            translationEngineMode = translationEngineMode,
             useMonitoredFolders = prefs[Keys.USE_MONITORED_FOLDERS] ?: false,
             monitoredBucketIds = prefs[Keys.MONITORED_BUCKET_IDS] ?: emptySet(),
             monitoredFolderNames = prefs[Keys.MONITORED_FOLDER_NAMES] ?: emptySet(),
@@ -354,6 +371,10 @@ class VaultPreferences(private val context: Context) {
 
     suspend fun setTranslateWifiOnly(enabled: Boolean) {
         context.vaultDataStore.edit { it[Keys.TRANSLATE_WIFI_ONLY] = enabled }
+    }
+
+    suspend fun setTranslationEngineMode(mode: TranslationEngineMode) {
+        context.vaultDataStore.edit { it[Keys.TRANSLATION_ENGINE_MODE] = mode.name }
     }
 
     suspend fun setMonitoredFolders(

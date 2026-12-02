@@ -13,6 +13,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
@@ -146,37 +147,33 @@ class TranslationLanguagesViewModel(
         viewModelScope.launch {
             downloadingCodes.update { it + code }
             try {
-                val requireWifi = uiState.value.wifiOnly
+                val requireWifi = repository.settings.first().translateWifiOnly
                 val result = OnDeviceTranslateEngine.downloadLanguageModel(
                     languageCode = code,
                     requireWifi = requireWifi
                 )
+                val refreshed = OnDeviceTranslateEngine.getDownloadedLanguageCodes()
                 result.fold(
                     onSuccess = {
-                        val refreshed = OnDeviceTranslateEngine.getDownloadedLanguageCodes()
-                        downloadedCodes.value = refreshed + code
+                        downloadedCodes.value = if (code in refreshed) refreshed else refreshed + code
                         snackbarMessage.value =
                             "Downloaded ${language.displayName} (~${TranslationLanguagesUiState.ESTIMATED_PACK_MB} MB)"
                     },
                     onFailure = { error ->
-                        downloadedCodes.value = OnDeviceTranslateEngine.getDownloadedLanguageCodes()
-                        if (error is TranslationDownloadTimeoutException) {
-                            timeoutDialogMessage.value = error.message
-                                ?: OnDeviceTranslateEngine.TIMEOUT_USER_MESSAGE
-                        } else {
-                            val rawError = error.localizedMessage?.takeIf { it.isNotBlank() }
-                                ?: error.message?.takeIf { it.isNotBlank() }
-                                ?: "Unknown error"
-                            val wifiSuffix = if (requireWifi) " (Wi-Fi only is ON)" else ""
-                            snackbarMessage.value = "Download error: $rawError$wifiSuffix"
-                        }
+                        downloadedCodes.value = refreshed
+                        val exactError = error.localizedMessage?.takeIf { it.isNotBlank() }
+                            ?: error.message?.takeIf { it.isNotBlank() }
+                            ?: error::class.java.simpleName
+                        val wifiSuffix = if (requireWifi) " (Wi-Fi only is ON)" else ""
+                        snackbarMessage.value = "Download failed: $exactError$wifiSuffix"
                     }
                 )
             } catch (e: Exception) {
+                downloadedCodes.value = OnDeviceTranslateEngine.getDownloadedLanguageCodes()
                 val msg = e.localizedMessage?.takeIf { it.isNotBlank() }
                     ?: e.message?.takeIf { it.isNotBlank() }
-                    ?: "Download failed"
-                snackbarMessage.value = "Download error: $msg"
+                    ?: e::class.java.simpleName
+                snackbarMessage.value = "Download failed: $msg"
             } finally {
                 downloadingCodes.update { it - code }
             }

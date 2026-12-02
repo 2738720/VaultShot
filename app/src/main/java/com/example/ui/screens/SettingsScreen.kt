@@ -100,6 +100,7 @@ import com.example.BuildConfig
 import com.example.R
 import com.example.data.preferences.BackgroundIndexFrequency
 import com.example.data.preferences.ExpiredHandlingMode
+import com.example.data.preferences.TranslationEngineMode
 import com.example.domain.media.MediaStoreScreenshotScanner
 import com.example.ui.components.GuidedAiSetupWizard
 import com.example.ui.components.IndexingBanner
@@ -786,19 +787,83 @@ fun SettingsScreen(
                 }
 
                 SettingsSectionCard(
-                    title = "Offline Translation",
+                    title = "Translation",
                     icon = Icons.Rounded.Translate
                 ) {
                     val count = uiState.installedTranslateLanguagesCount
                     val mb = count * 30
                     val summaryLine = if (count > 0) {
-                        "$count language${if (count == 1) "" else "s"} installed • ~$mb MB"
+                        "$count offline pack${if (count == 1) "" else "s"} installed • ~$mb MB"
                     } else {
-                        "0 languages installed • ~30 MB per pack"
+                        "0 offline packs installed • ~30 MB per pack"
                     }
 
                     Text(
-                        text = "Download or remove ML Kit translation packs on demand. Zero language packs are bundled inside the APK.",
+                        text = "Translation Engine",
+                        style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
+                        color = MaterialTheme.colorScheme.onSurface
+                    )
+                    Spacer(modifier = Modifier.height(8.dp))
+
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        TranslationEngineMode.entries.forEach { engineMode ->
+                            val isSelected = uiState.settings.translationEngineMode == engineMode
+                            Surface(
+                                onClick = { viewModel.setTranslationEngineMode(engineMode) },
+                                shape = RoundedCornerShape(14.dp),
+                                color = if (isSelected) {
+                                    MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f)
+                                } else {
+                                    MaterialTheme.colorScheme.surfaceContainer
+                                },
+                                border = BorderStroke(
+                                    width = if (isSelected) 1.5.dp else 1.dp,
+                                    color = if (isSelected) {
+                                        MaterialTheme.colorScheme.primary
+                                    } else {
+                                        MaterialTheme.colorScheme.outlineVariant
+                                    }
+                                ),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("translation_engine_${engineMode.name.lowercase()}")
+                            ) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 12.dp, vertical = 10.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    RadioButton(
+                                        selected = isSelected,
+                                        onClick = { viewModel.setTranslationEngineMode(engineMode) }
+                                    )
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = engineMode.label,
+                                            style = MaterialTheme.typography.bodyMedium.copy(
+                                                fontWeight = FontWeight.SemiBold
+                                            ),
+                                            color = MaterialTheme.colorScheme.onSurface
+                                        )
+                                        Text(
+                                            text = engineMode.subtitle,
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    Spacer(modifier = Modifier.height(14.dp))
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                    Spacer(modifier = Modifier.height(12.dp))
+
+                    Text(
+                        text = "Manage offline ML Kit language packs for airplane mode or on-device translation. Zero packs are bundled inside the APK.",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -835,7 +900,7 @@ fun SettingsScreen(
                                 )
                                 Column {
                                     Text(
-                                        text = "Translation Languages",
+                                        text = "Offline Language Packs (ML Kit)",
                                         style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
                                         color = MaterialTheme.colorScheme.onSurface
                                     )

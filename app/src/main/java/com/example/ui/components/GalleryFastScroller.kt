@@ -7,8 +7,8 @@ import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.gestures.awaitEachGesture
-import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.fillMaxHeight
@@ -34,13 +34,13 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
-import androidx.compose.ui.input.pointer.positionChange
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.testTag
@@ -48,8 +48,10 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.zIndex
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
-import kotlin.math.abs
+import kotlinx.coroutines.launch
 import kotlin.math.roundToInt
 
 private const val AUTO_HIDE_DELAY_MS = 1500L
@@ -168,10 +170,12 @@ private fun GalleryFastScrollerCore(
 
     val density = LocalDensity.current
     val view = LocalView.current
+    val coroutineScope = rememberCoroutineScope()
 
     var isDragging by remember { mutableStateOf(false) }
     var dragFraction by remember { mutableFloatStateOf(0f) }
     var isThumbVisible by remember { mutableStateOf(false) }
+    var activeScrollJob by remember { mutableStateOf<Job?>(null) }
 
     LaunchedEffect(isScrollInProgress, isDragging, canScrollVertically) {
         if (!canScrollVertically) {
@@ -196,29 +200,18 @@ private fun GalleryFastScrollerCore(
         label = "fast_scroller_slide"
     )
 
+    // Follow finger directly while dragging; follow LazyGridState only when not dragging
     val displayedFraction = if (isDragging) dragFraction else scrollFraction
 
-    val dragTargetLayoutIndex = remember(isDragging, dragFraction, itemCount, headerItemCount) {
-        if (!isDragging) return@remember -1
+    val dragPhotoIndex = remember(dragFraction, itemCount) {
         val maxPhotoIndex = (itemCount - 1).coerceAtLeast(0)
-        if (dragFraction <= 0.004f) {
-            0
-        } else {
-            headerItemCount + (dragFraction * maxPhotoIndex).roundToInt().coerceIn(0, maxPhotoIndex)
-        }
+        (dragFraction * maxPhotoIndex).roundToInt().coerceIn(0, maxPhotoIndex)
     }
-
-    val latestOnScrollToLayoutIndex by rememberUpdatedState(onScrollToLayoutIndex)
-    LaunchedEffect(isDragging, dragTargetLayoutIndex) {
-        if (isDragging && dragTargetLayoutIndex >= 0) {
-            latestOnScrollToLayoutIndex(dragTargetLayoutIndex)
-        }
-    }
-
     val visiblePhotoIndex = (firstVisibleItemIndex - headerItemCount)
         .coerceIn(0, (itemCount - 1).coerceAtLeast(0))
-    val activeDateLabel = remember(visiblePhotoIndex, itemCount, labelForPhotoIndex) {
-        if (itemCount > 0) labelForPhotoIndex(visiblePhotoIndex) else ""
+    val activePhotoIndex = if (isDragging) dragPhotoIndex else visiblePhotoIndex
+    val activeDateLabel = remember(activePhotoIndex, itemCount, labelForPhotoIndex) {
+        if (itemCount > 0) labelForPhotoIndex(activePhotoIndex) else ""
     }
 
     // Subtle haptic tick whenever scrubbing crosses into a different month
@@ -245,82 +238,53 @@ private fun GalleryFastScrollerCore(
         label = "fast_scroller_thumb_height"
     )
 
-    val latestDisplayedFraction by rememberUpdatedState(displayedFraction)
-    val latestCanInteract by rememberUpdatedState(canScrollVertically && (isThumbVisible || isDragging))
+    val latestOnScrollToLayoutIndex by rememberUpdatedState(onScrollToLayoutIndex)
+    val latestHeaderItemCount by rememberUpdatedState(headerItemCount)
 
     BoxWithConstraints(
         modifier = modifier
             .fillMaxSize()
+            .zIndex(10f)
             .padding(top = topInsetPadding, bottom = bottomInsetPadding)
     ) {
         val trackHeightPx = constraints.maxHeight.toFloat().coerceAtLeast(1f)
         val thumbHeightPx = with(density) { thumbHeight.toPx() }
         val scrollableTrackPx = (trackHeightPx - thumbHeightPx).coerceAtLeast(1f)
         val thumbTopPx = (displayedFraction * scrollableTrackPx).roundToInt()
-        val grabTolerancePx = with(density) { 44.dp.toPx() }
         val bubbleHeightApproxPx = with(density) { 40.dp.toPx() }
 
         val latestScrollableTrackPx by rememberUpdatedState(scrollableTrackPx)
         val latestThumbHeightPx by rememberUpdatedState(thumbHeightPx)
-        val latestGrabTolerancePx by rememberUpdatedState(grabTolerancePx)
 
-        // Right-edge 48dp touch zone that only grabs touches near the visible thumb
-        Box(
-            modifier = Modifier
-                .align(Alignment.CenterEnd)
-                .fillMaxHeight()
-                .width(48.dp)
-                .testTag("gallery_fast_scroller_track")
-                .pointerInput(Unit) {
-                    awaitEachGesture {
-                        val down = awaitFirstDown(requireUnconsumed = false)
-                        if (!latestCanInteract) return@awaitEachGesture
+        fun fractionFromTouchY(touchY: Float): Float {
+            val liveTrack = latestScrollableTrackPx
+            val liveThumb = latestThumbHeightPx
+            return ((touchY - liveThumb / 2f) / liveTrack).coerceIn(0f, 1f)
+        }
 
-                        val currentFraction = latestDisplayedFraction
-                        val currentTrackPx = latestScrollableTrackPx
-                        val currentThumbPx = latestThumbHeightPx
-                        val thumbCenterY = currentFraction * currentTrackPx + currentThumbPx / 2f
-                        if (abs(down.position.y - thumbCenterY) > latestGrabTolerancePx) {
-                            return@awaitEachGesture
-                        }
-
-                        down.consume()
-                        view.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
-                        dragFraction = ((down.position.y - currentThumbPx / 2f) / currentTrackPx)
-                            .coerceIn(0f, 1f)
-                        isDragging = true
-
-                        val pointerId = down.id
-                        try {
-                            while (true) {
-                                val event = awaitPointerEvent()
-                                val change = event.changes.firstOrNull { it.id == pointerId }
-                                    ?: event.changes.firstOrNull()
-                                    ?: break
-                                if (!change.pressed) {
-                                    change.consume()
-                                    break
-                                }
-                                if (change.positionChange().y != 0f) {
-                                    change.consume()
-                                    val liveTrackPx = latestScrollableTrackPx
-                                    val liveThumbPx = latestThumbHeightPx
-                                    dragFraction = ((change.position.y - liveThumbPx / 2f) / liveTrackPx)
-                                        .coerceIn(0f, 1f)
-                                }
-                            }
-                        } finally {
-                            isDragging = false
-                        }
-                    }
-                }
-        )
+        fun jumpToFraction(fraction: Float) {
+            val clamped = fraction.coerceIn(0f, 1f)
+            val maxPhotoIndex = (itemCount - 1).coerceAtLeast(0)
+            val targetPhotoIndex = (clamped * maxPhotoIndex).roundToInt().coerceIn(0, maxPhotoIndex)
+            val targetLayoutIndex = if (clamped <= 0.004f) {
+                0
+            } else {
+                latestHeaderItemCount + targetPhotoIndex
+            }
+            activeScrollJob?.cancel()
+            activeScrollJob = coroutineScope.launch {
+                latestOnScrollToLayoutIndex(targetLayoutIndex)
+            }
+        }
 
         // Floating Month & Year pill to the left of the thumb (shown only while actively dragging)
         if (isDragging && activeDateLabel.isNotBlank()) {
             val bubbleTopPx = (
                 thumbTopPx + (thumbHeightPx - bubbleHeightApproxPx) / 2f
-            ).roundToInt().coerceIn(0, (trackHeightPx - bubbleHeightApproxPx).roundToInt().coerceAtLeast(0))
+            ).roundToInt().coerceIn(
+                0,
+                (trackHeightPx - bubbleHeightApproxPx).roundToInt().coerceAtLeast(0)
+            )
 
             Surface(
                 shape = RoundedCornerShape(
@@ -354,7 +318,7 @@ private fun GalleryFastScrollerCore(
             }
         }
 
-        // Sleek draggable fast-scroll thumb on the right edge
+        // Visual fast-scroll thumb on the right edge
         if (thumbAlpha > 0.01f) {
             Surface(
                 shape = RoundedCornerShape(
@@ -406,6 +370,51 @@ private fun GalleryFastScrollerCore(
                     )
                 }
             }
+        }
+
+        // Invisible 48dp right-edge touch overlay on top (zIndex 10f) so it always wins touches over the grid
+        if (canScrollVertically && (isThumbVisible || isDragging)) {
+            Box(
+                modifier = Modifier
+                    .align(Alignment.CenterEnd)
+                    .fillMaxHeight()
+                    .width(48.dp)
+                    .zIndex(10f)
+                    .testTag("gallery_fast_scroller_track")
+                    .pointerInput(itemCount) {
+                        detectVerticalDragGestures(
+                            onDragStart = { startOffset ->
+                                view.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
+                                isDragging = true
+                                val fraction = fractionFromTouchY(startOffset.y)
+                                dragFraction = fraction
+                                jumpToFraction(fraction)
+                            },
+                            onDragEnd = {
+                                isDragging = false
+                            },
+                            onDragCancel = {
+                                isDragging = false
+                            },
+                            onVerticalDrag = { change, _ ->
+                                change.consume()
+                                val fraction = fractionFromTouchY(change.position.y)
+                                dragFraction = fraction
+                                jumpToFraction(fraction)
+                            }
+                        )
+                    }
+                    .pointerInput(itemCount) {
+                        detectTapGestures(
+                            onTap = { tapOffset ->
+                                view.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
+                                val fraction = fractionFromTouchY(tapOffset.y)
+                                dragFraction = fraction
+                                jumpToFraction(fraction)
+                            }
+                        )
+                    }
+            )
         }
     }
 }

@@ -2,10 +2,13 @@ package com.example.ui.viewmodel
 
 import android.content.Context
 import android.graphics.Bitmap
+import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
 import android.net.Uri
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
+import com.example.data.preferences.TranslationEngineMode
 import com.example.data.repository.ScreenshotRepository
 import com.example.domain.ocr.MlKitOcrEngine
 import com.example.domain.redaction.RedactionRenderer
@@ -220,35 +223,68 @@ class SmartTranslateViewModel(
         if (blocks.isEmpty()) return
 
         translationJob = viewModelScope.launch {
+            val settings = repository.settings.firstOrNull()
+            val shouldUseCloudAi = sourceLang != targetLang &&
+                settings != null &&
+                settings.translationEngineMode == TranslationEngineMode.AUTO &&
+                settings.isCloudAiConfigured &&
+                isDeviceOnline(appContext)
+
             _uiState.update {
                 it.copy(
                     isTranslating = true,
                     isDownloadingModel = false,
                     errorMessage = null,
                     selectedBlock = null,
-                    statusMessage = if (sourceLang == targetLang) {
-                        "Same language detected — tap target language to translate"
-                    } else {
-                        "Checking offline language pack…"
+                    statusMessage = when {
+                        sourceLang == targetLang ->
+                            "Same language detected — tap target language to translate"
+                        shouldUseCloudAi ->
+                            "Translating with ${settings?.aiProviderDisplayLabel ?: "AI"}…"
+                        else ->
+                            "Checking offline language pack…"
                     }
                 )
             }
 
-            val wifiOnly = repository.settings.firstOrNull()?.translateWifiOnly ?: false
-            val result = OnDeviceTranslateEngine.translateBlocks(
-                blocks = blocks,
-                sourceLang = sourceLang,
-                targetLang = targetLang,
-                requireWifi = wifiOnly,
-                onDownloadStateChange = { downloading, label ->
+            var usedAiProviderLabel: String? = null
+            var result: Result<List<TranslatedBlock>>? = null
+
+            if (shouldUseCloudAi && settings != null) {
+                val aiResult = repository.translateBlocksWithCloudAi(
+                    blocks = blocks,
+                    sourceLang = sourceLang,
+                    targetLang = targetLang
+                )
+                if (aiResult.isSuccess) {
+                    result = aiResult
+                    usedAiProviderLabel = settings.aiProviderDisplayLabel
+                } else {
                     _uiState.update {
                         it.copy(
-                            isDownloadingModel = downloading,
-                            statusMessage = label
+                            statusMessage = "AI unavailable — falling back to offline ML Kit…"
                         )
                     }
                 }
-            )
+            }
+
+            if (result == null) {
+                val wifiOnly = settings?.translateWifiOnly ?: false
+                result = OnDeviceTranslateEngine.translateBlocks(
+                    blocks = blocks,
+                    sourceLang = sourceLang,
+                    targetLang = targetLang,
+                    requireWifi = wifiOnly,
+                    onDownloadStateChange = { downloading, label ->
+                        _uiState.update {
+                            it.copy(
+                                isDownloadingModel = downloading,
+                                statusMessage = label
+                            )
+                        }
+                    }
+                )
+            }
 
             val refreshedDownloaded = OnDeviceTranslateEngine.getDownloadedLanguageCodes()
 
@@ -267,6 +303,7 @@ class SmartTranslateViewModel(
                     }
 
                     val oldRendered = _uiState.value.renderedBitmap
+                    val blockLabel = "${translated.size} text block${if (translated.size == 1) "" else "s"}"
                     _uiState.update {
                         it.copy(
                             isTranslating = false,
@@ -274,10 +311,13 @@ class SmartTranslateViewModel(
                             translatedBlocks = translated,
                             renderedBitmap = rendered,
                             downloadedLanguageCodes = refreshedDownloaded,
-                            statusMessage = if (sourceLang == targetLang) {
-                                "Detected ${TranslateLanguageCatalog.displayNameFor(sourceLang)} — tap target to translate"
-                            } else {
-                                "Translated ${translated.size} text block${if (translated.size == 1) "" else "s"}"
+                            statusMessage = when {
+                                sourceLang == targetLang ->
+                                    "Detected ${TranslateLanguageCatalog.displayNameFor(sourceLang)} — tap target to translate"
+                                usedAiProviderLabel != null ->
+                                    "Translated $blockLabel via $usedAiProviderLabel"
+                                else ->
+                                    "Translated $blockLabel offline (ML Kit)"
                             }
                         )
                     }
@@ -286,17 +326,28 @@ class SmartTranslateViewModel(
                     }
                 },
                 onFailure = { error ->
+                    val exactMsg = error.localizedMessage?.takeIf { it.isNotBlank() }
+                        ?: error.message?.takeIf { it.isNotBlank() }
+                        ?: "Check connection for first-time model download"
                     _uiState.update {
                         it.copy(
                             isTranslating = false,
                             isDownloadingModel = false,
                             downloadedLanguageCodes = refreshedDownloaded,
-                            snackbarMessage = "Offline translation failed: ${error.message ?: "Check connection for first-time model download"}"
+                            snackbarMessage = "Translation failed: $exactMsg"
                         )
                     }
                 }
             )
         }
+    }
+
+    private fun isDeviceOnline(context: Context): Boolean {
+        val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
+            ?: return false
+        val activeNetwork = cm.activeNetwork ?: return false
+        val capabilities = cm.getNetworkCapabilities(activeNetwork) ?: return false
+        return capabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
     }
 
     fun selectBlock(block: TranslatedBlock?) {

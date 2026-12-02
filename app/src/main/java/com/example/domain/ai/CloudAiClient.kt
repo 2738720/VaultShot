@@ -295,6 +295,95 @@ class CloudAiClient {
         }
     }
 
+    suspend fun translateTextBlocks(
+        config: CloudAiConfig,
+        texts: List<String>,
+        sourceLanguageName: String?,
+        targetLanguageName: String
+    ): Result<List<String>> = withContext(Dispatchers.IO) {
+        if (!config.isConfigured) {
+            return@withContext Result.failure(IllegalStateException("Cloud AI is not configured."))
+        }
+        if (texts.isEmpty()) {
+            return@withContext Result.success(emptyList())
+        }
+
+        val sourceHint = sourceLanguageName?.takeIf { it.isNotBlank() } ?: "auto-detected language"
+        val systemInstruction = """
+            You are a fast, accurate translator. Translate each numbered text block from $sourceHint into $targetLanguageName.
+            Return ONLY a valid JSON array with one object per block:
+            [{"i": 0, "t": "translated text"}]
+            Rules:
+            - "i" MUST match the input block index (0..${texts.lastIndex}).
+            - "t" MUST contain ONLY the natural $targetLanguageName translation (preserve numbers, prices, units, and line breaks where helpful).
+            - Do not add explanations, notes, or markdown fences. Output raw JSON array only.
+        """.trimIndent()
+
+        val payloadText = buildJsonArray {
+            texts.forEachIndexed { idx, blockText ->
+                add(
+                    buildJsonObject {
+                        put("i", idx)
+                        put("t", blockText.take(1500))
+                    }
+                )
+            }
+        }.toString()
+
+        runCatching {
+            val raw = sendRequest(
+                config = config,
+                model = config.effectiveIndexingModel,
+                systemInstruction = systemInstruction,
+                parts = listOf(
+                    MultimodalPart.Text(
+                        "Translate these ${texts.size} text blocks into $targetLanguageName:\n$payloadText"
+                    )
+                ),
+                maxOutputTokens = 2048,
+                jsonMode = true
+            )
+            parseTranslationArray(raw, texts)
+        }
+    }
+
+    private fun parseTranslationArray(raw: String, originalTexts: List<String>): List<String> {
+        val cleaned = stripCodeFences(raw)
+        val start = cleaned.indexOf('[')
+        val end = cleaned.lastIndexOf(']')
+        val arrayStr = if (start >= 0 && end > start) cleaned.substring(start, end + 1) else cleaned
+        val arr = json.parseToJsonElement(arrayStr).jsonArray
+        val byIndex = mutableMapOf<Int, String>()
+        arr.forEachIndexed { pos, element ->
+            when (element) {
+                is JsonObject -> {
+                    val idx = element["i"]?.jsonPrimitive?.intOrNull
+                        ?: element["index"]?.jsonPrimitive?.intOrNull
+                        ?: pos
+                    val translated = element["t"]?.jsonPrimitive?.contentOrNull
+                        ?: element["text"]?.jsonPrimitive?.contentOrNull
+                        ?: element["translation"]?.jsonPrimitive?.contentOrNull
+                    if (idx in originalTexts.indices && !translated.isNullOrBlank()) {
+                        byIndex[idx] = translated.trim()
+                    }
+                }
+                is JsonPrimitive -> {
+                    val translated = element.contentOrNull?.trim()
+                    if (pos in originalTexts.indices && !translated.isNullOrBlank()) {
+                        byIndex[pos] = translated
+                    }
+                }
+                else -> Unit
+            }
+        }
+        if (byIndex.isEmpty()) {
+            throw IOException("AI translation returned no translated text blocks.")
+        }
+        return originalTexts.mapIndexed { idx, original ->
+            byIndex[idx]?.takeIf { it.isNotBlank() } ?: original
+        }
+    }
+
     private fun sendRequest(
         config: CloudAiConfig,
         model: String,

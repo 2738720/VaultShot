@@ -1751,6 +1751,45 @@ class ScreenshotRepository(
         )
     }
 
+    suspend fun translateBlocksWithCloudAi(
+        blocks: List<com.example.domain.translate.DetectedOcrBlock>,
+        sourceLang: String,
+        targetLang: String
+    ): Result<List<com.example.domain.translate.TranslatedBlock>> = withContext(Dispatchers.IO) {
+        if (blocks.isEmpty()) {
+            return@withContext Result.success(emptyList())
+        }
+        val config = preferences.settingsFlow.first().toCloudAiConfig()
+        if (!config.isConfigured) {
+            return@withContext Result.failure(IllegalStateException("Cloud AI is not configured."))
+        }
+        val sourceName = com.example.domain.translate.TranslateLanguageCatalog.displayNameFor(sourceLang)
+        val targetName = com.example.domain.translate.TranslateLanguageCatalog.displayNameFor(targetLang)
+        val texts = blocks.map { block ->
+            val lines = block.originalText.lines().map { it.trim() }.filter { it.isNotEmpty() }
+            if (lines.size <= 1) lines.firstOrNull().orEmpty() else lines.joinToString(" ")
+        }
+        cloudAiClient.translateTextBlocks(
+            config = config,
+            texts = texts,
+            sourceLanguageName = sourceName,
+            targetLanguageName = targetName
+        ).map { translatedTexts ->
+            blocks.mapIndexed { idx, block ->
+                com.example.domain.translate.TranslatedBlock(
+                    id = block.id,
+                    originalText = block.originalText,
+                    translatedText = translatedTexts.getOrNull(idx)?.ifBlank { block.originalText }
+                        ?: block.originalText,
+                    boundingBox = block.boundingBox,
+                    sampledBgColor = block.sampledBgColor,
+                    textColor = block.textColor,
+                    estimatedLineHeightPx = block.estimatedLineHeightPx
+                )
+            }
+        }
+    }
+
     private suspend fun extractVisualLabelsForEntity(entity: ScreenshotEntity): List<String> {
         return runCatching {
             imageLabeler.extractLabels(entity.previewUri)
@@ -2050,6 +2089,10 @@ class ScreenshotRepository(
 
     suspend fun updateTranslateWifiOnly(enabled: Boolean) {
         preferences.setTranslateWifiOnly(enabled)
+    }
+
+    suspend fun updateTranslationEngineMode(mode: com.example.data.preferences.TranslationEngineMode) {
+        preferences.setTranslationEngineMode(mode)
     }
 
 

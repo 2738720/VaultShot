@@ -26,10 +26,10 @@ class TranslationDownloadTimeoutException(message: String) : Exception(message)
 object OnDeviceTranslateEngine {
 
     private const val TAG = "OnDeviceTranslateEngine"
-    private const val MODEL_DOWNLOAD_TIMEOUT_MS = 35_000L
-    private const val MODEL_QUERY_TIMEOUT_MS = 12_000L
+    private const val MODEL_DOWNLOAD_TIMEOUT_MS = 120_000L
+    private const val MODEL_QUERY_TIMEOUT_MS = 15_000L
     const val TIMEOUT_USER_MESSAGE =
-        "Download took too long. If this persists, verify Google Play Services is enabled and connected to cellular/Wi-Fi."
+        "Download timed out. Verify Google Play Services is enabled and you have an active internet connection."
 
     suspend fun detectLanguage(combinedText: String): String? = withContext(Dispatchers.Default) {
         val cleaned = combinedText.trim()
@@ -106,12 +106,38 @@ object OnDeviceTranslateEngine {
             return@withContext Result.success(Unit)
         }
 
-        val conditions = DownloadConditions.Builder().apply {
-            if (requireWifi) {
-                requireWifi()
-            }
-        }.build()
+        val conditions = buildDownloadConditions(requireWifi)
+        val firstAttempt = executeModelDownload(manager, model, languageCode, conditions)
+        if (firstAttempt.isSuccess) {
+            return@withContext Result.success(Unit)
+        }
 
+        // Clean up any stale or corrupted partial download state and retry once automatically.
+        val firstError = firstAttempt.exceptionOrNull()
+        Log.w(
+            TAG,
+            "Initial ML Kit download failed for '$languageCode' (${firstError?.localizedMessage}); clearing partial state and retrying once."
+        )
+        runCatching { deleteModelInternal(manager, model) }
+        executeModelDownload(manager, model, languageCode, conditions)
+    }
+
+    private fun buildDownloadConditions(requireWifi: Boolean): DownloadConditions {
+        return if (requireWifi) {
+            DownloadConditions.Builder()
+                .requireWifi()
+                .build()
+        } else {
+            DownloadConditions.Builder().build()
+        }
+    }
+
+    private suspend fun executeModelDownload(
+        manager: RemoteModelManager,
+        model: TranslateRemoteModel,
+        languageCode: String,
+        conditions: DownloadConditions
+    ): Result<Unit> {
         val timedResult = withTimeoutOrNull(MODEL_DOWNLOAD_TIMEOUT_MS) {
             suspendCancellableCoroutine<Result<Unit>> { continuation ->
                 manager.download(model, conditions)
@@ -121,7 +147,11 @@ object OnDeviceTranslateEngine {
                         }
                     }
                     .addOnFailureListener { exception ->
-                        Log.w(TAG, "Download error for '$languageCode': ${exception.localizedMessage}", exception)
+                        Log.w(
+                            TAG,
+                            "Download error for '$languageCode': ${exception.localizedMessage}",
+                            exception
+                        )
                         if (continuation.isActive) {
                             continuation.resume(Result.failure(exception))
                         }
@@ -136,35 +166,44 @@ object OnDeviceTranslateEngine {
                     }
             }
         }
-
-        timedResult ?: Result.failure(
+        return timedResult ?: Result.failure(
             TranslationDownloadTimeoutException(TIMEOUT_USER_MESSAGE)
         )
+    }
+
+    private suspend fun deleteModelInternal(
+        manager: RemoteModelManager,
+        model: TranslateRemoteModel
+    ): Result<Unit> {
+        return withTimeoutOrNull(MODEL_QUERY_TIMEOUT_MS) {
+            suspendCancellableCoroutine<Result<Unit>> { continuation ->
+                manager.deleteDownloadedModel(model)
+                    .addOnSuccessListener {
+                        if (continuation.isActive) {
+                            continuation.resume(Result.success(Unit))
+                        }
+                    }
+                    .addOnFailureListener { error ->
+                        if (continuation.isActive) {
+                            continuation.resume(Result.failure(error))
+                        }
+                    }
+                    .addOnCanceledListener {
+                        if (continuation.isActive) {
+                            continuation.resume(
+                                Result.failure(IllegalStateException("Delete request was canceled"))
+                            )
+                        }
+                    }
+            }
+        } ?: Result.failure(IllegalStateException("Delete request timed out"))
     }
 
     suspend fun deleteLanguageModel(languageCode: String): Result<Unit> = withContext(Dispatchers.IO) {
         val manager = RemoteModelManager.getInstance()
         val model = TranslateRemoteModel.Builder(languageCode).build()
-        suspendCancellableCoroutine { continuation ->
-            manager.deleteDownloadedModel(model)
-                .addOnSuccessListener {
-                    if (continuation.isActive) {
-                        continuation.resume(Result.success(Unit))
-                    }
-                }
-                .addOnFailureListener { error ->
-                    Log.w(TAG, "Failed deleting language pack '$languageCode': ${error.message}", error)
-                    if (continuation.isActive) {
-                        continuation.resume(Result.failure(error))
-                    }
-                }
-                .addOnCanceledListener {
-                    if (continuation.isActive) {
-                        continuation.resume(
-                            Result.failure(IllegalStateException("Delete request was canceled"))
-                        )
-                    }
-                }
+        deleteModelInternal(manager, model).onFailure { error ->
+            Log.w(TAG, "Failed deleting language pack '$languageCode': ${error.message}", error)
         }
     }
 
@@ -205,21 +244,37 @@ object OnDeviceTranslateEngine {
             val targetReady = targetLang == TranslateLanguage.ENGLISH || isLanguageModelDownloaded(targetLang)
 
             if (!sourceReady || !targetReady) {
-                val missingNames = buildList {
-                    if (!sourceReady) add(TranslateLanguageCatalog.displayNameFor(sourceLang))
-                    if (!targetReady) add(TranslateLanguageCatalog.displayNameFor(targetLang))
-                }.joinToString(" & ")
+                val missingCodes = buildList {
+                    if (!sourceReady) add(sourceLang)
+                    if (!targetReady) add(targetLang)
+                }
+                val missingNames = missingCodes.joinToString(" & ") {
+                    TranslateLanguageCatalog.displayNameFor(it)
+                }
 
                 onDownloadStateChange(
                     true,
                     "Downloading $missingNames offline pack (~30 MB)…"
                 )
 
+                for (code in missingCodes) {
+                    val packDownload = downloadLanguageModel(
+                        languageCode = code,
+                        requireWifi = requireWifi
+                    )
+                    if (packDownload.isFailure) {
+                        return@withContext Result.failure(
+                            packDownload.exceptionOrNull()
+                                ?: IllegalStateException("Failed to download offline translation model")
+                        )
+                    }
+                }
+
                 val downloadResult = downloadModelIfNeeded(translator, requireWifi)
                 if (downloadResult.isFailure) {
                     return@withContext Result.failure(
                         downloadResult.exceptionOrNull()
-                            ?: IllegalStateException("Failed to download offline translation model")
+                            ?: IllegalStateException("Failed to initialize offline translation model")
                     )
                 }
             }

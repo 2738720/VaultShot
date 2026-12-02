@@ -493,21 +493,28 @@ private fun DownloadedLanguageRow(
                     )
                 }
             } else {
-                IconButton(
+                TextButton(
                     onClick = onDelete,
                     enabled = !isDeleting,
                     modifier = Modifier.testTag("delete_lang_${language.mlKitCode}")
                 ) {
                     if (isDeleting) {
                         CircularProgressIndicator(
-                            modifier = Modifier.size(18.dp),
+                            modifier = Modifier.size(16.dp),
                             strokeWidth = 2.dp
                         )
                     } else {
                         Icon(
                             imageVector = Icons.Rounded.DeleteOutline,
-                            contentDescription = "Delete ${language.displayName} language pack",
-                            tint = MaterialTheme.colorScheme.error
+                            contentDescription = "Remove ${language.displayName} language pack",
+                            tint = MaterialTheme.colorScheme.error,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Spacer(modifier = Modifier.size(4.dp))
+                        Text(
+                            text = "Remove",
+                            style = MaterialTheme.typography.labelLarge,
+                            color = MaterialTheme.colorScheme.error
                         )
                     }
                 }

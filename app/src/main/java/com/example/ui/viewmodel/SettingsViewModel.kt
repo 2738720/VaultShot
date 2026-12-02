@@ -8,6 +8,7 @@ import com.example.data.preferences.AiProviderMode
 import com.example.data.preferences.BackgroundIndexFrequency
 import com.example.data.preferences.ExpiredHandlingMode
 import com.example.data.preferences.OtherAiProviderPreset
+import com.example.data.preferences.TranslationEngineMode
 import com.example.data.preferences.VaultSettingsState
 import com.example.data.repository.IndexingProgress
 import com.example.data.repository.ScreenshotRepository
@@ -356,6 +357,12 @@ class SettingsViewModel(
     fun setFloatingBottomBarEnabled(enabled: Boolean) {
         viewModelScope.launch {
             repository.updateFloatingBottomBarEnabled(enabled)
+        }
+    }
+
+    fun setTranslationEngineMode(mode: TranslationEngineMode) {
+        viewModelScope.launch {
+            repository.updateTranslationEngineMode(mode)
         }
     }
 
