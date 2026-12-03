@@ -250,6 +250,9 @@ interface ScreenshotDao {
     )
     suspend fun resetAllAiIndexing()
 
+    @Query("INSERT INTO screenshots_fts(screenshots_fts) VALUES('rebuild')")
+    suspend fun rebuildFts()
+
     @Query(
         """
         UPDATE screenshots SET is_archived = 1, reminder_enabled = 0

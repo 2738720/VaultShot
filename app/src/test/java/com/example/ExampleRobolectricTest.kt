@@ -65,6 +65,16 @@ class ExampleRobolectricTest {
       val neonQuery = SemanticSearchRanker.buildFtsQuery("neon lighting")
       val neonResults = dao.searchFtsOnce(neonQuery, "neon lighting")
       assertEquals(listOf(keywordOnlyId), neonResults.map { it.id })
+
+      // Verify explicit FTS rebuild executes cleanly and keeps search_keywords searchable
+      val updatedEntity = dao.getById(keywordOnlyId)!!.copy(
+        searchKeywords = "flexing, biceps, muscles, gym, mirror selfie, workout, physique"
+      )
+      dao.update(updatedEntity)
+      dao.rebuildFts()
+
+      val gymResults = dao.searchFtsOnce(SemanticSearchRanker.buildFtsQuery("biceps"), "biceps")
+      assertEquals(listOf(keywordOnlyId), gymResults.map { it.id })
     } finally {
       db.close()
     }

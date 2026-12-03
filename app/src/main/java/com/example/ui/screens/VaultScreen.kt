@@ -153,6 +153,7 @@ import com.example.ui.components.CountdownPill
 import com.example.ui.components.DynamicCategoryBadgePill
 import com.example.ui.components.ExportSelectionSheet
 import com.example.ui.components.GalleryDateSectionHeader
+import com.example.ui.components.SearchResultsCountHeader
 import com.example.ui.components.GalleryFastScroller
 import com.example.ui.components.GalleryGridEntry
 import com.example.ui.components.GuidedAiSetupBottomSheet
@@ -1230,26 +1231,31 @@ fun VaultScreen(
                 }
 
                 else -> {
+                    val isSearching = uiState.searchQuery.isNotBlank()
                     val showOnThisDay = uiState.onThisDayMemories.isNotEmpty() &&
-                        uiState.searchQuery.isBlank() &&
+                        !isSearching &&
                         uiState.isAllSelected &&
                         !uiState.isMultiSelectMode
-                    val headerItemCount = if (showOnThisDay) 1 else 0
-                    val groupByDate = uiState.settings.groupByDate
-                    val gridEntries = remember(uiState.screenshots, groupByDate) {
+                    val headerItemCount = (if (showOnThisDay) 1 else 0) + (if (isSearching) 1 else 0)
+                    val effectiveGroupByDate = uiState.settings.groupByDate && !isSearching
+                    val gridEntries = remember(uiState.screenshots, effectiveGroupByDate) {
                         buildGalleryGridEntries(
                             items = uiState.screenshots,
-                            groupByDate = groupByDate
+                            groupByDate = effectiveGroupByDate
                         )
                     }
-                    val fastScrollDateLabel: (Int) -> String = remember(gridEntries) {
+                    val fastScrollDateLabel: (Int) -> String = remember(gridEntries, isSearching) {
                         { index ->
-                            when (val entry = gridEntries.getOrNull(index)) {
-                                is GalleryGridEntry.MediaItem ->
-                                    DateFormatters.formatMonthYear(entry.item.capturedAtMillis)
-                                is GalleryGridEntry.DateHeader ->
-                                    entry.monthYearLabel.ifBlank { entry.title }
-                                null -> ""
+                            if (isSearching) {
+                                ""
+                            } else {
+                                when (val entry = gridEntries.getOrNull(index)) {
+                                    is GalleryGridEntry.MediaItem ->
+                                        DateFormatters.formatMonthYear(entry.item.capturedAtMillis)
+                                    is GalleryGridEntry.DateHeader ->
+                                        entry.monthYearLabel.ifBlank { entry.title }
+                                    null -> ""
+                                }
                             }
                         }
                     }
@@ -1290,14 +1296,25 @@ fun VaultScreen(
                                             key = "on_this_day_strip",
                                             span = StaggeredGridItemSpan.FullLine
                                         ) {
-                                                OnThisDayMemoriesStrip(
-                                                    memories = uiState.onThisDayMemories,
-                                                    horizontalEdgeInset = 0.dp,
-                                                    onMemoryClick = { id -> onScreenshotClick(id) },
-                                                    onThumbnailError = { id, err -> viewModel.onMediaThumbnailError(id, err) }
-                                                )
-                                            }
+                                            OnThisDayMemoriesStrip(
+                                                memories = uiState.onThisDayMemories,
+                                                horizontalEdgeInset = 0.dp,
+                                                onMemoryClick = { id -> onScreenshotClick(id) },
+                                                onThumbnailError = { id, err -> viewModel.onMediaThumbnailError(id, err) }
+                                            )
                                         }
+                                    }
+                                    if (isSearching) {
+                                        item(
+                                            key = "search_results_header",
+                                            span = StaggeredGridItemSpan.FullLine
+                                        ) {
+                                            SearchResultsCountHeader(
+                                                count = uiState.screenshots.size,
+                                                horizontalInset = 0.dp
+                                            )
+                                        }
+                                    }
                                         items(
                                             items = gridEntries,
                                             key = { it.key },
@@ -1378,6 +1395,17 @@ fun VaultScreen(
                                                 onMemoryClick = { id -> onScreenshotClick(id) },
                                                 onThumbnailError = { id, err -> viewModel.onMediaThumbnailError(id, err) },
                                                 modifier = Modifier.padding(bottom = 8.dp)
+                                            )
+                                        }
+                                    }
+                                    if (isSearching) {
+                                        item(
+                                            key = "search_results_header",
+                                            span = { GridItemSpan(maxLineSpan) }
+                                        ) {
+                                            SearchResultsCountHeader(
+                                                count = uiState.screenshots.size,
+                                                horizontalInset = 4.dp
                                             )
                                         }
                                     }
@@ -1465,6 +1493,17 @@ fun VaultScreen(
                                             )
                                         }
                                     }
+                                    if (isSearching) {
+                                        item(
+                                            key = "search_results_header",
+                                            span = { GridItemSpan(maxLineSpan) }
+                                        ) {
+                                            SearchResultsCountHeader(
+                                                count = uiState.screenshots.size,
+                                                horizontalInset = 12.dp
+                                            )
+                                        }
+                                    }
                                     items(
                                         items = gridEntries,
                                         key = { it.key },
@@ -1544,6 +1583,17 @@ fun VaultScreen(
                                                 onMemoryClick = { id -> onScreenshotClick(id) },
                                                 onThumbnailError = { id, err -> viewModel.onMediaThumbnailError(id, err) },
                                                 modifier = Modifier.padding(bottom = 4.dp)
+                                            )
+                                        }
+                                    }
+                                    if (isSearching) {
+                                        item(
+                                            key = "search_results_header",
+                                            span = { GridItemSpan(maxLineSpan) }
+                                        ) {
+                                            SearchResultsCountHeader(
+                                                count = uiState.screenshots.size,
+                                                horizontalInset = 0.dp
                                             )
                                         }
                                     }

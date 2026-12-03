@@ -35,7 +35,7 @@ object SemanticSearchRanker {
         val tokens = expandedTerms
             .flatMap { tokenize(it) }
             .distinct()
-            .take(24)
+            .take(18)
         if (tokens.isEmpty()) return ""
         return tokens.joinToString(" OR ") { "${it}*" }
     }
@@ -108,7 +108,11 @@ object SemanticSearchRanker {
                     parsedTerms = parsedTerms,
                     matchedByFts = entity.id in ftsIds
                 )
-                if (scored.keywordHits > 0) Triple(entity, scored.keywordHits, scored.tieBreakScore) else null
+                if (scored.meetsThreshold) {
+                    Triple(entity, scored.keywordHits, scored.tieBreakScore)
+                } else {
+                    null
+                }
             }
             .sortedWith(
                 compareByDescending<Triple<ScreenshotEntity, Int, Int>> { it.second }
@@ -121,7 +125,8 @@ object SemanticSearchRanker {
 
     private data class ExpandedHitScore(
         val keywordHits: Int,
-        val tieBreakScore: Int
+        val tieBreakScore: Int,
+        val meetsThreshold: Boolean
     )
 
     private fun scoreExpandedCandidate(
@@ -138,65 +143,96 @@ object SemanticSearchRanker {
             .split(',', ';', '\n')
             .map { it.trim().lowercase(Locale.US) }
             .filter { it.isNotEmpty() }
-        val keywordWords = keywordTerms.flatMap { term ->
-            term.split(tokenSplitRegex).filter { it.isNotEmpty() }
-        }
+        val keywordWords = keywordTerms
+            .flatMapTo(HashSet()) { term -> term.split(tokenSplitRegex).filter { it.isNotEmpty() } }
         val name = entity.displayName.lowercase(Locale.US)
 
+        val ocrWords = extractWordSet(ocr)
+        val summaryWords = extractWordSet(summary)
+        val tagsWords = extractWordSet(tags)
+        val noteWords = extractWordSet(note)
+        val categoryWords = extractWordSet(category)
+        val nameWords = extractWordSet(name)
+
         var hits = 0
-        var tieBreak = if (matchedByFts) 15 else 0
+        var matchedPrimaryField = false
+        var tieBreak = 0
 
         for ((term, termTokens) in parsedTerms) {
             var termScore = 0
-            if (containsWholePhrase(ocr, term)) termScore += 45
+            var termMatchedPrimary = false
+
+            if (containsWholePhrase(ocr, term)) {
+                termScore += 45
+                termMatchedPrimary = true
+            }
             if (containsWholePhrase(note, term)) termScore += 35
-            if (containsWholePhrase(summary, term)) termScore += 30
-            if (containsWholePhrase(tags, term)) termScore += 28
+            if (containsWholePhrase(summary, term)) {
+                termScore += 30
+                termMatchedPrimary = true
+            }
+            if (containsWholePhrase(tags, term)) {
+                termScore += 28
+                termMatchedPrimary = true
+            }
             if (containsWholePhrase(category, term)) termScore += 22
-            if (keywordTerms.any { it == term || containsWholePhrase(it, term) || it.startsWith(term) }) {
+            if (keywordTerms.any { it == term || containsWholePhrase(it, term) }) {
                 termScore += 20
             }
             if (containsWholePhrase(name, term)) termScore += 12
 
             if (termScore == 0 && termTokens.isNotEmpty()) {
                 val allTokensMatch = termTokens.all { tok ->
-                    containsWordOrPrefix(ocr, tok) ||
-                        containsWordOrPrefix(note, tok) ||
-                        containsWordOrPrefix(summary, tok) ||
-                        containsWordOrPrefix(tags, tok) ||
-                        containsWordOrPrefix(category, tok) ||
-                        matchesKeywordToken(keywordTerms, keywordWords, tok) ||
-                        containsWordOrPrefix(name, tok)
+                    matchesWholeWord(ocrWords, tok) ||
+                        matchesWholeWord(noteWords, tok) ||
+                        matchesWholeWord(summaryWords, tok) ||
+                        matchesWholeWord(tagsWords, tok) ||
+                        matchesWholeWord(categoryWords, tok) ||
+                        matchesWholeWord(keywordWords, tok) ||
+                        matchesWholeWord(nameWords, tok)
                 }
                 if (allTokensMatch) {
-                    if (termTokens.any { containsWordOrPrefix(ocr, it) }) termScore += 26
-                    if (termTokens.any { containsWordOrPrefix(note, it) }) termScore += 22
-                    if (termTokens.any { containsWordOrPrefix(summary, it) }) termScore += 18
-                    if (termTokens.any { containsWordOrPrefix(tags, it) }) termScore += 16
-                    if (termTokens.any { containsWordOrPrefix(category, it) }) termScore += 14
-                    if (termTokens.any { matchesKeywordToken(keywordTerms, keywordWords, it) }) termScore += 12
+                    if (termTokens.any { matchesWholeWord(ocrWords, it) }) {
+                        termScore += 26
+                        termMatchedPrimary = true
+                    }
+                    if (termTokens.any { matchesWholeWord(noteWords, it) }) termScore += 22
+                    if (termTokens.any { matchesWholeWord(summaryWords, it) }) {
+                        termScore += 18
+                        termMatchedPrimary = true
+                    }
+                    if (termTokens.any { matchesWholeWord(tagsWords, it) }) {
+                        termScore += 16
+                        termMatchedPrimary = true
+                    }
+                    if (termTokens.any { matchesWholeWord(categoryWords, it) }) termScore += 14
+                    if (termTokens.any { matchesWholeWord(keywordWords, it) }) termScore += 12
                     if (termScore == 0) termScore = 10
                 }
             }
 
             if (termScore > 0) {
                 hits++
+                if (termMatchedPrimary) {
+                    matchedPrimaryField = true
+                }
                 tieBreak += termScore
             }
         }
 
-        return ExpandedHitScore(keywordHits = hits, tieBreakScore = tieBreak)
-    }
-
-    private fun containsWordOrPrefix(text: String, token: String): Boolean {
-        if (text.isEmpty() || token.isEmpty()) return false
-        var startIndex = text.indexOf(token)
-        while (startIndex >= 0) {
-            val beforeOk = startIndex == 0 || !text[startIndex - 1].isLetterOrDigit()
-            if (beforeOk) return true
-            startIndex = text.indexOf(token, startIndex + 1)
+        // Minimum relevance threshold for expanded-only matches:
+        // must match at least 2 distinct expanded terms, OR match inside summary/extractedText/tags
+        // (never just a single hidden searchKeywords hit).
+        val meetsThreshold = hits >= 2 || (hits >= 1 && matchedPrimaryField)
+        if (meetsThreshold && matchedByFts) {
+            tieBreak += 15
         }
-        return false
+
+        return ExpandedHitScore(
+            keywordHits = hits,
+            tieBreakScore = tieBreak,
+            meetsThreshold = meetsThreshold
+        )
     }
 
     private fun scoreEntity(
@@ -206,7 +242,7 @@ object SemanticSearchRanker {
         expandedTokens: Set<String>,
         matchedByFts: Boolean
     ): Int {
-        var score = if (matchedByFts) 20 else 0
+        var score = 0
 
         val ocr = entity.ocrText.lowercase(Locale.US)
         val summary = entity.aiSummary.lowercase(Locale.US)
@@ -217,44 +253,42 @@ object SemanticSearchRanker {
             .split(',', ';', '\n')
             .map { it.trim().lowercase(Locale.US) }
             .filter { it.isNotEmpty() }
-        val keywordWords = keywordTerms.flatMap { term ->
-            term.split(tokenSplitRegex).filter { it.isNotEmpty() }
-        }
+        val keywordWords = keywordTerms
+            .flatMapTo(HashSet()) { term -> term.split(tokenSplitRegex).filter { it.isNotEmpty() } }
         val name = entity.displayName.lowercase(Locale.US)
         val dateText = entity.expirationDateMillis?.let {
             SimpleDateFormat("MMMM MMM dd yyyy", Locale.US).format(Date(it)).lowercase(Locale.US)
         }.orEmpty()
         val expLabel = entity.expirationLabel.orEmpty().lowercase(Locale.US)
 
-        // Exact OCR / phrase matches rank highest
-        if (ocr.contains(lowerQuery)) {
-            score += 180
-            if (containsWholePhrase(ocr, lowerQuery)) {
-                score += 40
-            }
+        val ocrWords = extractWordSet(ocr)
+        val noteWords = extractWordSet(note)
+        val summaryWords = extractWordSet(summary)
+        val tagsWords = extractWordSet(tags)
+        val categoryWords = extractWordSet(category)
+        val nameWords = extractWordSet(name)
+        val dateWords = extractWordSet("$dateText $expLabel")
+
+        // Exact OCR / whole-phrase matches rank highest (strictly whole-word boundaries)
+        if (containsWholePhrase(ocr, lowerQuery)) {
+            score += 220
         }
-        if (note.contains(lowerQuery)) {
+        if (containsWholePhrase(note, lowerQuery)) {
+            score += 150
+        }
+        if (containsWholePhrase(summary, lowerQuery)) {
             score += 130
-            if (containsWholePhrase(note, lowerQuery)) {
-                score += 20
-            }
         }
-        if (summary.contains(lowerQuery)) {
-            score += 115
-            if (containsWholePhrase(summary, lowerQuery)) {
-                score += 15
-            }
-        }
-        if (tags.contains(lowerQuery)) {
+        if (containsWholePhrase(tags, lowerQuery)) {
             score += 100
         }
-        if (category.contains(lowerQuery)) {
+        if (containsWholePhrase(category, lowerQuery)) {
             score += 90
         }
-        if (keywordTerms.any { it == lowerQuery || containsWholePhrase(it, lowerQuery) || it.startsWith(lowerQuery) }) {
+        if (keywordTerms.any { it == lowerQuery || containsWholePhrase(it, lowerQuery) }) {
             score += 75
         }
-        if (name.contains(lowerQuery)) {
+        if (containsWholePhrase(name, lowerQuery)) {
             score += 50
         }
 
@@ -262,18 +296,39 @@ object SemanticSearchRanker {
         var ocrTokenHits = 0
         for (token in tokens) {
             var hit = false
-            if (ocr.contains(token)) {
-                score += if (containsWholePhrase(ocr, token)) 36 else 30
+            if (matchesWholeWord(ocrWords, token) || containsWholePhrase(ocr, token)) {
+                score += 36
                 hit = true
                 ocrTokenHits++
             }
-            if (note.contains(token)) { score += 28; hit = true }
-            if (summary.contains(token)) { score += 24; hit = true }
-            if (tags.contains(token)) { score += 22; hit = true }
-            if (category.contains(token)) { score += 18; hit = true }
-            if (matchesKeywordToken(keywordTerms, keywordWords, token)) { score += 14; hit = true }
-            if (name.contains(token)) { score += 10; hit = true }
-            if (dateText.contains(token) || expLabel.contains(token)) { score += 12; hit = true }
+            if (matchesWholeWord(noteWords, token) || containsWholePhrase(note, token)) {
+                score += 28
+                hit = true
+            }
+            if (matchesWholeWord(summaryWords, token) || containsWholePhrase(summary, token)) {
+                score += 24
+                hit = true
+            }
+            if (matchesWholeWord(tagsWords, token) || containsWholePhrase(tags, token)) {
+                score += 22
+                hit = true
+            }
+            if (matchesWholeWord(categoryWords, token) || containsWholePhrase(category, token)) {
+                score += 18
+                hit = true
+            }
+            if (matchesWholeWord(keywordWords, token) || keywordTerms.any { it == token || containsWholePhrase(it, token) }) {
+                score += 14
+                hit = true
+            }
+            if (matchesWholeWord(nameWords, token) || containsWholePhrase(name, token)) {
+                score += 10
+                hit = true
+            }
+            if (matchesWholeWord(dateWords, token)) {
+                score += 12
+                hit = true
+            }
             if (hit) directTokenHits++
         }
 
@@ -288,26 +343,31 @@ object SemanticSearchRanker {
 
         for (syn in expandedTokens) {
             if (syn !in tokens) {
-                if (ocr.contains(syn)) score += 8
-                if (note.contains(syn)) score += 8
-                if (tags.contains(syn)) score += 7
-                if (summary.contains(syn)) score += 6
-                if (category.contains(syn)) score += 5
-                if (matchesKeywordToken(keywordTerms, keywordWords, syn)) score += 5
+                if (matchesWholeWord(ocrWords, syn) || containsWholePhrase(ocr, syn)) score += 8
+                if (matchesWholeWord(noteWords, syn) || containsWholePhrase(note, syn)) score += 8
+                if (matchesWholeWord(tagsWords, syn) || containsWholePhrase(tags, syn)) score += 7
+                if (matchesWholeWord(summaryWords, syn) || containsWholePhrase(summary, syn)) score += 6
+                if (matchesWholeWord(categoryWords, syn) || containsWholePhrase(category, syn)) score += 5
+                if (matchesWholeWord(keywordWords, syn) || keywordTerms.any { it == syn || containsWholePhrase(it, syn) }) score += 5
             }
+        }
+
+        // Only award FTS boost when at least one whole-word/phrase/synonym match occurred
+        if (score > 0 && matchedByFts) {
+            score += 20
         }
 
         return score
     }
 
-    private fun matchesKeywordToken(
-        keywordTerms: List<String>,
-        keywordWords: List<String>,
-        token: String
-    ): Boolean {
-        if (keywordTerms.isEmpty()) return false
-        return keywordTerms.any { it == token || it.startsWith(token) } ||
-            keywordWords.any { it == token || it.startsWith(token) }
+    private fun extractWordSet(text: String): Set<String> {
+        if (text.isEmpty()) return emptySet()
+        return text.split(tokenSplitRegex).filterTo(HashSet()) { it.isNotEmpty() }
+    }
+
+    private fun matchesWholeWord(wordSet: Set<String>, token: String): Boolean {
+        if (wordSet.isEmpty() || token.isEmpty()) return false
+        return token in wordSet
     }
 
     private fun containsWholePhrase(text: String, phrase: String): Boolean {
@@ -343,9 +403,11 @@ object SemanticSearchRanker {
         val result = mutableSetOf(token)
         if (token.endsWith("s") && token.length > 3) {
             result.add(token.dropLast(1))
+        } else if (token.length >= 3 && !token.endsWith("s")) {
+            result.add("${token}s")
         }
         synonymGroups.forEach { group ->
-            if (group.any { it == token || it.startsWith(token) || token.startsWith(it) }) {
+            if (token in group) {
                 result.addAll(group)
             }
         }

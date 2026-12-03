@@ -227,28 +227,77 @@ class VaultShotAnalyzerTest {
     }
 
     @Test
-    fun cloudAiClientParsesExpandedQueryJsonArrayAndWrappedObject() {
+    fun cloudAiClientParsesExpandedQueryJsonArrayAndFiltersFillerWords() {
         val client = com.example.domain.ai.CloudAiClient()
         val rawArray = """
             ```json
-            ["Dogs", "puppy", "puppies", "canine", "golden retriever", "pet", "pets", "dog", "hound", "animal", "barking", "extra"]
+            ["flex", "flexing", "photo", "biceps", "cool", "muscles", "pose", "gym", "screenshot", "physique", "bodybuilding", "workout", "meme", "style"]
             ```
         """.trimIndent()
-        val parsed = client.parseExpandedTermsJson(rawArray, originalQuery = "dog")
-        // Original query "dog" is excluded, duplicates removed, capped at 10
-        assertEquals(10, parsed.size)
-        assertTrue("dog" !in parsed)
-        assertTrue("dogs" in parsed)
-        assertTrue("puppy" in parsed)
-        assertTrue("canine" in parsed)
+        val parsed = client.parseExpandedTermsJson(rawArray, originalQuery = "flex")
+        // Original query "flex" and generic filler words excluded, capped at 6 tight visual synonyms
+        assertEquals(listOf("flexing", "biceps", "muscles", "gym", "physique", "bodybuilding"), parsed)
 
-        val wrappedObj = """{"terms": ["receipts", "invoice", "bill", "purchase"]}"""
+        val wrappedObj = """{"terms": ["receipts", "invoice", "image", "bill", "purchase", "action"]}"""
         val parsedWrapped = client.parseExpandedTermsJson(wrappedObj, originalQuery = "receipt")
         assertEquals(listOf("receipts", "invoice", "bill", "purchase"), parsedWrapped)
     }
 
     @Test
-    fun expandedFtsResultsMergeBelowDirectMatchesDeduplicatedAndRankedByKeywordHits() {
+    fun wholeWordSearchRejectsSubstringCollisionsLikeReflectionForFlex() {
+        val reflectionPhoto = ScreenshotEntity(
+            id = 200L,
+            contentUri = "file:///reflection.png",
+            displayName = "IMG_reflection.png",
+            capturedAtMillis = now + 5_000L,
+            ocrText = "Mirror reflection and reflex test with flexible schedule",
+            aiSummary = "Window reflection at dusk showing flexible hours.",
+            category = "Travel",
+            tags = "reflection, window, reflex",
+            searchKeywords = "reflection, reflex, flexible, glass, sunset"
+        )
+        val gymFlexPhoto = ScreenshotEntity(
+            id = 201L,
+            contentUri = "file:///gym_flex.png",
+            displayName = "IMG_gym.png",
+            capturedAtMillis = now,
+            ocrText = "",
+            aiSummary = "Mirror selfie after an arm workout.",
+            category = "Fitness",
+            tags = "gym, workout",
+            searchKeywords = "flexing, biceps, muscles, gym, mirror selfie, physique, bodybuilding"
+        )
+        val exactFlexPhoto = ScreenshotEntity(
+            id = 202L,
+            contentUri = "file:///exact_flex.png",
+            displayName = "IMG_flex.png",
+            capturedAtMillis = now - 1_000L,
+            ocrText = "Friday flex check",
+            aiSummary = "Post-workout check-in.",
+            category = "Fitness",
+            tags = "flex, gym",
+            searchKeywords = "muscles, workout, physique"
+        )
+
+        val allActive = listOf(reflectionPhoto, gymFlexPhoto, exactFlexPhoto)
+        // Direct search for "flex" must match ONLY whole-word "flex" (#202), never "reflection"/"reflex"/"flexible" (#200)
+        // even if FTS4 returned #200 as a prefix candidate for "flexible".
+        val direct = SemanticSearchRanker.rank("flex", ftsCandidates = allActive, allActive = allActive)
+        assertEquals(listOf(202L), direct.map { it.id })
+
+        // Expanded search with tight synonyms finds #201 below #202 and still excludes #200
+        val expanded = listOf("flexing", "biceps", "muscles", "gym", "physique", "bodybuilding")
+        val merged = SemanticSearchRanker.mergeExpandedResults(
+            directMatches = direct,
+            expandedTerms = expanded,
+            ftsCandidates = listOf(gymFlexPhoto, exactFlexPhoto),
+            allActive = allActive
+        )
+        assertEquals(listOf(202L, 201L), merged.map { it.id })
+    }
+
+    @Test
+    fun expandedFtsResultsMergeBelowDirectMatchesWithMinimumRelevanceThreshold() {
         val directMatch = ScreenshotEntity(
             id = 100L,
             contentUri = "file:///direct.png",
@@ -260,17 +309,31 @@ class VaultShotAnalyzerTest {
             tags = "dog, vet",
             searchKeywords = "canine, puppy, pet, animal"
         )
-        val singleHitNewer = ScreenshotEntity(
+        // Only 1 hit in hidden searchKeywords (and NOT in summary/ocrText/tags) -> must be filtered out
+        val singleKeywordOnlyHit = ScreenshotEntity(
             id = 101L,
             contentUri = "file:///single_hit.png",
             displayName = "single.png",
             capturedAtMillis = now + 9_000L,
             ocrText = "",
-            aiSummary = "Backyard lawn photo.",
+            aiSummary = "Backyard lawn.",
             category = "Nature",
             tags = "yard",
             searchKeywords = "outdoor, grass, pet"
         )
+        // 1 hit in primary field (aiSummary / tags) -> meets threshold
+        val singleSummaryHit = ScreenshotEntity(
+            id = 104L,
+            contentUri = "file:///summary_hit.png",
+            displayName = "summary_hit.png",
+            capturedAtMillis = now + 2_000L,
+            ocrText = "",
+            aiSummary = "Playful hound resting on a rug.",
+            category = "Pets",
+            tags = "hound",
+            searchKeywords = "indoor, rug, cozy"
+        )
+        // Multi-hit across expanded terms -> ranks above single primary hit
         val multiHitOlder = ScreenshotEntity(
             id = 102L,
             contentUri = "file:///multi_hit.png",
@@ -280,7 +343,7 @@ class VaultShotAnalyzerTest {
             aiSummary = "Golden retriever puppy running outdoors.",
             category = "Pets",
             tags = "puppy, golden retriever",
-            searchKeywords = "canine, pet, animal, outdoor, happy, photo"
+            searchKeywords = "canine, pet, animal, outdoor, happy"
         )
         val unrelated = ScreenshotEntity(
             id = 103L,
@@ -291,11 +354,11 @@ class VaultShotAnalyzerTest {
             aiSummary = "Monthly utility bill.",
             category = "Bills",
             tags = "utility, bill",
-            searchKeywords = "document, screenshot, finance"
+            searchKeywords = "document, finance"
         )
 
-        val allActive = listOf(directMatch, singleHitNewer, multiHitOlder, unrelated)
-        val expandedTerms = listOf("puppy", "puppies", "canine", "golden retriever", "pet", "animal", "hound", "dogs")
+        val allActive = listOf(directMatch, singleKeywordOnlyHit, singleSummaryHit, multiHitOlder, unrelated)
+        val expandedTerms = listOf("puppy", "canine", "golden retriever", "pet", "hound", "dogs")
         val ftsQuery = SemanticSearchRanker.buildFtsQueryFromTerms(expandedTerms)
         assertTrue(ftsQuery.contains("puppy*"))
         assertTrue(ftsQuery.contains("canine*"))
@@ -303,11 +366,12 @@ class VaultShotAnalyzerTest {
         val merged = SemanticSearchRanker.mergeExpandedResults(
             directMatches = listOf(directMatch),
             expandedTerms = expandedTerms,
-            ftsCandidates = listOf(directMatch, singleHitNewer, multiHitOlder),
+            ftsCandidates = listOf(directMatch, singleKeywordOnlyHit, singleSummaryHit, multiHitOlder),
             allActive = allActive
         )
 
-        // Direct match #100 stays first (not duplicated), followed by multi-hit #102, then single-hit #101; #103 excluded
-        assertEquals(listOf(100L, 102L, 101L), merged.map { it.id })
+        // Direct #100 first, then multi-hit #102, then primary-field hit #104;
+        // single hidden-keyword-only #101 and unrelated #103 are excluded.
+        assertEquals(listOf(100L, 102L, 104L), merged.map { it.id })
     }
 }

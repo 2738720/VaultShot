@@ -17,6 +17,10 @@
     <string name="empty_search_subtitle">Try searching by keyword, date, place, or switch your category filter.</string>
     <string name="search_expanding_title">Expanding search with AI…</string>
     <string name="search_expanding_subtitle">Checking synonyms and related concepts for \"%1$s\".</string>
+    <plurals name="search_results_count">
+        <item quantity="one">%d result</item>
+        <item quantity="other">%d results</item>
+    </plurals>
     <string name="action_clear_search">Clear search</string>
     <string name="empty_expiring_title">No Upcoming Deadlines</string>
     <string name="empty_expiring_subtitle">Time-sensitive screenshots like receipts, concert tickets, coupons, and deliveries appear here automatically.</string>

@@ -1828,6 +1828,8 @@ class ScreenshotRepository(
             }
         }
         dao.resetAllAiIndexing()
+        runCatching { dao.rebuildFts() }
+        expandedQueryCache.clear()
         preferences.setSmartAiIndexingEnabled(true)
         preferences.setPurgedLegacyHeuristicDeadlines(true)
         CloudAiIndexManager.start(context)
@@ -1985,6 +1987,7 @@ class ScreenshotRepository(
         }
 
         if (anyUpdated) {
+            runCatching { dao.rebuildFts() }
             VaultShotWidgetUpdater.requestRefreshAll(context)
         }
     }
@@ -2079,6 +2082,7 @@ class ScreenshotRepository(
             visualLabels = visualLabelsList.joinToString(", ")
         )
         dao.update(updated)
+        runCatching { dao.rebuildFts() }
         autoSortItemIntoCollections(updated.id, updated, collectionDao.getAllCollectionsOnce())
         VaultShotWidgetUpdater.requestRefreshAll(context)
         Result.success(Unit)
