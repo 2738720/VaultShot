@@ -22,15 +22,18 @@ VaultShot organizes your screenshots, photos, and videos without requiring an ac
 
 ## Screenshots
 
-| Main Gallery | List View & Layouts | Image Translation |
-| :---: | :---: | :---: |
-| ![Main Gallery](docs/screenshots/gallery.png) | ![Layouts](docs/screenshots/layouts.png) | ![Translation](docs/screenshots/translation.png) |
-
-| Expiring & Cleanup | Private Lockbox | Settings |
-| :---: | :---: | :---: |
-| ![Expiring](docs/screenshots/expiring.png) | ![Lockbox](docs/screenshots/lockbox.png) | ![Settings](docs/screenshots/settings.png) |
-
-*(Replace the image paths above with your own screenshots inside `docs/screenshots/`.)*
+<table width="100%">
+  <tr>
+    <td width="33.3%" align="center"><b>Vault Gallery</b><br/><img src="docs/screenshots/vault_grid.png" alt="Vault Gallery" width="100%"/></td>
+    <td width="33.3%" align="center"><b>Natural Language Search</b><br/><img src="docs/screenshots/ask_ai.png" alt="Natural Language Search" width="100%"/></td>
+    <td width="33.3%" align="center"><b>Live Translation</b><br/><img src="docs/screenshots/translation.png" alt="Live Translation" width="100%"/></td>
+  </tr>
+  <tr>
+    <td width="33.3%" align="center"><b>Secure Lockbox</b><br/><img src="docs/screenshots/lockbox.png" alt="Secure Lockbox" width="100%"/></td>
+    <td width="33.3%" align="center"><b>Expiring Deadlines</b><br/><img src="docs/screenshots/expiring.png" alt="Expiring Deadlines" width="100%"/></td>
+    <td width="33.3%" align="center"><b>App Settings</b><br/><img src="docs/screenshots/settings.png" alt="App Settings" width="100%"/></td>
+  </tr>
+</table>
 
 ## Features
 
