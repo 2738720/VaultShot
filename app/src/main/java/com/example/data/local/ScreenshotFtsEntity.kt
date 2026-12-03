@@ -20,5 +20,7 @@ data class ScreenshotFtsEntity(
     @ColumnInfo(name = "expiration_label")
     val expirationLabel: String?,
     @ColumnInfo(name = "user_note")
-    val userNote: String?
+    val userNote: String?,
+    @ColumnInfo(name = "search_keywords")
+    val searchKeywords: String
 )

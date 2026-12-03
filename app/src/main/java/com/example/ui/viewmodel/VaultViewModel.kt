@@ -17,7 +17,11 @@ import com.example.domain.ai.CloudAiConfig
 import com.example.domain.worker.CloudAiIndexStatus
 import java.io.FileNotFoundException
 import java.util.Calendar
+import java.util.Locale
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -59,6 +63,7 @@ data class VaultUiState(
     val settings: VaultSettingsState = VaultSettingsState(),
     val hasMediaPermission: Boolean = false,
     val isPullRefreshing: Boolean = false,
+    val isAiExpandingSearch: Boolean = false,
     val isDeletingSelection: Boolean = false,
     val isExporting: Boolean = false,
     val snackbarMessage: String? = null
@@ -91,12 +96,16 @@ class VaultViewModel(
     private val selectedCollectionId = MutableStateFlow<Long?>(null)
     private val permissionRefreshTrigger = MutableStateFlow(0)
     private val isPullRefreshing = MutableStateFlow(false)
+    private val isAiExpandingSearch = MutableStateFlow(false)
+    private val aiExpandedSearch = MutableStateFlow<Pair<String, List<ScreenshotEntity>>?>(null)
     private val brokenMediaIds = MutableStateFlow<Set<Long>>(emptySet())
     private val isDeletingSelection = MutableStateFlow(false)
     private val isExporting = MutableStateFlow(false)
     private val snackbarMessage = MutableStateFlow<String?>(null)
 
     private var pendingDeleteIds: List<Long> = emptyList()
+    private var aiSearchExpansionJob: Job? = null
+    private var lowResultExpansionDebounceJob: Job? = null
 
     init {
         viewModelScope.launch {
@@ -172,6 +181,25 @@ class VaultViewModel(
         }
     }
 
+    private val mergedSearchResultsFlow = combine(
+        searchQuery,
+        searchResultsFlow,
+        aiExpandedSearch,
+        repository.activeScreenshots
+    ) { query, directResults, expandedPair, allActive ->
+        val normalized = query.trim().lowercase(Locale.US)
+        if (normalized.isEmpty() || expandedPair == null || expandedPair.first != normalized) {
+            directResults
+        } else {
+            val activeById = allActive.associateBy { it.id }
+            val directIds = directResults.mapTo(HashSet()) { it.id }
+            val liveExpandedOnly = expandedPair.second.mapNotNull { candidate ->
+                if (candidate.id in directIds) null else activeById[candidate.id]
+            }
+            if (liveExpandedOnly.isEmpty()) directResults else directResults + liveExpandedOnly
+        }
+    }
+
     private val collectionsBundleFlow = combine(
         selectedCollectionId,
         repository.customCollections,
@@ -182,9 +210,10 @@ class VaultViewModel(
 
     private val refreshAndBrokenFlow = combine(
         isPullRefreshing,
-        brokenMediaIds
-    ) { refreshing, broken ->
-        refreshing to broken
+        brokenMediaIds,
+        isAiExpandingSearch
+    ) { refreshing, broken, expanding ->
+        Triple(refreshing, broken, expanding)
     }
 
     private val actionFlagsFlow = combine(
@@ -193,8 +222,8 @@ class VaultViewModel(
         isExporting,
         snackbarMessage,
         refreshAndBrokenFlow
-    ) { chosen, deleting, exporting, message, (refreshing, broken) ->
-        ActionFlags(chosen, deleting, exporting, message, refreshing, broken)
+    ) { chosen, deleting, exporting, message, (refreshing, broken, expanding) ->
+        ActionFlags(chosen, deleting, exporting, message, refreshing, expanding, broken)
     }
 
     private data class ActionFlags(
@@ -203,6 +232,7 @@ class VaultViewModel(
         val isExporting: Boolean,
         val snackbarMessage: String?,
         val isPullRefreshing: Boolean,
+        val isAiExpandingSearch: Boolean,
         val brokenMediaIds: Set<Long>
     )
 
@@ -218,7 +248,7 @@ class VaultViewModel(
         searchQuery,
         selectedCategory,
         collectionsBundleFlow,
-        searchResultsFlow,
+        mergedSearchResultsFlow,
         repository.activeScreenshots,
         repository.indexingProgress,
         repository.cloudAiIndexStatus,
@@ -335,6 +365,7 @@ class VaultViewModel(
             settings = settings,
             hasMediaPermission = repository.hasPermissionForEnabledSources(settings),
             isPullRefreshing = flags.isPullRefreshing,
+            isAiExpandingSearch = flags.isAiExpandingSearch,
             isDeletingSelection = flags.isDeleting,
             isExporting = flags.isExporting,
             snackbarMessage = flags.snackbarMessage
@@ -379,6 +410,84 @@ class VaultViewModel(
 
     fun onSearchQueryChange(newQuery: String) {
         searchQuery.value = newQuery
+        aiSearchExpansionJob?.cancel()
+        lowResultExpansionDebounceJob?.cancel()
+        isAiExpandingSearch.value = false
+
+        val trimmed = newQuery.trim()
+        val normalized = trimmed.lowercase(Locale.US)
+        if (aiExpandedSearch.value?.first != normalized) {
+            aiExpandedSearch.value = null
+        }
+
+        // Keep local FTS instant and offline while typing; only check for low-result (< 3)
+        // AI expansion after the user pauses typing.
+        if (trimmed.length >= MIN_AUTO_EXPAND_QUERY_LENGTH) {
+            lowResultExpansionDebounceJob = viewModelScope.launch {
+                delay(LOW_RESULT_EXPAND_DEBOUNCE_MS)
+                if (searchQuery.value.trim() != trimmed) return@launch
+                val currentSettings = repository.settings.first()
+                if (!currentSettings.isCloudAiConfigured || !repository.isDeviceOnline()) {
+                    return@launch
+                }
+                val directMatches = repository.searchActive(trimmed)
+                if (directMatches.size < LOW_RESULT_EXPANSION_THRESHOLD &&
+                    searchQuery.value.trim() == trimmed &&
+                    aiExpandedSearch.value?.first != normalized
+                ) {
+                    launchAiQueryExpansion(trimmed, precomputedDirectMatches = directMatches)
+                }
+            }
+        }
+    }
+
+    fun onSearchSubmitted(submittedQuery: String = searchQuery.value) {
+        lowResultExpansionDebounceJob?.cancel()
+        val trimmed = submittedQuery.trim()
+        if (trimmed.isEmpty()) {
+            aiSearchExpansionJob?.cancel()
+            isAiExpandingSearch.value = false
+            aiExpandedSearch.value = null
+            return
+        }
+        if (searchQuery.value != submittedQuery) {
+            searchQuery.value = submittedQuery
+        }
+        launchAiQueryExpansion(trimmed, precomputedDirectMatches = null)
+    }
+
+    private fun launchAiQueryExpansion(
+        trimmedQuery: String,
+        precomputedDirectMatches: List<ScreenshotEntity>?
+    ) {
+        val normalized = trimmedQuery.lowercase(Locale.US)
+        aiSearchExpansionJob?.cancel()
+        aiSearchExpansionJob = viewModelScope.launch {
+            val currentSettings = repository.settings.first()
+            if (!currentSettings.isCloudAiConfigured || !repository.isDeviceOnline()) {
+                isAiExpandingSearch.value = false
+                return@launch
+            }
+            isAiExpandingSearch.value = true
+            try {
+                val directMatches = precomputedDirectMatches ?: repository.searchActive(trimmedQuery)
+                val expansion = repository.expandSearchQueryAndFindMatches(
+                    query = trimmedQuery,
+                    directMatches = directMatches
+                )
+                if (searchQuery.value.trim().equals(trimmedQuery, ignoreCase = true)) {
+                    aiExpandedSearch.value = normalized to expansion.expandedMatches
+                }
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (_: Exception) {
+                // Clean offline / provider failure fallback: preserve local FTS results silently.
+            } finally {
+                if (searchQuery.value.trim().equals(trimmedQuery, ignoreCase = true)) {
+                    isAiExpandingSearch.value = false
+                }
+            }
+        }
     }
 
     fun selectAll() {
@@ -740,6 +849,12 @@ class VaultViewModel(
             }
             repository.enqueueBackgroundScan()
         }
+    }
+
+    companion object {
+        private const val LOW_RESULT_EXPANSION_THRESHOLD = 3
+        private const val LOW_RESULT_EXPAND_DEBOUNCE_MS = 650L
+        private const val MIN_AUTO_EXPAND_QUERY_LENGTH = 3
     }
 
     class Factory(private val repository: ScreenshotRepository) : ViewModelProvider.Factory {

@@ -68,10 +68,22 @@ interface ScreenshotDao {
         SELECT s.* FROM screenshots s
         JOIN screenshots_fts fts ON s.id = fts.rowid
         WHERE s.is_archived = 0 AND s.is_locked = 0 AND screenshots_fts MATCH :ftsQuery
-        ORDER BY s.captured_at_millis DESC
+        ORDER BY
+            CASE
+                WHEN :exactPhrase != '' AND INSTR(LOWER(s.ocr_text), :exactPhrase) > 0 THEN 0
+                WHEN :exactPhrase != '' AND (
+                    INSTR(LOWER(COALESCE(s.user_note, '')), :exactPhrase) > 0
+                    OR INSTR(LOWER(s.ai_summary), :exactPhrase) > 0
+                    OR INSTR(LOWER(s.tags), :exactPhrase) > 0
+                    OR INSTR(LOWER(s.category), :exactPhrase) > 0
+                    OR INSTR(LOWER(s.search_keywords), :exactPhrase) > 0
+                ) THEN 1
+                ELSE 2
+            END ASC,
+            s.captured_at_millis DESC
         """
     )
-    suspend fun searchFtsOnce(ftsQuery: String): List<ScreenshotEntity>
+    suspend fun searchFtsOnce(ftsQuery: String, exactPhrase: String = ""): List<ScreenshotEntity>
 
     @Query("SELECT * FROM screenshots WHERE is_archived = 0 AND is_locked = 0")
     suspend fun getAllActiveOnce(): List<ScreenshotEntity>
@@ -228,6 +240,7 @@ interface ScreenshotDao {
             analyzed_by_llm = 0,
             ai_summary = '',
             tags = '',
+            search_keywords = '',
             category = 'OTHER',
             expiration_date_millis = NULL,
             expiration_label = NULL,

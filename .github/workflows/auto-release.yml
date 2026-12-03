@@ -109,13 +109,18 @@ jobs:
             exit 1
           fi
           MAJOR_MINOR=$(echo "$BASE_VERSION" | awk -F. '{print $1 "." $2}')
+          BASE_PATCH=$(echo "$BASE_VERSION" | awk -F. '{print $3}')
           LATEST_TAG=$(git tag --list "v${MAJOR_MINOR}.*" --sort=-v:refname | head -n 1)
+          PREVIOUS_TAG=$(git tag --sort=-v:refname | head -n 1)
           if [ -n "$LATEST_TAG" ]; then
             LATEST_PATCH=$(echo "${LATEST_TAG#v}" | awk -F. '{print $3}')
             if [[ "$LATEST_PATCH" =~ ^[0-9]+$ ]]; then
               NEXT_PATCH=$((LATEST_PATCH + 1))
             else
               NEXT_PATCH=1
+            fi
+            if [[ "$BASE_PATCH" =~ ^[0-9]+$ ]] && [ "$BASE_PATCH" -gt "$NEXT_PATCH" ]; then
+              NEXT_PATCH="$BASE_PATCH"
             fi
             APP_VERSION="${MAJOR_MINOR}.${NEXT_PATCH}"
           else
@@ -124,6 +129,7 @@ jobs:
           APP_VERSION_CODE=$(( ${{ github.run_number }} + 10 ))
           echo "APP_VERSION=$APP_VERSION" >> "$GITHUB_ENV"
           echo "APP_VERSION_CODE=$APP_VERSION_CODE" >> "$GITHUB_ENV"
+          echo "PREVIOUS_TAG=$PREVIOUS_TAG" >> "$GITHUB_ENV"
           echo "Resolved release version: v$APP_VERSION (versionCode=$APP_VERSION_CODE, latest tag: ${LATEST_TAG:-none})"
 
       - name: Set up Gradle
@@ -151,10 +157,51 @@ jobs:
           cp app/build/outputs/apk/release/app-armeabi-v7a-release.apk "VaultShot-v${{ env.APP_VERSION }}-arm32.apk"
 
       - name: Extract latest release notes
+        env:
+          APP_VERSION: ${{ env.APP_VERSION }}
+          PREVIOUS_TAG: ${{ env.PREVIOUS_TAG }}
         run: |
-          awk '/^## /{if(++c==2) exit} c>=1' RELEASE_NOTES.md > CURRENT_RELEASE_NOTES.md
+          set -euo pipefail
+          TARGET_HEADER="## What's New in VaultShot v${APP_VERSION}"
+          if [ -f RELEASE_NOTES.md ]; then
+            awk -v header="$TARGET_HEADER" '
+              {
+                line = $0
+                sub(/\r$/, "", line)
+              }
+              !found && line == header {
+                found = 1
+                print line
+                next
+              }
+              found && line ~ /^## / {
+                exit
+              }
+              found {
+                print line
+              }
+            ' RELEASE_NOTES.md | sed -e :a -e '/^\n*$/{$d;N;ba' -e '}' > CURRENT_RELEASE_NOTES.md
+          else
+            : > CURRENT_RELEASE_NOTES.md
+          fi
+
           if [ ! -s CURRENT_RELEASE_NOTES.md ]; then
-            cp RELEASE_NOTES.md CURRENT_RELEASE_NOTES.md
+            echo "No matching section '$TARGET_HEADER' in RELEASE_NOTES.md; generating fallback commit list."
+            LAST_TAG="${PREVIOUS_TAG:-$(git tag --sort=-v:refname | head -n 1)}"
+            {
+              echo "$TARGET_HEADER"
+              echo ""
+              if [ -n "$LAST_TAG" ]; then
+                COMMIT_LIST=$(git log "${LAST_TAG}..HEAD" --no-merges --pretty=format:"* %s" -n 15)
+              else
+                COMMIT_LIST=$(git log --no-merges --pretty=format:"* %s" -n 10)
+              fi
+              if [ -n "$COMMIT_LIST" ]; then
+                printf '%s\n' "$COMMIT_LIST"
+              else
+                echo "* Bug fixes and performance improvements."
+              fi
+            } > CURRENT_RELEASE_NOTES.md
           fi
           cat CURRENT_RELEASE_NOTES.md
 

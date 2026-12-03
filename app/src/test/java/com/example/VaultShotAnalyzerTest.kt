@@ -123,4 +123,191 @@ class VaultShotAnalyzerTest {
         val lemonResults = SemanticSearchRanker.rank("recipe with lemon", emptyList(), entities)
         assertEquals(3L, lemonResults.first().id)
     }
+
+    @Test
+    fun searchQueriesAcrossAllFieldsAndRanksExactOcrPhraseHighest() {
+        val entities = listOf(
+            ScreenshotEntity(
+                id = 10,
+                contentUri = "file:///dark_photo.png",
+                displayName = "IMG_0010.png",
+                capturedAtMillis = now + 5000,
+                ocrText = "",
+                aiSummary = "Mobile chat interface.",
+                category = "Screenshots",
+                tags = "chat, messaging",
+                searchKeywords = "dark mode, night theme, indoor, low light, screenshot, mobile screen, charcoal, minimal, ui, black background"
+            ),
+            ScreenshotEntity(
+                id = 11,
+                contentUri = "file:///note_match.png",
+                displayName = "IMG_0011.png",
+                capturedAtMillis = now + 4000,
+                ocrText = "Display Settings Brightness 50%",
+                aiSummary = "Phone display settings page.",
+                category = "Screenshots",
+                tags = "settings, display",
+                userNote = "Enable dark mode at sunset",
+                searchKeywords = "settings, phone, screenshot, light mode, ui"
+            ),
+            ScreenshotEntity(
+                id = 12,
+                contentUri = "file:///ocr_exact.png",
+                displayName = "IMG_0012.png",
+                capturedAtMillis = now,
+                ocrText = "Appearance\nDark Mode\nScheduled Sunset to Sunrise",
+                aiSummary = "Appearance menu.",
+                category = "Screenshots",
+                tags = "appearance, menu",
+                searchKeywords = "interface, toggle, screenshot, mobile"
+            ),
+            ScreenshotEntity(
+                id = 13,
+                contentUri = "file:///cozy_cafe.png",
+                displayName = "IMG_0013.png",
+                capturedAtMillis = now,
+                ocrText = "",
+                aiSummary = "Latte on a wooden table.",
+                category = "Food",
+                tags = "coffee, latte",
+                searchKeywords = "warm lighting, indoor, cafe, coffee shop, cozy, beverage, afternoon, brown, photo, education"
+            )
+        )
+
+        // Exact OCR phrase ("dark mode") must rank #1 ahead of personalNote (#2) and hidden searchKeywords (#3)
+        val darkModeResults = SemanticSearchRanker.rank("dark mode", entities.take(3), entities)
+        assertEquals(listOf(12L, 11L, 10L), darkModeResults.map { it.id })
+
+        // Hidden searchKeywords alone ("warm lighting") must find the photo
+        val lightingResults = SemanticSearchRanker.rank("warm lighting", listOf(entities[3]), entities)
+        assertEquals(listOf(13L), lightingResults.map { it.id })
+
+        // Avoid noisy mid-word collisions inside searchKeywords ("cat" should not match "education")
+        val noFalseCatResults = SemanticSearchRanker.rank("cat", emptyList(), entities)
+        assertTrue(noFalseCatResults.isEmpty())
+    }
+
+    @Test
+    fun cloudAiClientParsesSearchKeywordsFromStringAndArray() {
+        val client = com.example.domain.ai.CloudAiClient()
+        val batchJson = """
+            {
+              "items": [
+                {
+                  "index": 0,
+                  "summary": "A golden retriever sitting in a sunlit park.",
+                  "tags": ["dog", "park", "pet"],
+                  "category": "Pets",
+                  "ocrText": "",
+                  "searchKeywords": "dog, puppy, canine, golden retriever, pet, animal, outdoor, park, grass, green, golden, warm tones, natural light, sunny, daylight, photo, portrait, happy, playful, nature, recreation, companion, furry, coat, sunny day, afternoon",
+                  "deadlineDate": null,
+                  "deadlineLabel": null
+                },
+                {
+                  "index": 1,
+                  "summary": "Dark mode code editor screenshot.",
+                  "tags": ["code", "ide"],
+                  "category": "Code & Tech",
+                  "ocrText": "fun main() {}",
+                  "search_keywords": ["dark mode", "screenshot", "programming", "software", "indoor", "low light", "dark mode"]
+                }
+              ]
+            }
+        """.trimIndent()
+
+        val parsed = client.parseBatchJson(batchJson, expectedCount = 2)
+        assertEquals(2, parsed.size)
+        val firstTerms = parsed[0].searchKeywords.split(", ").filter { it.isNotBlank() }
+        assertTrue("Expected at least 25 parsed searchKeywords, got ${firstTerms.size}", firstTerms.size >= 25)
+        assertTrue(firstTerms.contains("natural light"))
+        assertTrue(firstTerms.contains("outdoor"))
+
+        // Second item tests snake_case + JSON array fallback + deduplication
+        assertEquals("dark mode, screenshot, programming, software, indoor, low light", parsed[1].searchKeywords)
+    }
+
+    @Test
+    fun cloudAiClientParsesExpandedQueryJsonArrayAndWrappedObject() {
+        val client = com.example.domain.ai.CloudAiClient()
+        val rawArray = """
+            ```json
+            ["Dogs", "puppy", "puppies", "canine", "golden retriever", "pet", "pets", "dog", "hound", "animal", "barking", "extra"]
+            ```
+        """.trimIndent()
+        val parsed = client.parseExpandedTermsJson(rawArray, originalQuery = "dog")
+        // Original query "dog" is excluded, duplicates removed, capped at 10
+        assertEquals(10, parsed.size)
+        assertTrue("dog" !in parsed)
+        assertTrue("dogs" in parsed)
+        assertTrue("puppy" in parsed)
+        assertTrue("canine" in parsed)
+
+        val wrappedObj = """{"terms": ["receipts", "invoice", "bill", "purchase"]}"""
+        val parsedWrapped = client.parseExpandedTermsJson(wrappedObj, originalQuery = "receipt")
+        assertEquals(listOf("receipts", "invoice", "bill", "purchase"), parsedWrapped)
+    }
+
+    @Test
+    fun expandedFtsResultsMergeBelowDirectMatchesDeduplicatedAndRankedByKeywordHits() {
+        val directMatch = ScreenshotEntity(
+            id = 100L,
+            contentUri = "file:///direct.png",
+            displayName = "direct.png",
+            capturedAtMillis = now,
+            ocrText = "Dog vaccination record",
+            aiSummary = "Vet card for dog.",
+            category = "Documents",
+            tags = "dog, vet",
+            searchKeywords = "canine, puppy, pet, animal"
+        )
+        val singleHitNewer = ScreenshotEntity(
+            id = 101L,
+            contentUri = "file:///single_hit.png",
+            displayName = "single.png",
+            capturedAtMillis = now + 9_000L,
+            ocrText = "",
+            aiSummary = "Backyard lawn photo.",
+            category = "Nature",
+            tags = "yard",
+            searchKeywords = "outdoor, grass, pet"
+        )
+        val multiHitOlder = ScreenshotEntity(
+            id = 102L,
+            contentUri = "file:///multi_hit.png",
+            displayName = "multi.png",
+            capturedAtMillis = now - 5_000L,
+            ocrText = "",
+            aiSummary = "Golden retriever puppy running outdoors.",
+            category = "Pets",
+            tags = "puppy, golden retriever",
+            searchKeywords = "canine, pet, animal, outdoor, happy, photo"
+        )
+        val unrelated = ScreenshotEntity(
+            id = 103L,
+            contentUri = "file:///unrelated.png",
+            displayName = "invoice.png",
+            capturedAtMillis = now + 10_000L,
+            ocrText = "Electricity Bill $65",
+            aiSummary = "Monthly utility bill.",
+            category = "Bills",
+            tags = "utility, bill",
+            searchKeywords = "document, screenshot, finance"
+        )
+
+        val allActive = listOf(directMatch, singleHitNewer, multiHitOlder, unrelated)
+        val expandedTerms = listOf("puppy", "puppies", "canine", "golden retriever", "pet", "animal", "hound", "dogs")
+        val ftsQuery = SemanticSearchRanker.buildFtsQueryFromTerms(expandedTerms)
+        assertTrue(ftsQuery.contains("puppy*"))
+        assertTrue(ftsQuery.contains("canine*"))
+
+        val merged = SemanticSearchRanker.mergeExpandedResults(
+            directMatches = listOf(directMatch),
+            expandedTerms = expandedTerms,
+            ftsCandidates = listOf(directMatch, singleHitNewer, multiHitOlder),
+            allActive = allActive
+        )
+
+        // Direct match #100 stays first (not duplicated), followed by multi-hit #102, then single-hit #101; #103 excluded
+        assertEquals(listOf(100L, 102L, 101L), merged.map { it.id })
+    }
 }

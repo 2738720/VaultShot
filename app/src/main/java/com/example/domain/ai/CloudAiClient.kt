@@ -130,6 +130,7 @@ data class CloudAiBatchItemResult(
     val tags: List<String>,
     val category: String,
     val ocrText: String? = null,
+    val searchKeywords: String = "",
     val deadlineDateMillis: Long? = null,
     val deadlineLabel: String? = null
 )
@@ -199,7 +200,7 @@ class CloudAiClient {
 
         val systemInstruction = """
             You are VaultShot's visual media indexer and OCR engine. For each numbered item below, inspect its image (if provided) and draft OCR hint, then return ONLY a valid JSON object with an "items" array containing one object per item:
-            {"items": [{"index": 0, "summary": "Short 1-2 sentence plain-English description of what is in the image", "tags": ["tag1", "tag2", "tag3"], "category": "Screenshots", "ocrText": "Clean accurate transcription of all readable text visible in the image (or empty string if none)", "deadlineDate": null, "deadlineLabel": null}]}
+            {"items": [{"index": 0, "summary": "Short 1-2 sentence plain-English description of what is in the image", "tags": ["tag1", "tag2", "tag3"], "category": "Screenshots", "ocrText": "Clean accurate transcription of all readable text visible in the image (or empty string if none)", "searchKeywords": "25 to 35 lowercase comma-separated searchable terms covering synonyms, broad categories, implied concepts, dominant colors, lighting, indoor/outdoor, dark mode, screenshot/photo, mood/context", "deadlineDate": null, "deadlineLabel": null}]}
             Rules:
             - Root MUST be a valid JSON object with a single key "items" whose value is an array.
             - "index" MUST match the item number (0..${items.lastIndex}).
@@ -207,6 +208,7 @@ class CloudAiClient {
             - "tags" MUST have 3 to 6 short lowercase searchable keywords (objects, brands, topics, colors, places).
             - "category" MUST be a concise, natural 1-2 word Title Case category that genuinely fits the photo (e.g. "Screenshots", "Pets", "Code & Tech", "Documents", "People", "Gaming", "Food", "Travel", "Receipts", "Tickets", "Notes", "Memes", "Nature", "Shopping", "Art", "Vehicles", "Music", "Fitness"). Avoid generic words like "Other" or "General" when a specific category fits.
             - "ocrText": Accurately transcribe all visible text from the image (fixing garbled draft OCR, preserving line breaks for receipts, messages, code, or documents). Return "" if the image has no meaningful text.
+            - "searchKeywords": A single comma-separated string of 25 to 35 lowercase searchable terms for hidden full-text search (not shown in UI). Include rich, relevant terms across: synonyms and alternate phrasings of subjects/objects, broad categories and topics, implied concepts or use-cases, dominant colors (e.g. "blue", "warm tones", "monochrome"), lighting (e.g. "natural light", "low light", "bright", "neon", "backlit"), setting ("indoor" or "outdoor" plus environment), UI theme when applicable ("dark mode" or "light mode"), media type ("screenshot" or "photo", "portrait", "closeup", "document"), and mood/context (e.g. "cozy", "work", "shopping", "travel", "minimalist", "night"). Avoid duplicate terms.
             - "deadlineDate": Optional ISO date string "YYYY-MM-DD" (or null if none) specifically for time-sensitive items: concert/event tickets, flights/boarding passes, coupons/vouchers, bill due dates, warranties, appointments, reservations, and return deadlines. For tickets, concerts, flights, and events, ALWAYS extract the event/travel date as "YYYY-MM-DD" (e.g. "2026-12-18"). Return null for general photos, chat timestamps, or plain shopping product pages with no deadline.
             - "deadlineLabel": Short 2-3 word label (e.g. "Concert ticket", "Event date", "Flight date", "Coupon expires", "Bill due", "Warranty expires", "Return deadline", "Appointment") when deadlineDate is non-null, otherwise null.
             - Output ONLY the raw JSON object. No markdown fences, no commentary.
@@ -224,13 +226,14 @@ class CloudAiClient {
             }
         }
 
+        val batchMaxTokens = (items.size * 650 + 400).coerceIn(2600, 4096)
         runCatching {
             val raw = sendRequest(
                 config = config,
                 model = config.effectiveIndexingModel,
                 systemInstruction = systemInstruction,
                 parts = parts,
-                maxOutputTokens = 2600,
+                maxOutputTokens = batchMaxTokens,
                 jsonMode = true
             )
             parseBatchJson(raw, items.size)
@@ -248,10 +251,11 @@ class CloudAiClient {
         }
         val systemInstruction = """
             You are VaultShot's visual assistant and OCR engine. Inspect the image and draft OCR text, then return ONLY a JSON object:
-            {"summary": "Clear 1-2 sentence summary highlighting key facts, amounts, dates, or visual content", "tags": ["tag1", "tag2", "tag3", "tag4"], "category": "Documents", "ocrText": "Clean accurate transcription of all readable text visible in the image (or empty string if none)", "deadlineDate": null, "deadlineLabel": null}
+            {"summary": "Clear 1-2 sentence summary highlighting key facts, amounts, dates, or visual content", "tags": ["tag1", "tag2", "tag3", "tag4"], "category": "Documents", "ocrText": "Clean accurate transcription of all readable text visible in the image (or empty string if none)", "searchKeywords": "25 to 35 lowercase comma-separated searchable terms covering synonyms, broad categories, implied concepts, dominant colors, lighting, indoor/outdoor, dark mode, screenshot/photo, mood/context", "deadlineDate": null, "deadlineLabel": null}
             Rules:
             - "category": concise natural 1-2 word Title Case category fitting the actual content (e.g. "Screenshots", "Pets", "Code & Tech", "Documents", "People", "Gaming", "Food", "Travel", "Receipts", "Tickets", "Notes", "Memes", "Nature", "Shopping").
             - "ocrText": Accurate transcription of visible text in the image with clean formatting and line breaks; return "" if there is no readable text.
+            - "searchKeywords": A single comma-separated string of 25 to 35 lowercase searchable terms for hidden full-text search (not shown in UI). Cover synonyms and alternate phrasings, broad categories, implied concepts, dominant colors, lighting, indoor/outdoor setting, dark mode/light mode when applicable, screenshot/photo media type, and mood/context. Avoid duplicate terms.
             - "deadlineDate": Optional ISO date string "YYYY-MM-DD" (or null if none) for time-sensitive items: concert/event tickets, flights/boarding passes, coupons/vouchers, bill due dates, warranties, appointments, reservations, and return deadlines (e.g. "2026-12-18"). Return null for general photos, chat timestamps, or plain shopping product pages with no deadline.
             - "deadlineLabel": short 2-3 word label (e.g. "Concert ticket", "Flight date", "Coupon expires", "Bill due", "Warranty expires", "Return deadline") or null.
             Output ONLY valid JSON.
@@ -269,7 +273,7 @@ class CloudAiClient {
                 model = config.effectiveAskModel,
                 systemInstruction = systemInstruction,
                 parts = parts,
-                maxOutputTokens = 1200,
+                maxOutputTokens = 1800,
                 jsonMode = true
             )
             parseSingleJson(raw)
@@ -331,6 +335,75 @@ class CloudAiClient {
                 jsonMode = false
             ).trim()
         }
+    }
+
+    suspend fun expandSearchQuery(
+        config: CloudAiConfig,
+        query: String
+    ): Result<List<String>> = withContext(Dispatchers.IO) {
+        val trimmed = query.trim()
+        if (!config.isConfigured || trimmed.isBlank()) {
+            return@withContext Result.success(emptyList())
+        }
+
+        val systemInstruction = """
+            You expand personal photo and screenshot search queries for local full-text search.
+            Given a user's search query, return ONLY a valid JSON array of 8 to 10 concise lowercase search terms:
+            ["term1", "term2", "term3", "term4", "term5", "term6", "term7", "term8"]
+            Rules:
+            - Include synonyms, related concepts/contexts, and singular/plural variations of the query terms.
+            - Keep each term concise (1 to 3 words), lowercase, and useful for matching OCR text, summaries, tags, notes, categories, or visual search keywords.
+            - Do NOT repeat the exact input query verbatim, avoid duplicates, and avoid filler words.
+            - Output ONLY the raw JSON array. No markdown fences, no commentary.
+        """.trimIndent()
+
+        runCatching {
+            val raw = sendRequest(
+                config = config,
+                model = config.effectiveIndexingModel,
+                systemInstruction = systemInstruction,
+                parts = listOf(MultimodalPart.Text("Expand this search query into 8 to 10 search terms: $trimmed")),
+                maxOutputTokens = 256,
+                jsonMode = config.mode == AiProviderMode.GEMINI
+            )
+            parseExpandedTermsJson(raw, trimmed)
+        }
+    }
+
+    internal fun parseExpandedTermsJson(raw: String, originalQuery: String): List<String> {
+        val cleaned = stripCodeFences(raw)
+        val root = parseJsonElementLeniently(cleaned)
+        val arr: JsonArray = when (root) {
+            is JsonArray -> root
+            is JsonObject -> {
+                (root["terms"] as? JsonArray)
+                    ?: (root["keywords"] as? JsonArray)
+                    ?: (root["synonyms"] as? JsonArray)
+                    ?: (root["queries"] as? JsonArray)
+                    ?: (root["items"] as? JsonArray)
+                    ?: root.values.firstOrNull { it is JsonArray } as? JsonArray
+                    ?: throw SerializationException("Expected JSON array of expanded search terms.")
+            }
+            else -> throw SerializationException("Expected JSON array of expanded search terms.")
+        }
+        val normalizedOriginal = originalQuery.trim().lowercase(java.util.Locale.US)
+        return arr
+            .mapNotNull { element ->
+                when (element) {
+                    is JsonPrimitive -> element.contentOrNull
+                    is JsonObject -> (element["term"] ?: element["keyword"] ?: element["text"])
+                        ?.let { it as? JsonPrimitive }
+                        ?.contentOrNull
+                    else -> null
+                }?.trim()?.lowercase(java.util.Locale.US)
+            }
+            .filter {
+                it.isNotBlank() &&
+                    !it.equals("null", ignoreCase = true) &&
+                    it != normalizedOriginal
+            }
+            .distinct()
+            .take(10)
     }
 
     suspend fun translateTextBlocks(
@@ -944,7 +1017,7 @@ class CloudAiClient {
         }
     }
 
-    private fun parseBatchJson(raw: String, expectedCount: Int): List<CloudAiBatchItemResult> {
+    internal fun parseBatchJson(raw: String, expectedCount: Int): List<CloudAiBatchItemResult> {
         val cleaned = stripCodeFences(raw)
         val root = parseJsonElementLeniently(cleaned)
         val arr: JsonArray = when (root) {
@@ -972,7 +1045,7 @@ class CloudAiClient {
         }
     }
 
-    private fun parseSingleJson(raw: String): CloudAiBatchItemResult {
+    internal fun parseSingleJson(raw: String): CloudAiBatchItemResult {
         val cleaned = stripCodeFences(raw)
         val root = parseJsonElementLeniently(cleaned)
         val obj = when (root) {
@@ -1008,6 +1081,28 @@ class CloudAiClient {
             ?.trim()
             ?.takeIf { !it.equals("null", ignoreCase = true) }
 
+        val searchKeywordsEl = obj["searchKeywords"]
+            ?: obj["search_keywords"]
+            ?: obj["keywords"]
+        val parsedSearchKeywords = when (searchKeywordsEl) {
+            is JsonArray -> searchKeywordsEl
+                .mapNotNull { (it as? JsonPrimitive)?.contentOrNull?.trim()?.lowercase() }
+                .filter { it.isNotBlank() && !it.equals("null", ignoreCase = true) }
+                .distinct()
+                .take(40)
+                .joinToString(", ")
+            is JsonPrimitive -> searchKeywordsEl.contentOrNull.orEmpty()
+                .takeIf { !it.equals("null", ignoreCase = true) }
+                .orEmpty()
+                .split(',', ';', '\n')
+                .map { it.trim().lowercase() }
+                .filter { it.isNotBlank() }
+                .distinct()
+                .take(40)
+                .joinToString(", ")
+            else -> ""
+        }
+
         val rawDeadline = listOf(
             obj["deadlineDate"],
             obj["deadline_date"],
@@ -1032,6 +1127,7 @@ class CloudAiClient {
             tags = tags,
             category = normalizedCat,
             ocrText = rawOcr,
+            searchKeywords = parsedSearchKeywords,
             deadlineDateMillis = deadlineMillis,
             deadlineLabel = if (deadlineMillis != null) (rawDeadlineLabel ?: "Deadline") else null
         )

@@ -91,6 +91,11 @@ data class MediaSyncResult(
     val prunedCount: Int = 0
 )
 
+data class AiSearchExpansionResult(
+    val expandedTerms: List<String> = emptyList(),
+    val expandedMatches: List<ScreenshotEntity> = emptyList()
+)
+
 class ScreenshotRepository(
     private val context: Context,
     private val dao: ScreenshotDao,
@@ -121,6 +126,7 @@ class ScreenshotRepository(
     private val cleanupManager = MediaCleanupManager(context)
     private val instantSyncMutex = Mutex()
     private val sha256Cache = java.util.concurrent.ConcurrentHashMap<String, String>()
+    private val expandedQueryCache = java.util.concurrent.ConcurrentHashMap<String, List<String>>()
     @Volatile
     private var mediaObserverRegistered = false
     private var observerDebounceJob: Job? = null
@@ -615,7 +621,8 @@ class ScreenshotRepository(
             fileSizeBytes = fileSizeBytes,
             visualLabels = visualLabelList.joinToString(", "),
             perceptualHash = perceptualHash,
-            userNote = sourceItem?.userNote
+            userNote = sourceItem?.userNote,
+            searchKeywords = sourceItem?.searchKeywords.orEmpty()
         )
         val insertedId = dao.upsert(entity)
         if (insertedId > 0L) {
@@ -714,7 +721,8 @@ class ScreenshotRepository(
             fileSizeBytes = fileSizeBytes,
             visualLabels = visualLabelList.joinToString(", "),
             perceptualHash = perceptualHash,
-            userNote = sourceItem?.userNote
+            userNote = sourceItem?.userNote,
+            searchKeywords = sourceItem?.searchKeywords.orEmpty()
         )
         val insertedId = dao.upsert(entity)
         if (insertedId > 0L) {
@@ -1108,12 +1116,67 @@ class ScreenshotRepository(
         if (trimmed.isEmpty()) return@withContext allActive
 
         val ftsQuery = SemanticSearchRanker.buildFtsQuery(trimmed)
+        val exactPhrase = trimmed.lowercase(java.util.Locale.US)
         val ftsCandidates = if (ftsQuery.isNotEmpty()) {
-            runCatching { dao.searchFtsOnce(ftsQuery) }.getOrDefault(emptyList())
+            runCatching { dao.searchFtsOnce(ftsQuery, exactPhrase) }.getOrDefault(emptyList())
         } else {
             emptyList()
         }
         SemanticSearchRanker.rank(trimmed, ftsCandidates, allActive)
+    }
+
+    /**
+     * Sends a lightweight text-only query expansion request to the configured Cloud AI provider
+     * (with session caching and silent offline fallback), runs local FTS4 on the expanded terms,
+     * and returns deduplicated expanded-only matches ranked by keyword hits.
+     */
+    suspend fun expandSearchQueryAndFindMatches(
+        query: String,
+        directMatches: List<ScreenshotEntity>
+    ): AiSearchExpansionResult = withContext(Dispatchers.IO) {
+        val trimmed = query.trim()
+        if (trimmed.isEmpty()) return@withContext AiSearchExpansionResult()
+
+        val config = preferences.settingsFlow.first().toCloudAiConfig()
+        if (!config.isConfigured || !isDeviceOnline()) {
+            return@withContext AiSearchExpansionResult()
+        }
+
+        val normalizedQuery = trimmed.lowercase(java.util.Locale.US)
+        val cacheKey = "${config.mode.name}:${config.effectiveIndexingModel}:$normalizedQuery"
+        val expandedTerms = expandedQueryCache[cacheKey] ?: run {
+            val fetched = cloudAiClient.expandSearchQuery(config, trimmed)
+                .getOrDefault(emptyList())
+            if (fetched.isNotEmpty()) {
+                if (expandedQueryCache.size >= MAX_EXPANDED_QUERY_CACHE) {
+                    expandedQueryCache.clear()
+                }
+                expandedQueryCache[cacheKey] = fetched
+            }
+            fetched
+        }
+
+        if (expandedTerms.isEmpty()) {
+            return@withContext AiSearchExpansionResult()
+        }
+
+        val expandedFtsQuery = SemanticSearchRanker.buildFtsQueryFromTerms(expandedTerms)
+        val ftsCandidates = if (expandedFtsQuery.isNotEmpty()) {
+            runCatching { dao.searchFtsOnce(expandedFtsQuery, "") }.getOrDefault(emptyList())
+        } else {
+            emptyList()
+        }
+        val allActive = dao.getAllActiveOnce()
+        val expandedOnly = SemanticSearchRanker.rankExpandedOnly(
+            expandedTerms = expandedTerms,
+            directMatches = directMatches,
+            ftsCandidates = ftsCandidates,
+            allActive = allActive
+        )
+        AiSearchExpansionResult(
+            expandedTerms = expandedTerms,
+            expandedMatches = expandedOnly
+        )
     }
 
     /**
@@ -1903,6 +1966,7 @@ class ScreenshotRepository(
                     aiSummary = resolvedSummary,
                     category = aiRes.category,
                     tags = mergedTags.joinToString(", "),
+                    searchKeywords = aiRes.searchKeywords.ifBlank { current.searchKeywords },
                     expirationDateMillis = resolvedExpiryMillis,
                     expirationLabel = resolvedExpiryLabel,
                     lifespanType = resolvedLifespanType,
@@ -2004,6 +2068,7 @@ class ScreenshotRepository(
             aiSummary = resolvedSummary,
             category = parsed.category,
             tags = mergedTags.joinToString(", "),
+            searchKeywords = parsed.searchKeywords.ifBlank { current.searchKeywords },
             expirationDateMillis = resolvedExpiryMillis,
             expirationLabel = resolvedExpiryLabel,
             analyzedByLlm = true,
@@ -2536,6 +2601,7 @@ class ScreenshotRepository(
         private const val FAST_INDEX_MAX_DIMENSION = 1400
         private const val ASK_AI_MAX_IMAGE_PX = 1024
         private const val OCR_AI_MAX_IMAGE_PX = 1280
+        private const val MAX_EXPANDED_QUERY_CACHE = 40
         const val EXTERNAL_VIEW_ITEM_ID = -1001L
     }
 }

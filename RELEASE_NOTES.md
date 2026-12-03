@@ -1,3 +1,9 @@
+## What's New in VaultShot v2.2.7
+
+* **Hidden Rich Search Keywords:** Smart AI Indexing now generates 25–35 hidden synonyms, concepts, and visual attributes per photo to power much stronger offline search.
+* **AI Query Expansion:** Natural-language searches automatically expand into related terms and synonyms so you can find photos without matching the exact AI summary wording.
+* **Cleaner Release Notes:** Fixed the release workflow to publish only the current version's concise bullet-point changelog.
+
 ## What's New in VaultShot v2.2.3
 
 - **Overhauled In-Image Translation Overlay:** Upgraded both the live preview and exported/copied images to a strict 2-pass renderer that splits text boxes across background color boundaries, masks original letters cleanly using outer-perimeter median background sampling, and auto-fits translated text with word-boundary wrapping, readable sizing, and strict clipping so no letters bleed through or overflow.

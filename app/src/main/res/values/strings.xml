@@ -15,6 +15,9 @@
     <string name="empty_vault_ready_subtitle">You\'re all set. New screenshots you take will appear here automatically once indexed, or tap below to scan your Screenshots folder now.</string>
     <string name="empty_search_title">No matching screenshots</string>
     <string name="empty_search_subtitle">Try searching by keyword, date, place, or switch your category filter.</string>
+    <string name="search_expanding_title">Expanding search with AI…</string>
+    <string name="search_expanding_subtitle">Checking synonyms and related concepts for \"%1$s\".</string>
+    <string name="action_clear_search">Clear search</string>
     <string name="empty_expiring_title">No Upcoming Deadlines</string>
     <string name="empty_expiring_subtitle">Time-sensitive screenshots like receipts, concert tickets, coupons, and deliveries appear here automatically.</string>
     <string name="notification_channel_name">Screenshot Deadlines</string>

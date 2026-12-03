@@ -541,7 +541,8 @@ fun VaultScreen(
                         SearchBarDefaults.InputField(
                             query = uiState.searchQuery,
                             onQueryChange = { viewModel.onSearchQueryChange(it) },
-                            onSearch = {
+                            onSearch = { submitted ->
+                                viewModel.onSearchSubmitted(submitted)
                                 searchExpanded = false
                                 keyboardController?.hide()
                                 focusManager.clearFocus()
@@ -563,20 +564,40 @@ fun VaultScreen(
                                 )
                             },
                             trailingIcon = {
-                                if (uiState.searchQuery.isNotEmpty() || searchExpanded) {
-                                    IconButton(
-                                        onClick = {
-                                            viewModel.onSearchQueryChange("")
-                                            searchExpanded = false
-                                            keyboardController?.hide()
-                                            focusManager.clearFocus()
-                                        },
-                                        modifier = Modifier.testTag("clear_search_button")
+                                if (uiState.isAiExpandingSearch || uiState.searchQuery.isNotEmpty() || searchExpanded) {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(2.dp)
                                     ) {
-                                        Icon(
-                                            imageVector = Icons.Rounded.Close,
-                                            contentDescription = "Clear search"
-                                        )
+                                        AnimatedVisibility(visible = uiState.isAiExpandingSearch) {
+                                            CircularProgressIndicator(
+                                                modifier = Modifier
+                                                    .padding(
+                                                        start = 6.dp,
+                                                        end = if (uiState.searchQuery.isNotEmpty() || searchExpanded) 2.dp else 12.dp
+                                                    )
+                                                    .size(16.dp)
+                                                    .testTag("search_ai_expanding_indicator"),
+                                                strokeWidth = 2.dp,
+                                                color = MaterialTheme.colorScheme.primary
+                                            )
+                                        }
+                                        if (uiState.searchQuery.isNotEmpty() || searchExpanded) {
+                                            IconButton(
+                                                onClick = {
+                                                    viewModel.onSearchQueryChange("")
+                                                    searchExpanded = false
+                                                    keyboardController?.hide()
+                                                    focusManager.clearFocus()
+                                                },
+                                                modifier = Modifier.testTag("clear_search_button")
+                                            ) {
+                                                Icon(
+                                                    imageVector = Icons.Rounded.Close,
+                                                    contentDescription = stringResource(R.string.action_clear_search)
+                                                )
+                                            }
+                                        }
                                     }
                                 }
                             },
@@ -611,6 +632,7 @@ fun VaultScreen(
                                 SuggestionChip(
                                     onClick = {
                                         viewModel.onSearchQueryChange(prompt)
+                                        viewModel.onSearchSubmitted(prompt)
                                         searchExpanded = false
                                         keyboardController?.hide()
                                         focusManager.clearFocus()
@@ -1198,6 +1220,7 @@ fun VaultScreen(
                 uiState.screenshots.isEmpty() && !uiState.indexingProgress.isRunning -> {
                     EmptyFilterResultState(
                         query = uiState.searchQuery,
+                        isExpanding = uiState.isAiExpandingSearch,
                         onReset = {
                             viewModel.onSearchQueryChange("")
                             viewModel.selectAll()
@@ -2505,6 +2528,7 @@ private fun EmptyVaultState(
 @Composable
 private fun EmptyFilterResultState(
     query: String,
+    isExpanding: Boolean = false,
     onReset: () -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -2521,33 +2545,48 @@ private fun EmptyFilterResultState(
             modifier = Modifier.size(68.dp)
         ) {
             Box(contentAlignment = Alignment.Center) {
-                Icon(
-                    imageVector = Icons.Rounded.SearchOff,
-                    contentDescription = null,
-                    tint = MaterialTheme.colorScheme.primary,
-                    modifier = Modifier.size(32.dp)
-                )
+                if (isExpanding) {
+                    CircularProgressIndicator(
+                        modifier = Modifier.size(28.dp),
+                        strokeWidth = 2.5.dp,
+                        color = MaterialTheme.colorScheme.primary
+                    )
+                } else {
+                    Icon(
+                        imageVector = Icons.Rounded.SearchOff,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.size(32.dp)
+                    )
+                }
             }
         }
         Spacer(modifier = Modifier.height(16.dp))
         Text(
-            text = stringResource(R.string.empty_search_title),
+            text = if (isExpanding) {
+                stringResource(R.string.search_expanding_title)
+            } else {
+                stringResource(R.string.empty_search_title)
+            },
             style = MaterialTheme.typography.titleLarge,
             textAlign = TextAlign.Center
         )
         Spacer(modifier = Modifier.height(6.dp))
         Text(
-            text = if (query.isNotBlank()) {
-                "No screenshots matched \"$query\"."
-            } else {
-                stringResource(R.string.empty_search_subtitle)
+            text = when {
+                isExpanding && query.isNotBlank() ->
+                    stringResource(R.string.search_expanding_subtitle, query)
+                query.isNotBlank() ->
+                    "No screenshots matched \"$query\"."
+                else ->
+                    stringResource(R.string.empty_search_subtitle)
             },
             style = MaterialTheme.typography.bodyMedium,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
             textAlign = TextAlign.Center
         )
         Spacer(modifier = Modifier.height(16.dp))
-        AnimatedVisibility(visible = true) {
+        AnimatedVisibility(visible = !isExpanding) {
             OutlinedButton(
                 onClick = onReset,
                 shape = RoundedCornerShape(14.dp),
