@@ -24,11 +24,12 @@ data class ClusterMatch(
 object EmbeddingMath {
 
     /**
-     * Strict cosine similarity thresholds for L2-normalized MobileNetV3-Small embeddings.
-     * Prioritizes precision so distinct people or pets are not merged into the same cluster.
+     * Balanced cosine similarity thresholds for L2-normalized MobileNetV3-Small embeddings.
+     * Relaxed enough to group the same person or pet across lighting, angles, and crops without
+     * fragmenting into multiple duplicate clusters.
      */
-    const val PERSON_SIMILARITY_THRESHOLD = 0.80f
-    const val PET_SIMILARITY_THRESHOLD = 0.78f
+    const val PERSON_SIMILARITY_THRESHOLD = 0.68f
+    const val PET_SIMILARITY_THRESHOLD = 0.62f
 
     fun thresholdForType(type: String): Float = when (type) {
         PersonClusterEntity.TYPE_PET -> PET_SIMILARITY_THRESHOLD
@@ -97,6 +98,29 @@ object EmbeddingMath {
             (currentCentroid[i] * weightOld + normalizedNew[i]) * invTotal
         }
         return l2Normalize(merged)
+    }
+
+    /**
+     * Combines two cluster centroids weighted by their photo counts and returns an L2-normalized
+     * unit centroid.
+     */
+    fun mergeCentroids(
+        centroidA: FloatArray,
+        countA: Int,
+        centroidB: FloatArray,
+        countB: Int
+    ): FloatArray {
+        if (centroidA.isEmpty() && centroidB.isEmpty()) return FloatArray(0)
+        if (centroidA.isEmpty()) return l2Normalize(centroidB)
+        if (centroidB.isEmpty() || centroidA.size != centroidB.size) return l2Normalize(centroidA)
+        val wA = countA.coerceAtLeast(1).toFloat()
+        val wB = countB.coerceAtLeast(1).toFloat()
+        val invTotal = 1f / (wA + wB)
+        return l2Normalize(
+            FloatArray(centroidA.size) { i ->
+                (centroidA[i] * wA + centroidB[i] * wB) * invTotal
+            }
+        )
     }
 
     /**

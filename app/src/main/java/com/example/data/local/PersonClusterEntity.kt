@@ -152,5 +152,9 @@ data class PersonClusterWithCover(
 
     val hasAssignedName: Boolean
         get() = displayName != null
+
+    /** True if this group has at least 2 photos OR has been explicitly named by the user. */
+    val isSubstantialGroup: Boolean
+        get() = hasAssignedName || cluster.photoCount >= 2
 }
 

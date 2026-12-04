@@ -30,28 +30,36 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Face
+import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.People
 import androidx.compose.material.icons.rounded.Person
 import androidx.compose.material.icons.rounded.Pets
 import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.RestartAlt
 import androidx.compose.material.icons.rounded.Stop
 import androidx.compose.material.icons.rounded.VisibilityOff
 import androidx.compose.material.icons.rounded.WarningAmber
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.AssistChip
 import androidx.compose.material3.AssistChipDefaults
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.InputChip
 import androidx.compose.material3.InputChipDefaults
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
@@ -216,7 +224,10 @@ fun PeoplePetsHorizontalStrip(
     onSeeAllClick: () -> Unit,
     modifier: Modifier = Modifier
 ) {
-    val topClusters = remember(clusters) { clusters.take(12) }
+    val topClusters = remember(clusters) {
+        clusters.filter { it.isSubstantialGroup }.take(12)
+    }
+    if (topClusters.isEmpty()) return
     Column(
         modifier = modifier
             .fillMaxWidth()
@@ -376,12 +387,26 @@ fun PeoplePetsBottomSheet(
     onClusterClick: (Long) -> Unit,
     onTriggerScan: () -> Unit,
     onStopScan: () -> Unit,
+    onResetAndRescan: () -> Unit = {},
     onDismiss: () -> Unit
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     var activeFilter by rememberSaveable { mutableStateOf(PeopleSheetFilter.ALL) }
+    var showSinglePhotoGroups by rememberSaveable { mutableStateOf(false) }
+    var showOverflowMenu by remember { mutableStateOf(false) }
+    var showResetConfirmDialog by rememberSaveable { mutableStateOf(false) }
 
-    val visibleClusters = remember(allClusters) { allClusters.filterNot { it.cluster.isHidden } }
+    val allVisibleClusters = remember(allClusters) { allClusters.filterNot { it.cluster.isHidden } }
+    val singlePhotoHiddenCount = remember(allVisibleClusters) {
+        allVisibleClusters.count { !it.isSubstantialGroup }
+    }
+    val visibleClusters = remember(allVisibleClusters, showSinglePhotoGroups) {
+        if (showSinglePhotoGroups) {
+            allVisibleClusters
+        } else {
+            allVisibleClusters.filter { it.isSubstantialGroup }
+        }
+    }
     val hiddenClusters = remember(allClusters) { allClusters.filter { it.cluster.isHidden } }
     val peopleCount = remember(visibleClusters) {
         visibleClusters.count { it.cluster.type == PersonClusterEntity.TYPE_PERSON }
@@ -409,13 +434,13 @@ fun PeoplePetsBottomSheet(
             modifier = Modifier
                 .fillMaxWidth()
                 .navigationBarsPadding()
-                .padding(bottom = 20.dp)
+                .padding(bottom = 16.dp)
         ) {
-            // Sheet Header with Scan Now / Stop action
+            // Sheet Header with Scan Now / Stop action & Overflow Menu (Reset & Re-scan)
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 20.dp, vertical = 4.dp),
+                    .padding(start = 20.dp, end = 8.dp, top = 4.dp, bottom = 4.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween
             ) {
@@ -453,49 +478,90 @@ fun PeoplePetsBottomSheet(
                     )
                 }
 
-                Spacer(Modifier.width(10.dp))
+                Spacer(Modifier.width(8.dp))
 
-                if (clusterProgress.isRunning) {
-                    FilledTonalButton(
-                        onClick = onStopScan,
-                        colors = ButtonDefaults.filledTonalButtonColors(
-                            containerColor = MaterialTheme.colorScheme.errorContainer,
-                            contentColor = MaterialTheme.colorScheme.onErrorContainer
-                        ),
-                        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
-                        modifier = Modifier
-                            .defaultMinSize(minHeight = 48.dp)
-                            .testTag("people_sheet_stop_button")
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.Stop,
-                            contentDescription = null,
-                            modifier = Modifier.size(16.dp)
-                        )
-                        Spacer(Modifier.width(6.dp))
-                        Text(
-                            text = stringResource(R.string.people_stop_scan_action),
-                            style = MaterialTheme.typography.labelMedium
-                        )
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(2.dp)
+                ) {
+                    if (clusterProgress.isRunning) {
+                        FilledTonalButton(
+                            onClick = onStopScan,
+                            colors = ButtonDefaults.filledTonalButtonColors(
+                                containerColor = MaterialTheme.colorScheme.errorContainer,
+                                contentColor = MaterialTheme.colorScheme.onErrorContainer
+                            ),
+                            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
+                            modifier = Modifier
+                                .defaultMinSize(minHeight = 48.dp)
+                                .testTag("people_sheet_stop_button")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Stop,
+                                contentDescription = null,
+                                modifier = Modifier.size(16.dp)
+                            )
+                            Spacer(Modifier.width(6.dp))
+                            Text(
+                                text = stringResource(R.string.people_stop_scan_action),
+                                style = MaterialTheme.typography.labelMedium
+                            )
+                        }
+                    } else {
+                        FilledTonalButton(
+                            onClick = onTriggerScan,
+                            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
+                            modifier = Modifier
+                                .defaultMinSize(minHeight = 48.dp)
+                                .testTag("people_sheet_scan_button")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Refresh,
+                                contentDescription = null,
+                                modifier = Modifier.size(16.dp)
+                            )
+                            Spacer(Modifier.width(6.dp))
+                            Text(
+                                text = stringResource(R.string.people_scan_now_action),
+                                style = MaterialTheme.typography.labelMedium
+                            )
+                        }
                     }
-                } else {
-                    FilledTonalButton(
-                        onClick = onTriggerScan,
-                        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
-                        modifier = Modifier
-                            .defaultMinSize(minHeight = 48.dp)
-                            .testTag("people_sheet_scan_button")
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.Refresh,
-                            contentDescription = null,
-                            modifier = Modifier.size(16.dp)
-                        )
-                        Spacer(Modifier.width(6.dp))
-                        Text(
-                            text = stringResource(R.string.people_scan_now_action),
-                            style = MaterialTheme.typography.labelMedium
-                        )
+
+                    Box {
+                        IconButton(
+                            onClick = { showOverflowMenu = true },
+                            modifier = Modifier
+                                .size(48.dp)
+                                .testTag("people_sheet_overflow_button")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.MoreVert,
+                                contentDescription = stringResource(R.string.people_action_more_options),
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        DropdownMenu(
+                            expanded = showOverflowMenu,
+                            onDismissRequest = { showOverflowMenu = false }
+                        ) {
+                            DropdownMenuItem(
+                                text = {
+                                    Text(stringResource(R.string.people_reset_rescan_action))
+                                },
+                                leadingIcon = {
+                                    Icon(
+                                        imageVector = Icons.Rounded.RestartAlt,
+                                        contentDescription = null
+                                    )
+                                },
+                                onClick = {
+                                    showOverflowMenu = false
+                                    showResetConfirmDialog = true
+                                },
+                                modifier = Modifier.testTag("people_sheet_reset_rescan_menu_item")
+                            )
+                        }
                     }
                 }
             }
@@ -688,13 +754,14 @@ fun PeoplePetsBottomSheet(
                     filter = activeFilter,
                     isScanning = clusterProgress.isRunning,
                     hasUnscannedPhotos = unscannedCount > 0,
+                    hiddenSinglePhotoCount = if (showSinglePhotoGroups) 0 else singlePhotoHiddenCount,
                     onTriggerScan = onTriggerScan
                 )
             } else {
                 BoxWithConstraints(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .heightIn(min = 160.dp, max = 460.dp)
+                        .heightIn(min = 160.dp, max = 420.dp)
                 ) {
                     val columns = when {
                         maxWidth >= 600.dp -> 6
@@ -729,7 +796,90 @@ fun PeoplePetsBottomSheet(
                     }
                 }
             }
+
+            if (activeFilter != PeopleSheetFilter.HIDDEN) {
+                HorizontalDivider(
+                    color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f),
+                    modifier = Modifier.padding(top = 8.dp, start = 20.dp, end = 20.dp)
+                )
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .defaultMinSize(minHeight = 48.dp)
+                        .clickable { showSinglePhotoGroups = !showSinglePhotoGroups }
+                        .padding(horizontal = 20.dp, vertical = 6.dp)
+                        .testTag("people_sheet_show_single_photo_row"),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = stringResource(R.string.people_show_single_photo_groups),
+                            style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium),
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
+                        val toggleSubtitle = when {
+                            showSinglePhotoGroups ->
+                                stringResource(R.string.people_show_single_photo_subtitle_all)
+                            singlePhotoHiddenCount > 0 ->
+                                stringResource(
+                                    R.string.people_show_single_photo_subtitle_hidden,
+                                    singlePhotoHiddenCount
+                                )
+                            else -> null
+                        }
+                        if (toggleSubtitle != null) {
+                            Text(
+                                text = toggleSubtitle,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+                    Spacer(Modifier.width(12.dp))
+                    Switch(
+                        checked = showSinglePhotoGroups,
+                        onCheckedChange = { showSinglePhotoGroups = it },
+                        modifier = Modifier.testTag("people_sheet_show_single_photo_switch")
+                    )
+                }
+            }
         }
+    }
+
+    if (showResetConfirmDialog) {
+        AlertDialog(
+            onDismissRequest = { showResetConfirmDialog = false },
+            icon = {
+                Icon(
+                    imageVector = Icons.Rounded.RestartAlt,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.primary
+                )
+            },
+            title = {
+                Text(stringResource(R.string.people_reset_rescan_dialog_title))
+            },
+            text = {
+                Text(stringResource(R.string.people_reset_rescan_dialog_body))
+            },
+            confirmButton = {
+                FilledTonalButton(
+                    onClick = {
+                        showResetConfirmDialog = false
+                        onResetAndRescan()
+                    },
+                    modifier = Modifier.testTag("confirm_reset_rescan_people_button")
+                ) {
+                    Text(stringResource(R.string.people_reset_rescan_action))
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showResetConfirmDialog = false }) {
+                    Text("Cancel")
+                }
+            }
+        )
     }
 }
 
@@ -738,6 +888,7 @@ private fun PeoplePetsEmptyState(
     filter: PeopleSheetFilter,
     isScanning: Boolean,
     hasUnscannedPhotos: Boolean,
+    hiddenSinglePhotoCount: Int = 0,
     onTriggerScan: () -> Unit
 ) {
     Column(
@@ -775,6 +926,7 @@ private fun PeoplePetsEmptyState(
             isScanning -> stringResource(R.string.people_scanning_subtitle)
             filter == PeopleSheetFilter.PETS -> stringResource(R.string.people_empty_pets_subtitle)
             filter == PeopleSheetFilter.HIDDEN -> stringResource(R.string.people_empty_hidden_subtitle)
+            hiddenSinglePhotoCount > 0 -> stringResource(R.string.people_empty_only_single_photo_subtitle)
             else -> stringResource(R.string.people_empty_subtitle)
         }
         Text(

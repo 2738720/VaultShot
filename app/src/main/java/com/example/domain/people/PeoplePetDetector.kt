@@ -9,6 +9,7 @@ import android.media.ExifInterface
 import android.net.Uri
 import android.util.Log
 import com.example.data.local.PersonClusterEntity
+import com.example.data.local.ScreenshotEntity
 import com.google.mlkit.vision.common.InputImage
 import com.google.mlkit.vision.face.Face
 import com.google.mlkit.vision.face.FaceDetection
@@ -27,6 +28,7 @@ import java.io.File
 import java.io.InputStream
 import java.util.Locale
 import kotlin.coroutines.resume
+import kotlin.math.abs
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
@@ -43,14 +45,14 @@ data class DetectionOutcome(
 )
 
 /**
- * On-device ML Kit detector for human faces (ML Kit Face Detection) and pets
- * (ML Kit Object Detection combined with ML Kit Image Labeling).
+ * On-device ML Kit detector for human faces (ML Kit Face Detection) and real pets
+ * (ML Kit Object Detection strictly verified with ML Kit Image Labeling >= 0.75 confidence).
  */
 class PeoplePetDetector(private val context: Context) : Closeable {
 
     private val faceDetector: FaceDetector by lazy {
         val options = FaceDetectorOptions.Builder()
-            .setPerformanceMode(FaceDetectorOptions.PERFORMANCE_MODE_FAST)
+            .setPerformanceMode(FaceDetectorOptions.PERFORMANCE_MODE_ACCURATE)
             .setLandmarkMode(FaceDetectorOptions.LANDMARK_MODE_NONE)
             .setContourMode(FaceDetectorOptions.CONTOUR_MODE_NONE)
             .setClassificationMode(FaceDetectorOptions.CLASSIFICATION_MODE_NONE)
@@ -70,7 +72,7 @@ class PeoplePetDetector(private val context: Context) : Closeable {
 
     private val imageLabeler: ImageLabeler by lazy {
         val options = ImageLabelerOptions.Builder()
-            .setConfidenceThreshold(MIN_LABEL_CONFIDENCE)
+            .setConfidenceThreshold(MIN_PET_CONFIDENCE)
             .build()
         ImageLabeling.getClient(options)
     }
@@ -152,8 +154,9 @@ class PeoplePetDetector(private val context: Context) : Closeable {
     }
 
     /**
-     * Detects human faces via ML Kit Face Detection and pets via ML Kit Object Detection
-     * verified with ML Kit Image Labeling.
+     * Detects clear human faces via ML Kit Face Detection (`minFaceSize = 0.12f`) and real pets
+     * via ML Kit Object Detection strictly verified against [REAL_PET_LABELS] with confidence
+     * `>= 0.75f` (never generic `"Animal"`, `"Food"`, or `"Object"` labels).
      *
      * Surfaces any ML Kit face detection error in [DetectionOutcome.mlKitError] so the caller
      * can report real failures instead of silently marking photos scanned with 0 detections.
@@ -171,7 +174,7 @@ class PeoplePetDetector(private val context: Context) : Closeable {
         val inputImage = InputImage.fromBitmap(bitmap, 0)
         val subjects = mutableListOf<DetectedSubject>()
 
-        // 1. Human face detection (ML Kit Face Detection)
+        // 1. Human face detection (strict minimum size & geometry to reject tiny background faces)
         val faceResult = detectFaces(inputImage)
         val faceError = faceResult.exceptionOrNull()?.let { err ->
             MediaPipeFaceEmbedder.formatError(err)
@@ -180,7 +183,8 @@ class PeoplePetDetector(private val context: Context) : Closeable {
         val faceBoxes = mutableListOf<NormalizedFaceBox>()
         for (face in faces) {
             val rect = face.boundingBox
-            if (rect.width() < MIN_FACE_PIXEL_SIZE || rect.height() < MIN_FACE_PIXEL_SIZE) continue
+            if (!isAcceptableFaceRect(rect, width, height)) continue
+            if (abs(face.headEulerAngleY) > MAX_FACE_YAW_DEGREES) continue
             val normalized = NormalizedFaceBox.fromPixelRect(rect, width, height) ?: continue
             faceBoxes.add(normalized)
             subjects.add(
@@ -192,37 +196,32 @@ class PeoplePetDetector(private val context: Context) : Closeable {
             )
         }
 
-        // 2. Pet detection (ML Kit Object Detection + ML Kit Image Labeling)
+        // 2. Real pet detection (strict >= 0.75 confidence on explicit pet labels only)
         val imageLabels = labelBitmap(inputImage)
-        val normalizedLabelSet = buildSet {
-            existingVisualLabels.forEach { add(it.trim().lowercase(Locale.US)) }
-            imageLabels.forEach { add(it.text.trim().lowercase(Locale.US)) }
-        }
-        val imageHasPetSignal = hasPetLabel(normalizedLabelSet)
-        val strongPetConfidence = imageLabels
-            .filter { it.text.trim().lowercase(Locale.US) in STRONG_PET_LABELS }
-            .maxOfOrNull { it.confidence }
-            ?: 0f
+        val strongPetConfidence = highestRealPetConfidence(
+            imageLabels.map { it.text to it.confidence }
+        )
 
-        if (imageHasPetSignal) {
+        if (strongPetConfidence >= MIN_PET_CONFIDENCE) {
             val detectedObjects = detectObjects(inputImage)
             val verifiedPetBoxes = mutableListOf<DetectedSubject>()
 
             for (obj in detectedObjects) {
+                if (isDisallowedObjectCategory(obj)) continue
                 val rect = obj.boundingBox
                 if (rect.width() < MIN_PET_PIXEL_SIZE || rect.height() < MIN_PET_PIXEL_SIZE) continue
                 val normalized = NormalizedFaceBox.fromPixelRect(rect, width, height) ?: continue
+                if (normalized.area < MIN_PET_NORMALIZED_AREA) continue
                 if (overlapsAnyFace(normalized, faceBoxes)) continue
 
-                // Verify the cropped object region actually depicts a pet/animal
+                // Strictly verify the cropped object itself matches a real pet label with >= 0.75 confidence
                 val cropRect = normalized.toExpandedPixelRect(width, height, paddingFraction = 0.06f)
                 val cropLabels = labelCrop(bitmap, cropRect)
-                val cropLabelSet = cropLabels.map { it.text.trim().lowercase(Locale.US) }.toSet()
-                val cropPetConfidence = cropLabels
-                    .filter { it.text.trim().lowercase(Locale.US) in PET_CROP_VERIFICATION_LABELS }
-                    .maxOfOrNull { it.confidence }
+                val cropPetConfidence = highestRealPetConfidence(
+                    cropLabels.map { it.text to it.confidence }
+                )
 
-                if (cropPetConfidence != null && (hasPetLabel(cropLabelSet) || cropPetConfidence >= 0.68f)) {
+                if (cropPetConfidence >= MIN_PET_CONFIDENCE) {
                     verifiedPetBoxes.add(
                         DetectedSubject(
                             type = PersonClusterEntity.TYPE_PET,
@@ -238,12 +237,14 @@ class PeoplePetDetector(private val context: Context) : Closeable {
             } else if (strongPetConfidence >= STRONG_PET_FALLBACK_CONFIDENCE && faceBoxes.isEmpty()) {
                 // Close-up pet portrait where object detector sees no separated foreground box
                 val fallbackObjectBox = detectedObjects
+                    .filterNot { isDisallowedObjectCategory(it) }
                     .mapNotNull { obj ->
                         val rect = obj.boundingBox
                         if (rect.width() < MIN_PET_PIXEL_SIZE || rect.height() < MIN_PET_PIXEL_SIZE) {
                             null
                         } else {
                             NormalizedFaceBox.fromPixelRect(rect, width, height)
+                                ?.takeIf { it.area >= MIN_PET_NORMALIZED_AREA }
                         }
                     }
                     .maxByOrNull { it.area }
@@ -264,6 +265,13 @@ class PeoplePetDetector(private val context: Context) : Closeable {
             subjects = subjects.sortedByDescending { it.box.area },
             mlKitError = faceError
         )
+    }
+
+    private fun isDisallowedObjectCategory(obj: DetectedObject): Boolean {
+        val topCategory = obj.labels.maxByOrNull { it.confidence } ?: return false
+        if (topCategory.confidence < 0.70f) return false
+        val normalized = topCategory.text.trim().lowercase(Locale.US)
+        return normalized in DISALLOWED_OBJECT_CATEGORIES
     }
 
     private suspend fun detectFaces(inputImage: InputImage): Result<List<Face>> {
@@ -407,31 +415,172 @@ class PeoplePetDetector(private val context: Context) : Closeable {
         private const val TAG = "PeoplePetDetector"
         private const val MAX_DECODE_DIMENSION_PX = 1024
         private const val MIN_IMAGE_SIDE_PX = 64
-        private const val MIN_FACE_FRACTION = 0.08f
-        private const val MIN_FACE_PIXEL_SIZE = 36
-        private const val MIN_PET_PIXEL_SIZE = 48
-        private const val MIN_LABEL_CONFIDENCE = 0.60f
-        private const val STRONG_PET_FALLBACK_CONFIDENCE = 0.72f
 
-        internal val STRONG_PET_LABELS = setOf(
-            "dog", "cat", "pet", "puppy", "kitten", "canine", "feline",
-            "bird", "parrot", "parakeet", "rabbit", "bunny", "hamster",
-            "guinea pig", "ferret", "hedgehog", "turtle", "tortoise", "horse", "pony"
+        /** Minimum face width fraction passed to ML Kit FaceDetectorOptions.setMinFaceSize(). */
+        internal const val MIN_FACE_FRACTION = 0.12f
+        internal const val MIN_FACE_PIXEL_SIZE = 56
+        private const val MIN_FACE_NORMALIZED_AREA = 0.012f
+        private const val MAX_FACE_YAW_DEGREES = 68f
+
+        internal const val MIN_PET_CONFIDENCE = 0.75f
+        private const val STRONG_PET_FALLBACK_CONFIDENCE = 0.80f
+        private const val MIN_PET_PIXEL_SIZE = 64
+        private const val MIN_PET_NORMALIZED_AREA = 0.025f
+
+        private const val MAX_OVERLAY_TEXT_CHARS = 80
+        private const val MAX_OVERLAY_TEXT_WORDS = 14
+        private const val MAX_OVERLAY_TEXT_LINES = 4
+
+        /**
+         * Strict real-pet label allowlist (Cat, Dog, Bird, Rabbit, Hamster, Horse and direct
+         * juvenile/taxonomic synonyms). Generic "Animal", "Food", "Object", "Mammal", etc. are
+         * explicitly excluded to eliminate false-positive pet clusters.
+         */
+        internal val REAL_PET_LABELS = setOf(
+            "cat", "kitten", "feline",
+            "dog", "puppy", "canine",
+            "bird", "parrot", "parakeet",
+            "rabbit", "bunny",
+            "hamster",
+            "horse", "pony"
         )
 
-        internal val PET_CROP_VERIFICATION_LABELS = STRONG_PET_LABELS + setOf(
-            "animal", "mammal", "carnivore", "fur", "snout", "whiskers",
-            "paw", "collar", "hound", "retriever", "terrier", "poodle",
-            "bulldog", "beagle", "husky", "corgi", "chihuahua", "dachshund",
-            "spaniel", "labrador", "shepherd", "tabby", "persian", "siamese"
+        private val DISALLOWED_OBJECT_CATEGORIES = setOf(
+            "food", "fashion good", "home good", "plant", "place"
         )
+
+        private val SKIP_CATEGORY_KEYWORDS = listOf(
+            "screenshot", "meme", "receipt", "document", "ticket", "coupon",
+            "note", "code", "chat", "message", "graphic", "poster", "flyer",
+            "scoreboard", "infographic", "diagram", "slide", "chart", "comic",
+            "finance", "banking", "invoice", "order", "delivery", "shipping"
+        )
+
+        private val SKIP_LABEL_KEYWORDS = setOf(
+            "screenshot", "meme", "poster", "banner", "scoreboard", "infographic",
+            "comic", "cartoon", "anime", "illustration", "webpage", "website",
+            "mobile app", "user interface", "software", "menu", "document", "receipt",
+            "ticket", "newspaper", "flyer", "brochure", "text"
+        )
+
+        private val SKIP_FILENAME_MARKERS = listOf(
+            "screenshot", "screen_shot", "screen-shot", "screencap", "screen_cap",
+            "screen capture", "snip_", "meme_", "_meme"
+        )
+
+        private val GRAPHIC_OR_UI_TEXT_CUES = listOf(
+            "following", "followers", "retweet", "repost", "subscribe", "sponsored",
+            "final score", "halftime", "1st quarter", "2nd quarter", "3rd quarter", "4th quarter",
+            "order total", "subtotal", "invoice", "tracking number", "confirmation code",
+            "wi-fi", "wifi", "bluetooth", "airplane mode", "battery", "screenshot"
+        )
+
+        /**
+         * Returns true if [entity] should be skipped during People & Pets scanning because it is
+         * in the Screenshots folder/category, or represents a UI screenshot, sports graphic,
+         * document, or text-heavy meme.
+         */
+        internal fun shouldSkipForPeopleScan(
+            entity: ScreenshotEntity,
+            screenshotBucketIds: Set<String> = emptySet()
+        ): Boolean {
+            // 1. Device Screenshots folder bucket match
+            if (!entity.bucketId.isNullOrBlank() && entity.bucketId in screenshotBucketIds) {
+                return true
+            }
+
+            // 2. Category check (Screenshots, Memes, Receipts, Documents, Code, etc.)
+            val normalizedCategory = entity.category.trim().lowercase(Locale.US)
+            if (normalizedCategory.isNotEmpty() &&
+                SKIP_CATEGORY_KEYWORDS.any { kw -> normalizedCategory.contains(kw) }
+            ) {
+                return true
+            }
+
+            // 3. Filename or URI path check (Screenshots folder / screenshot filename)
+            val normalizedName = entity.displayName.trim().lowercase(Locale.US)
+            val normalizedUri = entity.contentUri.trim().lowercase(Locale.US)
+            if (SKIP_FILENAME_MARKERS.any { marker ->
+                    normalizedName.contains(marker) || normalizedUri.contains(marker)
+                } || normalizedUri.contains("/screenshots/")
+            ) {
+                return true
+            }
+
+            // 4. Tags & visual labels check (memes, graphics, UI screenshots, cartoons)
+            val labelsAndTags = buildSet {
+                entity.tagList.forEach { add(it.trim().lowercase(Locale.US)) }
+                entity.visualLabelList.forEach { add(it.trim().lowercase(Locale.US)) }
+            }
+            if (labelsAndTags.any { it in SKIP_LABEL_KEYWORDS }) {
+                return true
+            }
+
+            // 5. Heavy overlay text / meme / sports graphic / UI capture check via OCR text
+            val trimmedOcr = entity.ocrText.trim()
+            if (trimmedOcr.isNotEmpty()) {
+                val compactChars = trimmedOcr.count { !it.isWhitespace() }
+                val words = trimmedOcr.split(Regex("\\s+")).filter { it.isNotEmpty() }
+                val nonEmptyLines = trimmedOcr.lineSequence().count { it.trim().length >= 3 }
+
+                if (compactChars >= MAX_OVERLAY_TEXT_CHARS ||
+                    words.size >= MAX_OVERLAY_TEXT_WORDS ||
+                    nonEmptyLines >= MAX_OVERLAY_TEXT_LINES
+                ) {
+                    return true
+                }
+
+                val lowerOcr = trimmedOcr.lowercase(Locale.US)
+                if (words.size >= 5 && GRAPHIC_OR_UI_TEXT_CUES.any { cue -> lowerOcr.contains(cue) }) {
+                    return true
+                }
+            }
+
+            return false
+        }
+
+        /**
+         * Validates that a detected face bounding box meets our minimum size (`minFaceSize = 0.12f`)
+         * and plausible face aspect ratio, filtering out tiny background faces and noisy false detections.
+         */
+        internal fun isAcceptableFaceRect(rect: Rect, imageWidth: Int, imageHeight: Int): Boolean {
+            if (imageWidth <= 0 || imageHeight <= 0) return false
+            val w = rect.width()
+            val h = rect.height()
+            if (w < MIN_FACE_PIXEL_SIZE || h < MIN_FACE_PIXEL_SIZE) return false
+
+            val minSideFraction = minOf(w.toFloat() / imageWidth.toFloat(), h.toFloat() / imageHeight.toFloat())
+            val maxSideFraction = maxOf(w.toFloat() / imageWidth.toFloat(), h.toFloat() / imageHeight.toFloat())
+            if (maxSideFraction < MIN_FACE_FRACTION || minSideFraction < MIN_FACE_FRACTION * 0.75f) {
+                return false
+            }
+
+            val areaFraction = (w.toFloat() * h.toFloat()) / (imageWidth.toFloat() * imageHeight.toFloat())
+            if (areaFraction < MIN_FACE_NORMALIZED_AREA) return false
+
+            val aspect = w.toFloat() / h.toFloat()
+            return aspect in 0.55f..1.85f
+        }
+
+        /**
+         * Returns the highest confidence among labels that strictly match [REAL_PET_LABELS]
+         * (with confidence >= [MIN_PET_CONFIDENCE]), or `0f` if none qualify.
+         * Generic labels like `"Animal"`, `"Food"`, `"Object"`, or `"Mammal"` always return `0f`.
+         */
+        internal fun highestRealPetConfidence(labelsWithConfidence: List<Pair<String, Float>>): Float {
+            return labelsWithConfidence
+                .asSequence()
+                .filter { (label, confidence) ->
+                    confidence >= MIN_PET_CONFIDENCE &&
+                        label.trim().lowercase(Locale.US) in REAL_PET_LABELS
+                }
+                .maxOfOrNull { it.second }
+                ?: 0f
+        }
 
         internal fun hasPetLabel(labels: Set<String>): Boolean {
             return labels.any { label ->
-                label in STRONG_PET_LABELS ||
-                    STRONG_PET_LABELS.any { keyword ->
-                        keyword.length >= 4 && label.contains(keyword)
-                    }
+                label.trim().lowercase(Locale.US) in REAL_PET_LABELS
             }
         }
     }

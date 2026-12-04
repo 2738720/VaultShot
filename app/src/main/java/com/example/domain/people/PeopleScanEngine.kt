@@ -5,9 +5,11 @@ import android.util.Log
 import androidx.room.withTransaction
 import androidx.work.WorkManager
 import com.example.data.local.MediaPersonCrossRef
+import com.example.data.local.PersonClusterDao
 import com.example.data.local.PersonClusterEntity
 import com.example.data.local.VaultShotDatabase
 import com.example.data.preferences.VaultPreferences
+import com.example.domain.media.MediaStoreScreenshotScanner
 import com.example.domain.worker.PeopleClusterProgress
 import com.example.domain.worker.PeopleClusterWorker
 import java.util.concurrent.atomic.AtomicReference
@@ -218,6 +220,14 @@ object PeopleScanEngine {
             clusterCount = initialClusters.size
 
             if (initialPendingCount == 0) {
+                if (initialClusters.size >= 2) {
+                    withContext(Dispatchers.IO) {
+                        autoMergeUnnamedSimilarClusters(clusterDao)
+                    }
+                    clusterCount = withContext(Dispatchers.IO) {
+                        clusterDao.getAllClustersOnce().size
+                    }
+                }
                 emit(
                     PeopleClusterProgress(
                         isRunning = false,
@@ -284,6 +294,16 @@ object PeopleScanEngine {
                 }
                 .toMutableList()
 
+            val screenshotBucketIds = withContext(Dispatchers.IO) {
+                runCatching {
+                    MediaStoreScreenshotScanner(context)
+                        .queryDeviceFolders()
+                        .filter { it.isScreenshotsFolder }
+                        .map { it.bucketId }
+                        .toSet()
+                }.getOrDefault(emptySet())
+            }
+
             var consecutiveMlKitErrors = 0
 
             // Step 5: Incremental per-photo scan loop on Dispatchers.Default
@@ -315,6 +335,26 @@ object PeopleScanEngine {
                     val nextIndex = scannedCount + 1
                     val effectiveTotal = maxOf(initialPendingCount, nextIndex)
                     totalCount = effectiveTotal
+
+                    // Skip Screenshots folder/category, memes, sports graphics, and text-heavy UI captures
+                    if (PeoplePetDetector.shouldSkipForPeopleScan(latest, screenshotBucketIds)) {
+                        withContext(Dispatchers.IO) {
+                            screenshotDao.markPeopleScanned(latest.id)
+                        }
+                        scannedCount++
+                        emit(
+                            PeopleClusterProgress(
+                                isRunning = true,
+                                statusMessage = "Scanning $scannedCount / $totalCount...",
+                                scannedCount = scannedCount,
+                                totalCount = totalCount,
+                                clusterCount = activeClusters.size,
+                                errorMessage = null
+                            )
+                        )
+                        continue
+                    }
+
                     emit(
                         PeopleClusterProgress(
                             isRunning = true,
@@ -369,8 +409,9 @@ object PeopleScanEngine {
                                 screenshotDao.markPeopleScanned(latest.id)
                             }
                         } else {
-                            val userExcludedClusterIds = withContext(Dispatchers.IO) {
-                                clusterDao.getExcludedClusterIdsForMediaOnce(latest.id).toSet()
+                            val (userExcludedClusterIds, existingClusterIds) = withContext(Dispatchers.IO) {
+                                clusterDao.getExcludedClusterIdsForMediaOnce(latest.id).toSet() to
+                                    clusterDao.getClusterIdsForMediaOnce(latest.id).toSet()
                             }
                             val assignedClusterIds = mutableSetOf<Long>()
                             val plannedAssignments = mutableListOf<PlannedClusterAssignment>()
@@ -394,13 +435,17 @@ object PeopleScanEngine {
 
                                 if (match != null) {
                                     val target = activeClusters.first { it.id == match.clusterId }
+                                    assignedClusterIds.add(target.id)
+                                    if (target.id in existingClusterIds) {
+                                        // Photo is already linked to this cluster (e.g., preserved named cluster on Reset & Re-scan)
+                                        continue
+                                    }
                                     val updatedCentroid = EmbeddingMath.updateRunningCentroid(
                                         currentCentroid = target.centroid,
                                         currentCount = target.photoCount,
                                         newEmbedding = embedding
                                     )
                                     val updatedCount = target.photoCount + 1
-                                    assignedClusterIds.add(target.id)
                                     plannedAssignments.add(
                                         PlannedClusterAssignment.AssignExisting(
                                             clusterId = target.id,
@@ -518,6 +563,26 @@ object PeopleScanEngine {
                 }
             }
 
+            // Step 6: Post-scan auto-merge pass to consolidate similar unnamed clusters
+            if (activeClusters.size >= 2) {
+                emit(
+                    PeopleClusterProgress(
+                        isRunning = true,
+                        statusMessage = "Merging similar groups...",
+                        scannedCount = scannedCount,
+                        totalCount = totalCount,
+                        clusterCount = activeClusters.size,
+                        errorMessage = null
+                    )
+                )
+                withContext(Dispatchers.IO) {
+                    autoMergeUnnamedSimilarClusters(clusterDao)
+                }
+                clusterCount = withContext(Dispatchers.IO) {
+                    clusterDao.getAllClustersOnce().size
+                }
+            }
+
             emit(
                 PeopleClusterProgress(
                     isRunning = false,
@@ -570,6 +635,102 @@ object PeopleScanEngine {
             runCatching { detector?.close() }
             runCatching { embedder?.close() }
         }
+    }
+
+    /**
+     * Post-scan consolidation pass that automatically merges unnamed, non-hidden clusters of the
+     * same type (`PERSON` or `PET`) whose L2-normalized centroids meet or exceed the type's
+     * clustering similarity threshold. Named and hidden clusters are never auto-merged.
+     */
+    internal suspend fun autoMergeUnnamedSimilarClusters(clusterDao: PersonClusterDao): Int {
+        data class MergeNode(
+            val id: Long,
+            val type: String,
+            var centroid: FloatArray,
+            var photoCount: Int
+        )
+
+        val nodes = clusterDao.getAllClustersOnce()
+            .asSequence()
+            .filter { entity ->
+                entity.name.isNullOrBlank() && !entity.isHidden && entity.photoCount > 0
+            }
+            .mapNotNull { entity ->
+                val vec = EmbeddingMath.bytesToFloatArray(entity.centroidEmbedding)
+                if (vec.isEmpty()) {
+                    null
+                } else {
+                    MergeNode(
+                        id = entity.id,
+                        type = entity.type,
+                        centroid = EmbeddingMath.l2Normalize(vec),
+                        photoCount = entity.photoCount.coerceAtLeast(1)
+                    )
+                }
+            }
+            .sortedWith(compareByDescending<MergeNode> { it.photoCount }.thenBy { it.id })
+            .toMutableList()
+
+        if (nodes.size < 2) return 0
+
+        var mergeCount = 0
+        while (nodes.size >= 2) {
+            var bestTargetIdx = -1
+            var bestSourceIdx = -1
+            var bestSim = -1f
+
+            for (i in 0 until nodes.size) {
+                val nodeA = nodes[i]
+                val threshold = EmbeddingMath.thresholdForType(nodeA.type)
+                for (j in (i + 1) until nodes.size) {
+                    val nodeB = nodes[j]
+                    if (nodeA.type != nodeB.type) continue
+                    val sim = EmbeddingMath.cosineSimilarity(nodeA.centroid, nodeB.centroid)
+                    if (sim >= threshold && sim > bestSim) {
+                        bestSim = sim
+                        if (nodeA.photoCount > nodeB.photoCount ||
+                            (nodeA.photoCount == nodeB.photoCount && nodeA.id < nodeB.id)
+                        ) {
+                            bestTargetIdx = i
+                            bestSourceIdx = j
+                        } else {
+                            bestTargetIdx = j
+                            bestSourceIdx = i
+                        }
+                    }
+                }
+            }
+
+            if (bestTargetIdx < 0 || bestSourceIdx < 0) break
+
+            val target = nodes[bestTargetIdx]
+            val source = nodes[bestSourceIdx]
+            val mergedCentroid = EmbeddingMath.mergeCentroids(
+                centroidA = target.centroid,
+                countA = target.photoCount,
+                centroidB = source.centroid,
+                countB = source.photoCount
+            )
+            val mergedBytes = EmbeddingMath.floatArrayToBytes(mergedCentroid)
+
+            val merged = clusterDao.mergeClustersAtomic(
+                targetClusterId = target.id,
+                sourceClusterId = source.id,
+                mergedCentroid = mergedBytes,
+                resolvedName = null
+            )
+            if (merged) {
+                val refreshedCount = clusterDao.getClusterById(target.id)?.photoCount
+                    ?: (target.photoCount + source.photoCount)
+                target.centroid = mergedCentroid
+                target.photoCount = refreshedCount.coerceAtLeast(1)
+                nodes.removeAt(bestSourceIdx)
+                mergeCount++
+            } else {
+                break
+            }
+        }
+        return mergeCount
     }
 
     private data class MutableClusterState(

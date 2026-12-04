@@ -12,6 +12,7 @@ import android.os.Looper
 import android.provider.MediaStore
 import android.provider.OpenableColumns
 import android.webkit.MimeTypeMap
+import androidx.room.withTransaction
 import com.example.data.local.CollectionMediaCrossRef
 import com.example.data.local.CustomCollectionDao
 import com.example.data.local.CustomCollectionEntity
@@ -1335,6 +1336,36 @@ class ScreenshotRepository(
         startForegroundPeopleScan(replaceRunning = true, forceRescanIfEmpty = true)
 
     /**
+     * Clears all unnamed People & Pets clusters, resets the `people_scanned` flag on all
+     * non-Lockbox photos (keeping explicitly named groups intact), and immediately re-runs
+     * the foreground scanner from scratch with the tightened filters.
+     */
+    suspend fun resetUnnamedPeopleAndRescan(): Boolean = withContext(Dispatchers.IO) {
+        if (!preferences.settingsFlow.first().peopleGroupingEnabled) {
+            return@withContext false
+        }
+        PeopleScanEngine.stopForegroundScan(clearError = true)
+        PeopleClusterWorker.cancel(context)
+
+        val db = VaultShotDatabase.getInstance(context)
+        db.withTransaction {
+            personClusterDao.deleteAllUnnamedClusters()
+            dao.resetAllPeopleScanned()
+        }
+        reconcilePersonClusters()
+
+        PeopleScanEngine.startForegroundScan(
+            context = context,
+            database = db,
+            preferences = preferences,
+            appScope = appScope,
+            replaceRunning = true,
+            forceRescanIfEmpty = false
+        )
+        true
+    }
+
+    /**
      * Stops any active foreground or immediate WorkManager People & Pets scan cleanly.
      */
     fun cancelPeopleClustering() {
@@ -1399,21 +1430,12 @@ class ScreenshotRepository(
 
         val targetVec = EmbeddingMath.bytesToFloatArray(target.centroidEmbedding)
         val sourceVec = EmbeddingMath.bytesToFloatArray(source.centroidEmbedding)
-        val mergedVec = when {
-            targetVec.isEmpty() && sourceVec.isEmpty() -> FloatArray(0)
-            targetVec.isEmpty() -> EmbeddingMath.l2Normalize(sourceVec)
-            sourceVec.isEmpty() || targetVec.size != sourceVec.size -> EmbeddingMath.l2Normalize(targetVec)
-            else -> {
-                val wT = target.photoCount.coerceAtLeast(1).toFloat()
-                val wS = source.photoCount.coerceAtLeast(1).toFloat()
-                val invTotal = 1f / (wT + wS)
-                EmbeddingMath.l2Normalize(
-                    FloatArray(targetVec.size) { i ->
-                        (targetVec[i] * wT + sourceVec[i] * wS) * invTotal
-                    }
-                )
-            }
-        }
+        val mergedVec = EmbeddingMath.mergeCentroids(
+            centroidA = targetVec,
+            countA = target.photoCount,
+            centroidB = sourceVec,
+            countB = source.photoCount
+        )
         val mergedBytes = if (mergedVec.isNotEmpty()) {
             EmbeddingMath.floatArrayToBytes(mergedVec)
         } else {

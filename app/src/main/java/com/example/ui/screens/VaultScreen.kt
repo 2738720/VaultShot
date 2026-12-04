@@ -760,6 +760,10 @@ fun VaultScreen(
                 Spacer(modifier = Modifier.height(6.dp))
             }
 
+            val substantialPersonClusters = remember(uiState.personClusters) {
+                uiState.personClusters.filter { it.isSubstantialGroup }
+            }
+
             // Single unified Categories + Custom Collections bar with pinned "+" button on the left
             Row(
                 modifier = Modifier
@@ -828,7 +832,7 @@ fun VaultScreen(
                     // 1b. "People & Pets" chip opening the dedicated circular avatar sheet
                     if (uiState.settings.peopleGroupingEnabled) {
                         item(key = "filter_people_pets") {
-                            val clusterCount = uiState.personClusters.size
+                            val clusterCount = substantialPersonClusters.size
                             FilterChip(
                                 selected = showPeoplePetsSheet,
                                 onClick = {
@@ -1316,7 +1320,7 @@ fun VaultScreen(
                 else -> {
                     val isSearching = uiState.searchQuery.isNotBlank()
                     val showPeopleStrip = uiState.settings.peopleGroupingEnabled &&
-                        uiState.personClusters.isNotEmpty() &&
+                        substantialPersonClusters.isNotEmpty() &&
                         !isSearching &&
                         !uiState.isMultiSelectMode &&
                         (
@@ -1392,7 +1396,7 @@ fun VaultScreen(
                                             span = StaggeredGridItemSpan.FullLine
                                         ) {
                                             PeoplePetsHorizontalStrip(
-                                                clusters = uiState.personClusters,
+                                                clusters = substantialPersonClusters,
                                                 clusterProgress = uiState.peopleClusterProgress,
                                                 horizontalEdgeInset = 0.dp,
                                                 onClusterClick = onPersonClusterClick,
@@ -1502,7 +1506,7 @@ fun VaultScreen(
                                             span = { GridItemSpan(maxLineSpan) }
                                         ) {
                                             PeoplePetsHorizontalStrip(
-                                                clusters = uiState.personClusters,
+                                                clusters = substantialPersonClusters,
                                                 clusterProgress = uiState.peopleClusterProgress,
                                                 horizontalEdgeInset = 4.dp,
                                                 onClusterClick = onPersonClusterClick,
@@ -1614,7 +1618,7 @@ fun VaultScreen(
                                             span = { GridItemSpan(maxLineSpan) }
                                         ) {
                                             PeoplePetsHorizontalStrip(
-                                                clusters = uiState.personClusters,
+                                                clusters = substantialPersonClusters,
                                                 clusterProgress = uiState.peopleClusterProgress,
                                                 horizontalEdgeInset = 12.dp,
                                                 onClusterClick = onPersonClusterClick,
@@ -1724,7 +1728,7 @@ fun VaultScreen(
                                             span = { GridItemSpan(maxLineSpan) }
                                         ) {
                                             PeoplePetsHorizontalStrip(
-                                                clusters = uiState.personClusters,
+                                                clusters = substantialPersonClusters,
                                                 clusterProgress = uiState.peopleClusterProgress,
                                                 horizontalEdgeInset = 0.dp,
                                                 onClusterClick = onPersonClusterClick,
@@ -1836,6 +1840,7 @@ fun VaultScreen(
             },
             onTriggerScan = { viewModel.triggerPeopleClustering() },
             onStopScan = { viewModel.stopPeopleClustering() },
+            onResetAndRescan = { viewModel.resetAndRescanPeople() },
             onDismiss = { showPeoplePetsSheet = false }
         )
     }

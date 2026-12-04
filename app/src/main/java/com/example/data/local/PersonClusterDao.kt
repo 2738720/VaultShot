@@ -198,6 +198,9 @@ interface PersonClusterDao {
     @Query("DELETE FROM person_clusters WHERE id = :clusterId")
     suspend fun deleteClusterById(clusterId: Long)
 
+    @Query("DELETE FROM person_clusters WHERE name IS NULL OR TRIM(name) = ''")
+    suspend fun deleteAllUnnamedClusters(): Int
+
     @Insert(onConflict = OnConflictStrategy.IGNORE)
     suspend fun insertCrossRef(crossRef: MediaPersonCrossRef): Long
 

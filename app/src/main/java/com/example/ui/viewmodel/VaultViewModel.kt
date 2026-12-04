@@ -971,6 +971,15 @@ class VaultViewModel(
         repository.cancelPeopleClustering()
     }
 
+    fun resetAndRescanPeople() {
+        viewModelScope.launch {
+            val started = repository.resetUnnamedPeopleAndRescan()
+            if (started) {
+                snackbarMessage.value = "Cleared unnamed groups — re-scanning photos…"
+            }
+        }
+    }
+
     companion object {
         private const val LOW_RESULT_EXPANSION_THRESHOLD = 3
         private const val LOW_RESULT_EXPAND_DEBOUNCE_MS = 650L

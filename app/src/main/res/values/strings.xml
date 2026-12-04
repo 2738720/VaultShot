@@ -105,4 +105,11 @@
     <string name="people_tag_photo_sheet_title">Tag in a People &amp; Pets group</string>
     <string name="people_tag_photo_sheet_subtitle">Choose an existing person or pet group for this photo.</string>
     <string name="people_tag_photo_empty">No other People &amp; Pets groups available. Scan your library first to create groups.</string>
+    <string name="people_show_single_photo_groups">Show 1-photo groups</string>
+    <string name="people_show_single_photo_subtitle_hidden">%1$d unnamed 1-photo group(s) hidden</string>
+    <string name="people_show_single_photo_subtitle_all">Showing single-photo unnamed groups</string>
+    <string name="people_empty_only_single_photo_subtitle">Only 1-photo unnamed groups were found so far. Turn on \"Show 1-photo groups\" below to inspect or name them.</string>
+    <string name="people_reset_rescan_action">Reset &amp; Re-scan</string>
+    <string name="people_reset_rescan_dialog_title">Reset &amp; Re-scan?</string>
+    <string name="people_reset_rescan_dialog_body">This clears all unnamed People &amp; Pets groups and re-scans your photos from scratch with cleaner detection. Groups you\'ve already named will be kept.</string>
 </resources>

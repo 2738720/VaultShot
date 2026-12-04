@@ -7,6 +7,7 @@ import androidx.room.Room
 import androidx.test.core.app.ApplicationProvider
 import com.example.data.local.MediaPersonCrossRef
 import com.example.data.local.PersonClusterEntity
+import com.example.data.local.PersonClusterWithCover
 import com.example.data.local.ScreenshotEntity
 import com.example.data.local.VaultShotDatabase
 import com.example.data.preferences.VaultPreferences
@@ -14,6 +15,7 @@ import com.example.domain.people.ClusterCandidate
 import com.example.domain.people.EmbeddingMath
 import com.example.domain.people.MediaPipeFaceEmbedder
 import com.example.domain.people.NormalizedFaceBox
+import com.example.domain.people.PeoplePetDetector
 import com.example.domain.people.PeopleScanEngine
 import com.example.domain.search.PeopleSearchQueryParser
 import com.example.domain.search.SemanticSearchRanker
@@ -22,6 +24,7 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -1027,6 +1030,292 @@ class PeopleClusteringTest {
             assertEquals(true, afterP1!!.peopleScanned)
             assertEquals(true, afterP2!!.peopleScanned)
             assertEquals(0, screenshotDao.getUnscannedPeopleCountOnce())
+        } finally {
+            db.close()
+        }
+    }
+
+    @Test
+    fun `shouldSkipForPeopleScan skips screenshots, memes, and heavy text overlays but keeps camera photos`() {
+        val now = System.currentTimeMillis()
+        val screenshotByCategory = ScreenshotEntity(
+            contentUri = "content://media/external/images/101",
+            displayName = "IMG_001.png",
+            capturedAtMillis = now,
+            ocrText = "",
+            aiSummary = "",
+            category = "Screenshots",
+            tags = ""
+        )
+        assertTrue(PeoplePetDetector.shouldSkipForPeopleScan(screenshotByCategory))
+
+        val screenshotByBucket = ScreenshotEntity(
+            contentUri = "content://media/external/images/102",
+            displayName = "IMG_002.png",
+            capturedAtMillis = now,
+            ocrText = "",
+            aiSummary = "",
+            category = "",
+            tags = "",
+            bucketId = "bucket_screenshots_99"
+        )
+        assertTrue(
+            PeoplePetDetector.shouldSkipForPeopleScan(
+                screenshotByBucket,
+                screenshotBucketIds = setOf("bucket_screenshots_99")
+            )
+        )
+
+        val screenshotByFilename = ScreenshotEntity(
+            contentUri = "content://media/external/images/103",
+            displayName = "Screenshot_20260401_102200.png",
+            capturedAtMillis = now,
+            ocrText = "",
+            aiSummary = "",
+            category = "Photos",
+            tags = ""
+        )
+        assertTrue(PeoplePetDetector.shouldSkipForPeopleScan(screenshotByFilename))
+
+        val sportsGraphic = ScreenshotEntity(
+            contentUri = "content://media/external/images/104",
+            displayName = "IMG_5522.jpg",
+            capturedAtMillis = now,
+            ocrText = "FINAL SCORE Lakers 114 Celtics 108 4th Quarter Highlights",
+            aiSummary = "Basketball graphic",
+            category = "Photos",
+            tags = ""
+        )
+        assertTrue(PeoplePetDetector.shouldSkipForPeopleScan(sportsGraphic))
+
+        val heavyMemeText = ScreenshotEntity(
+            contentUri = "content://media/external/images/105",
+            displayName = "IMG_5523.jpg",
+            capturedAtMillis = now,
+            ocrText = "WHEN YOU FINALLY FIX THAT BUG IN PRODUCTION AND THEN THREE MORE POP UP RIGHT BEFORE FRIDAY DEPLOYMENT",
+            aiSummary = "Funny image",
+            category = "",
+            tags = ""
+        )
+        assertTrue(PeoplePetDetector.shouldSkipForPeopleScan(heavyMemeText))
+
+        val cleanCameraPhoto = ScreenshotEntity(
+            contentUri = "content://media/external/images/106",
+            displayName = "PXL_20260401_143012.jpg",
+            capturedAtMillis = now,
+            ocrText = "CAFE",
+            aiSummary = "Orange cat napping on a couch",
+            category = "Photos",
+            tags = "cat,indoor",
+            visualLabels = "Cat,Couch",
+            bucketId = "bucket_camera_1"
+        )
+        assertFalse(
+            PeoplePetDetector.shouldSkipForPeopleScan(
+                cleanCameraPhoto,
+                screenshotBucketIds = setOf("bucket_screenshots_99")
+            )
+        )
+    }
+
+    @Test
+    fun `face size and real pet label filters reject tiny faces and generic non-pet labels`() {
+        // Tiny background face (< 0.12 fraction) rejected
+        assertFalse(PeoplePetDetector.isAcceptableFaceRect(Rect(100, 100, 170, 170), 1000, 1000))
+        // Too small in pixels (< 56px) rejected even on small image
+        assertFalse(PeoplePetDetector.isAcceptableFaceRect(Rect(10, 10, 50, 50), 200, 200))
+        // Clear portrait face (>= 0.12 fraction, >= 56px) accepted
+        assertTrue(PeoplePetDetector.isAcceptableFaceRect(Rect(200, 150, 420, 400), 1000, 1000))
+
+        // Generic labels ("Animal", "Food", "Object", "Mammal") must NEVER trigger pet detection
+        assertEquals(
+            0f,
+            PeoplePetDetector.highestRealPetConfidence(
+                listOf("Animal" to 0.99f, "Food" to 0.96f, "Object" to 0.95f, "Mammal" to 0.92f)
+            ),
+            1e-6f
+        )
+        // Low-confidence real pet (< 0.75) rejected
+        assertEquals(
+            0f,
+            PeoplePetDetector.highestRealPetConfidence(listOf("Cat" to 0.74f, "Dog" to 0.60f)),
+            1e-6f
+        )
+        // High-confidence real pets (>= 0.75) accepted
+        assertEquals(
+            0.84f,
+            PeoplePetDetector.highestRealPetConfidence(listOf("Animal" to 0.98f, "Cat" to 0.84f)),
+            1e-6f
+        )
+        assertEquals(
+            0.78f,
+            PeoplePetDetector.highestRealPetConfidence(listOf("Dog" to 0.78f, "Horse" to 0.76f)),
+            1e-6f
+        )
+    }
+
+    @Test
+    fun `relaxed clustering thresholds and post-scan auto-merge consolidate similar unnamed clusters`() = runTest {
+        assertEquals(0.68f, EmbeddingMath.PERSON_SIMILARITY_THRESHOLD, 1e-6f)
+        assertEquals(0.62f, EmbeddingMath.PET_SIMILARITY_THRESHOLD, 1e-6f)
+
+        // Orange cat across different lighting (~0.66 cosine similarity) now matches existing pet cluster
+        val catLightA = EmbeddingMath.l2Normalize(floatArrayOf(1f, 0f, 0f, 0f))
+        val catLightB = EmbeddingMath.l2Normalize(floatArrayOf(0.66f, 0.7512656f, 0f, 0f))
+        val petMatch = EmbeddingMath.findBestMatchingCluster(
+            embedding = catLightB,
+            type = PersonClusterEntity.TYPE_PET,
+            candidates = listOf(ClusterCandidate(10L, PersonClusterEntity.TYPE_PET, catLightA, 2))
+        )
+        assertNotNull(petMatch)
+        assertEquals(10L, petMatch!!.clusterId)
+
+        // Auto-merge consolidates similar unnamed pet clusters while preserving named & dissimilar ones
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val db = Room.inMemoryDatabaseBuilder(context, VaultShotDatabase::class.java)
+            .allowMainThreadQueries()
+            .build()
+        try {
+            val screenshotDao = db.screenshotDao()
+            val clusterDao = db.personClusterDao()
+            val now = System.currentTimeMillis()
+
+            val p1 = screenshotDao.upsert(
+                ScreenshotEntity(contentUri = "file:///cat1.jpg", displayName = "cat1.jpg", capturedAtMillis = now, ocrText = "", aiSummary = "", category = "", tags = "")
+            )
+            val p2 = screenshotDao.upsert(
+                ScreenshotEntity(contentUri = "file:///cat2.jpg", displayName = "cat2.jpg", capturedAtMillis = now + 1000, ocrText = "", aiSummary = "", category = "", tags = "")
+            )
+            val p3 = screenshotDao.upsert(
+                ScreenshotEntity(contentUri = "file:///cat3.jpg", displayName = "cat3.jpg", capturedAtMillis = now + 2000, ocrText = "", aiSummary = "", category = "", tags = "")
+            )
+            val p4 = screenshotDao.upsert(
+                ScreenshotEntity(contentUri = "file:///dog1.jpg", displayName = "dog1.jpg", capturedAtMillis = now + 3000, ocrText = "", aiSummary = "", category = "", tags = "")
+            )
+
+            val unnamedCatMain = clusterDao.insertCluster(
+                PersonClusterEntity(
+                    name = null,
+                    type = PersonClusterEntity.TYPE_PET,
+                    coverMediaId = p1,
+                    coverFaceBox = "0.1,0.1,0.8,0.8",
+                    centroidEmbedding = EmbeddingMath.floatArrayToBytes(catLightA),
+                    photoCount = 2,
+                    isHidden = false
+                )
+            )
+            val unnamedCatDup = clusterDao.insertCluster(
+                PersonClusterEntity(
+                    name = null,
+                    type = PersonClusterEntity.TYPE_PET,
+                    coverMediaId = p3,
+                    coverFaceBox = "0.1,0.1,0.8,0.8",
+                    centroidEmbedding = EmbeddingMath.floatArrayToBytes(catLightB),
+                    photoCount = 1,
+                    isHidden = false
+                )
+            )
+            val namedCat = clusterDao.insertCluster(
+                PersonClusterEntity(
+                    name = "Milo",
+                    type = PersonClusterEntity.TYPE_PET,
+                    coverMediaId = p1,
+                    coverFaceBox = "0.1,0.1,0.8,0.8",
+                    centroidEmbedding = EmbeddingMath.floatArrayToBytes(catLightA),
+                    photoCount = 1,
+                    isHidden = false
+                )
+            )
+            val distinctDog = clusterDao.insertCluster(
+                PersonClusterEntity(
+                    name = null,
+                    type = PersonClusterEntity.TYPE_PET,
+                    coverMediaId = p4,
+                    coverFaceBox = "0.1,0.1,0.8,0.8",
+                    centroidEmbedding = EmbeddingMath.floatArrayToBytes(EmbeddingMath.l2Normalize(floatArrayOf(0f, 0f, 1f, 0f))),
+                    photoCount = 1,
+                    isHidden = false
+                )
+            )
+
+            clusterDao.insertCrossRef(MediaPersonCrossRef(p1, unnamedCatMain, "0.1,0.1,0.8,0.8"))
+            clusterDao.insertCrossRef(MediaPersonCrossRef(p2, unnamedCatMain, "0.1,0.1,0.8,0.8"))
+            clusterDao.insertCrossRef(MediaPersonCrossRef(p3, unnamedCatDup, "0.1,0.1,0.8,0.8"))
+            clusterDao.insertCrossRef(MediaPersonCrossRef(p1, namedCat, "0.1,0.1,0.8,0.8"))
+            clusterDao.insertCrossRef(MediaPersonCrossRef(p4, distinctDog, "0.1,0.1,0.8,0.8"))
+
+            val mergedCount = PeopleScanEngine.autoMergeUnnamedSimilarClusters(clusterDao)
+            assertEquals(1, mergedCount)
+            assertNull("Duplicate unnamed pet cluster should be merged away", clusterDao.getClusterById(unnamedCatDup))
+            assertEquals(3, clusterDao.getClusterById(unnamedCatMain)?.photoCount)
+            assertNotNull("Named cluster must never be auto-merged", clusterDao.getClusterById(namedCat))
+            assertNotNull("Dissimilar cluster must stay separate", clusterDao.getClusterById(distinctDog))
+        } finally {
+            db.close()
+        }
+    }
+
+    @Test
+    fun `isSubstantialGroup hides 1-photo unnamed clutter and Reset keeps named groups intact`() = runTest {
+        val emb = ByteArray(16)
+        val unnamedSingle = PersonClusterWithCover(
+            cluster = PersonClusterEntity(id = 1L, name = null, type = PersonClusterEntity.TYPE_PERSON, coverMediaId = 1L, coverFaceBox = "", centroidEmbedding = emb, photoCount = 1, isHidden = false),
+            coverUri = "file:///a.jpg",
+            coverThumbnailUri = null
+        )
+        val namedSingle = PersonClusterWithCover(
+            cluster = PersonClusterEntity(id = 2L, name = "Mom", type = PersonClusterEntity.TYPE_PERSON, coverMediaId = 2L, coverFaceBox = "", centroidEmbedding = emb, photoCount = 1, isHidden = false),
+            coverUri = "file:///b.jpg",
+            coverThumbnailUri = null
+        )
+        val unnamedMulti = PersonClusterWithCover(
+            cluster = PersonClusterEntity(id = 3L, name = null, type = PersonClusterEntity.TYPE_PET, coverMediaId = 3L, coverFaceBox = "", centroidEmbedding = emb, photoCount = 2, isHidden = false),
+            coverUri = "file:///c.jpg",
+            coverThumbnailUri = null
+        )
+
+        assertFalse(unnamedSingle.isSubstantialGroup)
+        assertTrue(namedSingle.isSubstantialGroup)
+        assertTrue(unnamedMulti.isSubstantialGroup)
+
+        // Reset & Re-scan DAO step deletes unnamed clusters & resets peopleScanned, preserving named groups
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val db = Room.inMemoryDatabaseBuilder(context, VaultShotDatabase::class.java)
+            .allowMainThreadQueries()
+            .build()
+        try {
+            val screenshotDao = db.screenshotDao()
+            val clusterDao = db.personClusterDao()
+            val now = System.currentTimeMillis()
+            val p1 = screenshotDao.upsert(
+                ScreenshotEntity(contentUri = "file:///r1.jpg", displayName = "r1.jpg", capturedAtMillis = now, ocrText = "", aiSummary = "", category = "", tags = "", peopleScanned = true)
+            )
+            val p2 = screenshotDao.upsert(
+                ScreenshotEntity(contentUri = "file:///r2.jpg", displayName = "r2.jpg", capturedAtMillis = now + 1000, ocrText = "", aiSummary = "", category = "", tags = "", peopleScanned = true)
+            )
+
+            val namedId = clusterDao.insertCluster(
+                PersonClusterEntity(name = "Alex", type = PersonClusterEntity.TYPE_PERSON, coverMediaId = p1, coverFaceBox = "", centroidEmbedding = emb, photoCount = 1, isHidden = false)
+            )
+            val unnamedId = clusterDao.insertCluster(
+                PersonClusterEntity(name = null, type = PersonClusterEntity.TYPE_PERSON, coverMediaId = p2, coverFaceBox = "", centroidEmbedding = emb, photoCount = 1, isHidden = false)
+            )
+            val blankNameId = clusterDao.insertCluster(
+                PersonClusterEntity(name = "   ", type = PersonClusterEntity.TYPE_PET, coverMediaId = p2, coverFaceBox = "", centroidEmbedding = emb, photoCount = 1, isHidden = false)
+            )
+            clusterDao.insertCrossRef(MediaPersonCrossRef(p1, namedId, ""))
+            clusterDao.insertCrossRef(MediaPersonCrossRef(p2, unnamedId, ""))
+            clusterDao.insertCrossRef(MediaPersonCrossRef(p2, blankNameId, ""))
+
+            val deleted = clusterDao.deleteAllUnnamedClusters()
+            screenshotDao.resetAllPeopleScanned()
+
+            assertEquals(2, deleted)
+            assertNotNull(clusterDao.getClusterById(namedId))
+            assertNull(clusterDao.getClusterById(unnamedId))
+            assertNull(clusterDao.getClusterById(blankNameId))
+            assertEquals(listOf(p1), clusterDao.observeMediaForCluster(namedId).first().map { it.id })
+            assertEquals(2, screenshotDao.getUnscannedPeopleCountOnce())
         } finally {
             db.close()
         }
