@@ -70,10 +70,20 @@
 -dontwarn com.google.android.gms.**
 
 # =====================================================================
-# ML Kit Subject Segmentation (Photo Studio Background Cutout)
+# ML Kit Subject Segmentation & Face Detection
 # =====================================================================
 -keep class com.google.mlkit.vision.segmentation.** { *; }
+-keep class com.google.mlkit.vision.face.** { *; }
 -keep class com.google.android.gms.internal.mlkit_vision_subject_segmentation.** { *; }
+-keep class com.google.android.gms.internal.mlkit_vision_face.** { *; }
+
+# =====================================================================
+# MediaPipe Tasks Vision (On-Device ImageEmbedder)
+# =====================================================================
+-keep class com.google.mediapipe.** { *; }
+-keep class com.google.protobuf.** { *; }
+-dontwarn com.google.mediapipe.**
+-dontwarn com.google.protobuf.**
 
 # =====================================================================
 # Media3 ExoPlayer & UI

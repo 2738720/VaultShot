@@ -12,6 +12,7 @@ import com.example.domain.ocr.MlKitOcrEngine
 import com.example.domain.update.GitHubUpdateManager
 import com.example.domain.worker.CloudAiIndexManager
 import com.example.domain.worker.MediaIndexWorker
+import com.example.domain.worker.PeopleClusterWorker
 import com.example.domain.worker.ReminderScheduler
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -35,6 +36,7 @@ class AppContainer(
         context = application,
         dao = database.screenshotDao(),
         collectionDao = database.customCollectionDao(),
+        personClusterDao = database.personClusterDao(),
         preferences = preferences,
         ocrEngine = ocrEngine,
         imageLabeler = imageLabeler,
@@ -81,11 +83,21 @@ class VaultShotApplication : Application() {
                 requiresCharging = settings.chargeOnlyIndexing,
                 requiresBatteryNotLow = settings.pauseOnLowBattery
             )
+            PeopleClusterWorker.schedulePeriodic(
+                context = this@VaultShotApplication,
+                enabled = setupCompleted && settings.autoIndexEnabled,
+                repeatIntervalMinutes = settings.indexFrequency.minutes,
+                requiresCharging = settings.chargeOnlyIndexing,
+                requiresBatteryNotLow = settings.pauseOnLowBattery
+            )
             container.repository.purgeLegacyOnDeviceExpiringItemsIfNeeded()
             container.repository.applyExpiredHandlingPolicy()
             container.repository.pruneFalseHeuristicDeadlines()
             if (setupCompleted) {
                 container.repository.syncNewMediaInstant()
+                if (container.database.screenshotDao().getUnscannedPeopleCountOnce() > 0) {
+                    PeopleClusterWorker.enqueueImmediate(this@VaultShotApplication)
+                }
             }
         }
     }

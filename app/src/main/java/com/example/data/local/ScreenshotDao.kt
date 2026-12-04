@@ -224,6 +224,38 @@ interface ScreenshotDao {
 
     @Query(
         """
+        SELECT * FROM screenshots
+        WHERE is_locked = 0 AND media_type = 'IMAGE' AND people_scanned = 0
+        ORDER BY captured_at_millis DESC
+        LIMIT :limit
+        """
+    )
+    suspend fun getUnscannedPeopleBatch(limit: Int): List<ScreenshotEntity>
+
+    @Query(
+        """
+        SELECT COUNT(*) FROM screenshots
+        WHERE is_locked = 0 AND media_type = 'IMAGE' AND people_scanned = 0
+        """
+    )
+    suspend fun getUnscannedPeopleCountOnce(): Int
+
+    @Query(
+        """
+        SELECT COUNT(*) FROM screenshots
+        WHERE is_locked = 0 AND media_type = 'IMAGE' AND people_scanned = 0
+        """
+    )
+    fun observeUnscannedPeopleCount(): Flow<Int>
+
+    @Query("UPDATE screenshots SET people_scanned = 1 WHERE id = :id")
+    suspend fun markPeopleScanned(id: Long)
+
+    @Query("UPDATE screenshots SET people_scanned = 0 WHERE id = :id")
+    suspend fun resetPeopleScanned(id: Long)
+
+    @Query(
+        """
         UPDATE screenshots
         SET expiration_date_millis = NULL,
             expiration_label = NULL,

@@ -106,10 +106,12 @@ import com.example.ui.components.SaveSharedMediaSheet
 import com.example.ui.screens.ArchivedScreen
 import com.example.ui.screens.MediaPickerScreen
 import com.example.ui.screens.MonitoredFoldersScreen
+import com.example.ui.screens.PersonClusterDetailScreen
 import com.example.ui.screens.PhotoStudioScreen
 import com.example.ui.screens.VideoStudioScreen
 import com.example.ui.viewmodel.ArchivedViewModel
 import com.example.ui.viewmodel.MonitoredFoldersViewModel
+import com.example.ui.viewmodel.PersonClusterDetailViewModel
 import com.example.ui.viewmodel.PhotoStudioViewModel
 import com.example.ui.viewmodel.SmartCropViewModel
 import com.example.ui.viewmodel.SmartTranslateViewModel
@@ -174,6 +176,9 @@ data object ArchivedRoute
 
 @Serializable
 data class CompareRoute(val idsCsv: String)
+
+@Serializable
+data class PersonClusterDetailRoute(val clusterId: Long)
 
 private data class TopLevelDestination(
     val label: String,
@@ -481,7 +486,31 @@ fun VaultShotApp(
                             onOpenArchived = {
                                 navController.navigate(ArchivedRoute)
                             },
+                            onPersonClusterClick = { clusterId ->
+                                navController.navigate(PersonClusterDetailRoute(clusterId))
+                            },
                             searchFocusNonce = searchFocusNonce
+                        )
+                    }
+
+                    composable<PersonClusterDetailRoute> { entry ->
+                        val route = entry.toRoute<PersonClusterDetailRoute>()
+                        val vm: PersonClusterDetailViewModel = viewModel(
+                            key = "person_cluster_${route.clusterId}",
+                            factory = PersonClusterDetailViewModel.Factory(
+                                clusterId = route.clusterId,
+                                repository = container.repository
+                            )
+                        )
+                        PersonClusterDetailScreen(
+                            viewModel = vm,
+                            onNavigateBack = { navController.popBackStack() },
+                            onPhotoClick = { photoId ->
+                                container.repository.setDetailBrowseIds(
+                                    vm.uiState.value.photos.map { it.id }
+                                )
+                                navController.navigate(DetailRoute(photoId))
+                            }
                         )
                     }
 

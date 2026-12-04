@@ -106,6 +106,7 @@ class MediaIndexWorker(
                 }
             )
             repo.applyExpiredHandlingPolicy()
+            PeopleClusterWorker.enqueueImmediate(applicationContext)
             Result.success(
                 workDataOf(
                     KEY_CURRENT to indexedCount,

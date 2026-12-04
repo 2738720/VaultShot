@@ -12,14 +12,17 @@ import androidx.sqlite.db.SupportSQLiteDatabase
         ScreenshotEntity::class,
         ScreenshotFtsEntity::class,
         CustomCollectionEntity::class,
-        CollectionMediaCrossRef::class
+        CollectionMediaCrossRef::class,
+        PersonClusterEntity::class,
+        MediaPersonCrossRef::class
     ],
-    version = 12,
+    version = 13,
     exportSchema = false
 )
 abstract class VaultShotDatabase : RoomDatabase() {
     abstract fun screenshotDao(): ScreenshotDao
     abstract fun customCollectionDao(): CustomCollectionDao
+    abstract fun personClusterDao(): PersonClusterDao
 
     companion object {
         private val MIGRATION_2_3 = object : Migration(2, 3) {
@@ -207,6 +210,44 @@ abstract class VaultShotDatabase : RoomDatabase() {
             }
         }
 
+        internal val MIGRATION_12_13 = object : Migration(12, 13) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE screenshots ADD COLUMN people_scanned INTEGER NOT NULL DEFAULT 0")
+                db.execSQL(
+                    "CREATE TABLE IF NOT EXISTS `person_clusters` (" +
+                        "`id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, " +
+                        "`name` TEXT, " +
+                        "`type` TEXT NOT NULL, " +
+                        "`cover_media_id` INTEGER NOT NULL, " +
+                        "`cover_face_box` TEXT NOT NULL, " +
+                        "`centroid_embedding` BLOB NOT NULL, " +
+                        "`photo_count` INTEGER NOT NULL, " +
+                        "`is_hidden` INTEGER NOT NULL)"
+                )
+                db.execSQL(
+                    "CREATE INDEX IF NOT EXISTS `index_person_clusters_type_is_hidden` " +
+                        "ON `person_clusters` (`type`, `is_hidden`)"
+                )
+                db.execSQL(
+                    "CREATE TABLE IF NOT EXISTS `media_person_cross_ref` (" +
+                        "`media_id` INTEGER NOT NULL, " +
+                        "`cluster_id` INTEGER NOT NULL, " +
+                        "`face_box` TEXT NOT NULL, " +
+                        "PRIMARY KEY(`media_id`, `cluster_id`), " +
+                        "FOREIGN KEY(`media_id`) REFERENCES `screenshots`(`id`) ON UPDATE NO ACTION ON DELETE CASCADE , " +
+                        "FOREIGN KEY(`cluster_id`) REFERENCES `person_clusters`(`id`) ON UPDATE NO ACTION ON DELETE CASCADE )"
+                )
+                db.execSQL(
+                    "CREATE INDEX IF NOT EXISTS `index_media_person_cross_ref_media_id` " +
+                        "ON `media_person_cross_ref` (`media_id`)"
+                )
+                db.execSQL(
+                    "CREATE INDEX IF NOT EXISTS `index_media_person_cross_ref_cluster_id` " +
+                        "ON `media_person_cross_ref` (`cluster_id`)"
+                )
+            }
+        }
+
         @Volatile
         private var INSTANCE: VaultShotDatabase? = null
 
@@ -227,7 +268,8 @@ abstract class VaultShotDatabase : RoomDatabase() {
                         MIGRATION_8_9,
                         MIGRATION_9_10,
                         MIGRATION_10_11,
-                        MIGRATION_11_12
+                        MIGRATION_11_12,
+                        MIGRATION_12_13
                     )
                     .fallbackToDestructiveMigration(dropAllTables = true)
                     .build()

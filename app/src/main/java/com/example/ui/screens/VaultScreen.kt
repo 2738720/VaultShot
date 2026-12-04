@@ -64,6 +64,7 @@ import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.DocumentScanner
 import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.Edit
+import androidx.compose.material.icons.rounded.Face
 import androidx.compose.material.icons.rounded.GridView
 import androidx.compose.material.icons.rounded.IosShare
 import androidx.compose.material.icons.rounded.Memory
@@ -158,7 +159,11 @@ import com.example.ui.components.GalleryFastScroller
 import com.example.ui.components.GalleryGridEntry
 import com.example.ui.components.GuidedAiSetupBottomSheet
 import com.example.ui.components.IndexingBanner
+import com.example.ui.components.MatchedPeopleSearchChipsRow
 import com.example.ui.components.MediaListDetailsRow
+import com.example.ui.components.PeoplePetsBottomSheet
+import com.example.ui.components.PeoplePetsHorizontalStrip
+import com.example.ui.components.SearchPeopleSuggestionsRow
 import com.example.ui.components.buildGalleryGridEntries
 import com.example.ui.navigation.LocalBottomNavContentPadding
 import com.example.ui.util.DateFormatters
@@ -186,6 +191,7 @@ fun VaultScreen(
     onScreenshotClick: (Long) -> Unit,
     onCompareItems: (List<Long>) -> Unit,
     onOpenArchived: () -> Unit = {},
+    onPersonClusterClick: (Long) -> Unit = {},
     searchFocusNonce: Int = 0,
     modifier: Modifier = Modifier
 ) {
@@ -198,6 +204,7 @@ fun VaultScreen(
     val snackbarHostState = remember { SnackbarHostState() }
     var searchExpanded by rememberSaveable { mutableStateOf(false) }
     var showAiSetupSheet by rememberSaveable { mutableStateOf(false) }
+    var showPeoplePetsSheet by rememberSaveable { mutableStateOf(false) }
     var showLayoutMenu by remember { mutableStateOf(false) }
     var showExportSheet by remember { mutableStateOf(false) }
     var showBulkCollectionsSheet by remember { mutableStateOf(false) }
@@ -623,6 +630,27 @@ fun VaultScreen(
                             .padding(16.dp),
                         verticalArrangement = Arrangement.spacedBy(12.dp)
                     ) {
+                        AnimatedVisibility(visible = uiState.matchedSearchPeople.isNotEmpty()) {
+                            MatchedPeopleSearchChipsRow(
+                                matchedPeople = uiState.matchedSearchPeople,
+                                onRemoveCluster = { clusterId ->
+                                    viewModel.removeMatchedSearchPerson(clusterId)
+                                },
+                                contentPadding = PaddingValues(0.dp)
+                            )
+                        }
+
+                        val alreadyMatchedIds = remember(uiState.matchedSearchPeople) {
+                            uiState.matchedSearchPeople.mapTo(HashSet()) { it.cluster.id }
+                        }
+                        SearchPeopleSuggestionsRow(
+                            namedClusters = uiState.personClusters,
+                            alreadyMatchedIds = alreadyMatchedIds,
+                            onSelectPersonName = { name ->
+                                viewModel.appendPersonNameToSearch(name)
+                            }
+                        )
+
                         Text(
                             text = "Try natural-language queries",
                             style = MaterialTheme.typography.labelMedium,
@@ -715,6 +743,18 @@ fun VaultScreen(
                     }
                 }
 
+                AnimatedVisibility(
+                    visible = !searchExpanded && uiState.matchedSearchPeople.isNotEmpty()
+                ) {
+                    MatchedPeopleSearchChipsRow(
+                        matchedPeople = uiState.matchedSearchPeople,
+                        onRemoveCluster = { clusterId ->
+                            viewModel.removeMatchedSearchPerson(clusterId)
+                        },
+                        modifier = Modifier.padding(top = 6.dp)
+                    )
+                }
+
                 Spacer(modifier = Modifier.height(6.dp))
             }
 
@@ -780,6 +820,42 @@ fun VaultScreen(
                             ),
                             border = null,
                             modifier = Modifier.testTag("filter_chip_all")
+                        )
+                    }
+
+                    // 1b. "People & Pets" chip opening the dedicated circular avatar sheet
+                    item(key = "filter_people_pets") {
+                        val clusterCount = uiState.personClusters.size
+                        FilterChip(
+                            selected = showPeoplePetsSheet,
+                            onClick = { showPeoplePetsSheet = true },
+                            label = {
+                                Text(
+                                    text = if (clusterCount > 0) {
+                                        "People & Pets ($clusterCount)"
+                                    } else {
+                                        stringResource(R.string.people_pets_title)
+                                    },
+                                    style = MaterialTheme.typography.labelMedium,
+                                    maxLines = 1
+                                )
+                            },
+                            leadingIcon = {
+                                Icon(
+                                    imageVector = Icons.Rounded.Face,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(15.dp)
+                                )
+                            },
+                            shape = RoundedCornerShape(999.dp),
+                            colors = FilterChipDefaults.filterChipColors(
+                                containerColor = MaterialTheme.colorScheme.surfaceContainer,
+                                selectedContainerColor = MaterialTheme.colorScheme.primaryContainer,
+                                selectedLabelColor = MaterialTheme.colorScheme.onPrimaryContainer,
+                                selectedLeadingIconColor = MaterialTheme.colorScheme.primary
+                            ),
+                            border = null,
+                            modifier = Modifier.testTag("filter_chip_people_pets")
                         )
                     }
 
@@ -1232,11 +1308,22 @@ fun VaultScreen(
 
                 else -> {
                     val isSearching = uiState.searchQuery.isNotBlank()
+                    val showPeopleStrip = uiState.personClusters.isNotEmpty() &&
+                        !isSearching &&
+                        !uiState.isMultiSelectMode &&
+                        (
+                            uiState.isAllSelected ||
+                                uiState.selectedCategory.equals("People", ignoreCase = true) ||
+                                uiState.selectedCategory.equals("Pets", ignoreCase = true)
+                            )
                     val showOnThisDay = uiState.onThisDayMemories.isNotEmpty() &&
                         !isSearching &&
                         uiState.isAllSelected &&
                         !uiState.isMultiSelectMode
-                    val headerItemCount = (if (showOnThisDay) 1 else 0) + (if (isSearching) 1 else 0)
+                    val headerItemCount =
+                        (if (showPeopleStrip) 1 else 0) +
+                            (if (showOnThisDay) 1 else 0) +
+                            (if (isSearching) 1 else 0)
                     val effectiveGroupByDate = uiState.settings.groupByDate && !isSearching
                     val gridEntries = remember(uiState.screenshots, effectiveGroupByDate) {
                         buildGalleryGridEntries(
@@ -1291,6 +1378,20 @@ fun VaultScreen(
                                         .fillMaxSize()
                                         .testTag("vault_masonry_grid")
                                 ) {
+                                    if (showPeopleStrip) {
+                                        item(
+                                            key = "people_pets_strip",
+                                            span = StaggeredGridItemSpan.FullLine
+                                        ) {
+                                            PeoplePetsHorizontalStrip(
+                                                clusters = uiState.personClusters,
+                                                clusterProgress = uiState.peopleClusterProgress,
+                                                horizontalEdgeInset = 0.dp,
+                                                onClusterClick = onPersonClusterClick,
+                                                onSeeAllClick = { showPeoplePetsSheet = true }
+                                            )
+                                        }
+                                    }
                                     if (showOnThisDay) {
                                         item(
                                             key = "on_this_day_strip",
@@ -1384,6 +1485,20 @@ fun VaultScreen(
                                         .fillMaxSize()
                                         .testTag("vault_comfortable_grid")
                                 ) {
+                                    if (showPeopleStrip) {
+                                        item(
+                                            key = "people_pets_strip",
+                                            span = { GridItemSpan(maxLineSpan) }
+                                        ) {
+                                            PeoplePetsHorizontalStrip(
+                                                clusters = uiState.personClusters,
+                                                clusterProgress = uiState.peopleClusterProgress,
+                                                horizontalEdgeInset = 4.dp,
+                                                onClusterClick = onPersonClusterClick,
+                                                onSeeAllClick = { showPeoplePetsSheet = true }
+                                            )
+                                        }
+                                    }
                                     if (showOnThisDay) {
                                         item(
                                             key = "on_this_day_strip",
@@ -1479,6 +1594,20 @@ fun VaultScreen(
                                         .fillMaxSize()
                                         .testTag("vault_compact_grid")
                                 ) {
+                                    if (showPeopleStrip) {
+                                        item(
+                                            key = "people_pets_strip",
+                                            span = { GridItemSpan(maxLineSpan) }
+                                        ) {
+                                            PeoplePetsHorizontalStrip(
+                                                clusters = uiState.personClusters,
+                                                clusterProgress = uiState.peopleClusterProgress,
+                                                horizontalEdgeInset = 12.dp,
+                                                onClusterClick = onPersonClusterClick,
+                                                onSeeAllClick = { showPeoplePetsSheet = true }
+                                            )
+                                        }
+                                    }
                                     if (showOnThisDay) {
                                         item(
                                             key = "on_this_day_strip",
@@ -1572,6 +1701,20 @@ fun VaultScreen(
                                         .fillMaxSize()
                                         .testTag("vault_list_details_grid")
                                 ) {
+                                    if (showPeopleStrip) {
+                                        item(
+                                            key = "people_pets_strip",
+                                            span = { GridItemSpan(maxLineSpan) }
+                                        ) {
+                                            PeoplePetsHorizontalStrip(
+                                                clusters = uiState.personClusters,
+                                                clusterProgress = uiState.peopleClusterProgress,
+                                                horizontalEdgeInset = 0.dp,
+                                                onClusterClick = onPersonClusterClick,
+                                                onSeeAllClick = { showPeoplePetsSheet = true }
+                                            )
+                                        }
+                                    }
                                     if (showOnThisDay) {
                                         item(
                                             key = "on_this_day_strip",
@@ -1653,6 +1796,20 @@ fun VaultScreen(
             modifier = Modifier
                 .align(Alignment.BottomCenter)
                 .padding(bottom = 12.dp + bottomNavPadding)
+        )
+    }
+
+    if (showPeoplePetsSheet) {
+        PeoplePetsBottomSheet(
+            allClusters = uiState.allPersonClusters,
+            clusterProgress = uiState.peopleClusterProgress,
+            unscannedCount = uiState.unscannedPeopleCount,
+            onClusterClick = { clusterId ->
+                showPeoplePetsSheet = false
+                onPersonClusterClick(clusterId)
+            },
+            onTriggerScan = { viewModel.triggerPeopleClustering() },
+            onDismiss = { showPeoplePetsSheet = false }
         )
     }
 

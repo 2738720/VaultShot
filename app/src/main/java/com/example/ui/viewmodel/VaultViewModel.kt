@@ -7,6 +7,7 @@ import androidx.lifecycle.viewModelScope
 import androidx.work.WorkInfo
 import com.example.data.local.CollectionMediaCrossRef
 import com.example.data.local.CustomCollectionEntity
+import com.example.data.local.PersonClusterWithCover
 import com.example.data.local.ScreenshotEntity
 import com.example.data.preferences.AiProviderMode
 import com.example.data.preferences.VaultGridLayout
@@ -14,7 +15,9 @@ import com.example.data.preferences.VaultSettingsState
 import com.example.data.repository.IndexingProgress
 import com.example.data.repository.ScreenshotRepository
 import com.example.domain.ai.CloudAiConfig
+import com.example.domain.search.PeopleSearchQueryParser
 import com.example.domain.worker.CloudAiIndexStatus
+import com.example.domain.worker.PeopleClusterProgress
 import java.io.FileNotFoundException
 import java.util.Calendar
 import java.util.Locale
@@ -66,6 +69,11 @@ data class VaultUiState(
     val isAiExpandingSearch: Boolean = false,
     val isDeletingSelection: Boolean = false,
     val isExporting: Boolean = false,
+    val personClusters: List<PersonClusterWithCover> = emptyList(),
+    val allPersonClusters: List<PersonClusterWithCover> = emptyList(),
+    val matchedSearchPeople: List<PersonClusterWithCover> = emptyList(),
+    val peopleClusterProgress: PeopleClusterProgress = PeopleClusterProgress(),
+    val unscannedPeopleCount: Int = 0,
     val snackbarMessage: String? = null
 ) {
     val isMultiSelectMode: Boolean
@@ -168,8 +176,9 @@ class VaultViewModel(
 
     private val searchResultsFlow = combine(
         searchQuery,
-        repository.activeScreenshots
-    ) { query, allActive ->
+        repository.activeScreenshots,
+        repository.visiblePersonClustersWithCover
+    ) { query, allActive, _ ->
         query to allActive
     }.flatMapLatest { (query, allActive) ->
         flow {
@@ -236,12 +245,28 @@ class VaultViewModel(
         val brokenMediaIds: Set<Long>
     )
 
+    private data class PeopleBundle(
+        val visibleClusters: List<PersonClusterWithCover>,
+        val allClusters: List<PersonClusterWithCover>,
+        val progress: PeopleClusterProgress,
+        val unscannedCount: Int
+    )
+
     private val aiCountsBundleFlow = combine(
         repository.aiIndexableTotalCount,
         repository.aiIndexedCount,
         repository.unindexedAiCount
     ) { indexableTotal, indexedCount, unindexedCount ->
         Triple(indexableTotal, indexedCount, unindexedCount)
+    }
+
+    private val peopleBundleFlow = combine(
+        repository.visiblePersonClustersWithCover,
+        repository.allPersonClustersWithCover,
+        repository.peopleClusterProgress,
+        repository.unscannedPeopleCount
+    ) { visible, all, progress, unscanned ->
+        PeopleBundle(visible, all, progress, unscanned)
     }
 
     val uiState: StateFlow<VaultUiState> = combine(
@@ -255,7 +280,8 @@ class VaultViewModel(
         repository.settings,
         permissionRefreshTrigger,
         actionFlagsFlow,
-        aiCountsBundleFlow
+        aiCountsBundleFlow,
+        peopleBundleFlow
     ) { values ->
         val query = values[0] as String
         val rawSelectedCategory = values[1] as String?
@@ -271,6 +297,7 @@ class VaultViewModel(
         val flags = values[9] as ActionFlags
         @Suppress("UNCHECKED_CAST")
         val aiCounts = values[10] as Triple<Int, Int, Int>
+        val peopleBundle = values[11] as PeopleBundle
 
         val (rawSelectedColId, collections, crossRefs) = colBundle
         val activeCollectionId = rawSelectedColId?.takeIf { id -> collections.any { it.id == id } }
@@ -346,6 +373,21 @@ class VaultViewModel(
 
         val validSelection = flags.selectedIds.filter { it in activeIdSet }
 
+        val matchedSearchPeople = if (query.isBlank() || peopleBundle.visibleClusters.isEmpty()) {
+            emptyList()
+        } else {
+            val parsed = PeopleSearchQueryParser.parse(
+                rawQuery = query,
+                namedClusters = peopleBundle.visibleClusters.map { it.cluster }
+            )
+            if (parsed.matchedClusterIds.isEmpty()) {
+                emptyList()
+            } else {
+                val visibleById = peopleBundle.visibleClusters.associateBy { it.cluster.id }
+                parsed.matchedClusterIds.mapNotNull { visibleById[it] }
+            }
+        }
+
         VaultUiState(
             searchQuery = query,
             selectedCategory = activeCategory,
@@ -368,6 +410,11 @@ class VaultViewModel(
             isAiExpandingSearch = flags.isAiExpandingSearch,
             isDeletingSelection = flags.isDeleting,
             isExporting = flags.isExporting,
+            personClusters = peopleBundle.visibleClusters,
+            allPersonClusters = peopleBundle.allClusters,
+            matchedSearchPeople = matchedSearchPeople,
+            peopleClusterProgress = peopleBundle.progress,
+            unscannedPeopleCount = peopleBundle.unscannedCount,
             snackbarMessage = flags.snackbarMessage
         )
     }.stateIn(
@@ -420,9 +467,19 @@ class VaultViewModel(
             aiExpandedSearch.value = null
         }
 
-        // Keep local FTS instant and offline while typing; only check for low-result (< 3)
-        // AI expansion after the user pauses typing.
-        if (trimmed.length >= MIN_AUTO_EXPAND_QUERY_LENGTH) {
+        // Keep local FTS & People/Pets matching instant and offline while typing; only check
+        // for low-result (< 3) Cloud AI expansion when non-name keywords remain.
+        val parsedForExpand = PeopleSearchQueryParser.parse(
+            rawQuery = trimmed,
+            namedClusters = uiState.value.personClusters.map { it.cluster }
+        )
+        val effectiveKeywordQuery = if (parsedForExpand.hasMatchedPeople) {
+            parsedForExpand.remainingQuery.trim()
+        } else {
+            trimmed
+        }
+
+        if (effectiveKeywordQuery.length >= MIN_AUTO_EXPAND_QUERY_LENGTH) {
             lowResultExpansionDebounceJob = viewModelScope.launch {
                 delay(LOW_RESULT_EXPAND_DEBOUNCE_MS)
                 if (searchQuery.value.trim() != trimmed) return@launch
@@ -439,6 +496,23 @@ class VaultViewModel(
                 }
             }
         }
+    }
+
+    fun removeMatchedSearchPerson(clusterId: Long) {
+        val updated = PeopleSearchQueryParser.removeClusterFromQuery(
+            rawQuery = searchQuery.value,
+            clusterIdToRemove = clusterId,
+            namedClusters = uiState.value.personClusters.map { it.cluster }
+        )
+        onSearchQueryChange(updated)
+    }
+
+    fun appendPersonNameToSearch(name: String) {
+        val cleanName = name.trim()
+        if (cleanName.isEmpty()) return
+        val current = searchQuery.value.trim()
+        val updated = if (current.isEmpty()) cleanName else "$current $cleanName"
+        onSearchQueryChange(updated)
     }
 
     fun onSearchSubmitted(submittedQuery: String = searchQuery.value) {
@@ -460,6 +534,17 @@ class VaultViewModel(
         trimmedQuery: String,
         precomputedDirectMatches: List<ScreenshotEntity>?
     ) {
+        val parsed = PeopleSearchQueryParser.parse(
+            rawQuery = trimmedQuery,
+            namedClusters = uiState.value.personClusters.map { it.cluster }
+        )
+        if (parsed.hasMatchedPeople && parsed.remainingQuery.isBlank()) {
+            // Pure People/Pets searches are answered strictly offline via Room intersection.
+            aiSearchExpansionJob?.cancel()
+            isAiExpandingSearch.value = false
+            return
+        }
+
         val normalized = trimmedQuery.lowercase(Locale.US)
         aiSearchExpansionJob?.cancel()
         aiSearchExpansionJob = viewModelScope.launch {
@@ -849,6 +934,10 @@ class VaultViewModel(
             }
             repository.enqueueBackgroundScan()
         }
+    }
+
+    fun triggerPeopleClustering() {
+        repository.enqueuePeopleClustering(replaceExisting = false)
     }
 
     companion object {

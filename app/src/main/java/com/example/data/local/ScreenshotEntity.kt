@@ -77,7 +77,9 @@ data class ScreenshotEntity(
     @ColumnInfo(name = "ai_indexed")
     val aiIndexed: Boolean = false,
     @ColumnInfo(name = "search_keywords")
-    val searchKeywords: String = ""
+    val searchKeywords: String = "",
+    @ColumnInfo(name = "people_scanned")
+    val peopleScanned: Boolean = false
 ) {
     val categoryEnum: ScreenshotCategory
         get() = ScreenshotCategory.fromStored(category)

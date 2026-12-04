@@ -15,6 +15,9 @@ import android.webkit.MimeTypeMap
 import com.example.data.local.CollectionMediaCrossRef
 import com.example.data.local.CustomCollectionDao
 import com.example.data.local.CustomCollectionEntity
+import com.example.data.local.PersonClusterDao
+import com.example.data.local.PersonClusterEntity
+import com.example.data.local.PersonClusterWithCover
 import com.example.data.local.ScreenshotDao
 import com.example.data.local.ScreenshotEntity
 import com.example.data.model.ScreenshotCategory
@@ -47,12 +50,16 @@ import com.example.domain.media.MediaStoreScreenshotScanner
 import com.example.domain.media.VideoKeyframeExtractor
 import com.example.domain.ocr.MlKitImageLabeler
 import com.example.domain.ocr.MlKitOcrEngine
+import com.example.domain.people.EmbeddingMath
 import com.example.domain.redaction.RedactionRenderer
+import com.example.domain.search.PeopleSearchQueryParser
 import com.example.domain.search.SemanticSearchRanker
 import com.example.domain.worker.BackgroundScanSnapshot
 import com.example.domain.worker.CloudAiIndexManager
 import com.example.domain.worker.CloudAiIndexStatus
 import com.example.domain.worker.MediaIndexWorker
+import com.example.domain.worker.PeopleClusterProgress
+import com.example.domain.worker.PeopleClusterWorker
 import com.example.domain.worker.ReminderScheduler
 import com.example.widget.VaultShotWidgetUpdater
 import java.io.File
@@ -100,6 +107,7 @@ class ScreenshotRepository(
     private val context: Context,
     private val dao: ScreenshotDao,
     private val collectionDao: CustomCollectionDao,
+    private val personClusterDao: PersonClusterDao,
     private val preferences: VaultPreferences,
     private val ocrEngine: MlKitOcrEngine,
     private val imageLabeler: MlKitImageLabeler,
@@ -120,6 +128,13 @@ class ScreenshotRepository(
     val cleanupCandidates: Flow<List<ScreenshotEntity>> = dao.observeCleanupCandidates()
     val customCollections: Flow<List<CustomCollectionEntity>> = collectionDao.observeAllCollections()
     val collectionCrossRefs: Flow<List<CollectionMediaCrossRef>> = collectionDao.observeAllCrossRefs()
+    val personClusters: Flow<List<PersonClusterEntity>> = personClusterDao.observeVisibleClusters()
+    val allPersonClusters: Flow<List<PersonClusterEntity>> = personClusterDao.observeAllClusters()
+    val visiblePersonClustersWithCover: Flow<List<PersonClusterWithCover>> =
+        personClusterDao.observeVisibleClustersWithCover()
+    val allPersonClustersWithCover: Flow<List<PersonClusterWithCover>> =
+        personClusterDao.observeAllClustersWithCover()
+    val unscannedPeopleCount: Flow<Int> = dao.observeUnscannedPeopleCount()
     val settings: Flow<VaultSettingsState> = preferences.settingsFlow
 
     private val lockboxStorage = LockboxStorageManager(context)
@@ -136,6 +151,9 @@ class ScreenshotRepository(
 
     val cloudAiIndexStatus: Flow<CloudAiIndexStatus> =
         CloudAiIndexManager.observeStatus(context)
+
+    val peopleClusterProgress: Flow<PeopleClusterProgress> =
+        PeopleClusterWorker.observeProgress(context)
 
     val backgroundScanSnapshots: Flow<BackgroundScanSnapshot> =
         MediaIndexWorker.observeImmediateScanSnapshot(context)
@@ -291,6 +309,9 @@ class ScreenshotRepository(
             }
 
             dao.insertAllIgnore(entities)
+            if (entities.any { !it.isVideo }) {
+                PeopleClusterWorker.enqueueImmediate(context)
+            }
             VaultShotWidgetUpdater.requestRefreshAll(context)
             MediaSyncResult(addedCount = entities.size, prunedCount = prunedCount)
         }
@@ -349,6 +370,7 @@ class ScreenshotRepository(
         ghostRefs.map { it.id }.chunked(400).forEach { chunk ->
             dao.deleteByIds(chunk)
         }
+        reconcilePersonClusters()
         VaultShotWidgetUpdater.requestRefreshAll(context)
         return ghostRefs.size
     }
@@ -373,6 +395,7 @@ class ScreenshotRepository(
         ReminderScheduler.cancelReminder(context, id)
         VideoKeyframeExtractor(context).deleteCachedThumbnail(entity.thumbnailUri)
         dao.deleteById(id)
+        reconcilePersonClusters()
         VaultShotWidgetUpdater.requestRefreshAll(context)
         true
     }
@@ -1115,6 +1138,34 @@ class ScreenshotRepository(
         val trimmed = query.trim()
         if (trimmed.isEmpty()) return@withContext allActive
 
+        val namedClusters = personClusterDao.getNamedVisibleClustersOnce()
+        val parsed = PeopleSearchQueryParser.parse(trimmed, namedClusters)
+
+        if (parsed.hasMatchedPeople) {
+            val clusterIds = parsed.matchedClusterIds
+            val matchedMediaIds = personClusterDao
+                .getMediaIdsForAllClusters(clusterIds, clusterIds.size)
+                .toHashSet()
+            if (matchedMediaIds.isEmpty()) return@withContext emptyList()
+
+            val remaining = parsed.remainingQuery.trim()
+            if (remaining.isEmpty()) {
+                return@withContext allActive
+                    .filter { it.id in matchedMediaIds }
+                    .sortedByDescending { it.capturedAtMillis }
+            }
+
+            val ftsQuery = SemanticSearchRanker.buildFtsQuery(remaining)
+            val exactPhrase = remaining.lowercase(java.util.Locale.US)
+            val ftsCandidates = if (ftsQuery.isNotEmpty()) {
+                runCatching { dao.searchFtsOnce(ftsQuery, exactPhrase) }.getOrDefault(emptyList())
+            } else {
+                emptyList()
+            }
+            val keywordMatches = SemanticSearchRanker.rank(remaining, ftsCandidates, allActive)
+            return@withContext keywordMatches.filter { it.id in matchedMediaIds }
+        }
+
         val ftsQuery = SemanticSearchRanker.buildFtsQuery(trimmed)
         val exactPhrase = trimmed.lowercase(java.util.Locale.US)
         val ftsCandidates = if (ftsQuery.isNotEmpty()) {
@@ -1129,6 +1180,9 @@ class ScreenshotRepository(
      * Sends a lightweight text-only query expansion request to the configured Cloud AI provider
      * (with session caching and silent offline fallback), runs local FTS4 on the expanded terms,
      * and returns deduplicated expanded-only matches ranked by keyword hits.
+     *
+     * When named People/Pets are detected in [query], expansion runs strictly on the remaining
+     * non-name keywords and intersects results with photos containing all matched clusters.
      */
     suspend fun expandSearchQueryAndFindMatches(
         query: String,
@@ -1137,15 +1191,42 @@ class ScreenshotRepository(
         val trimmed = query.trim()
         if (trimmed.isEmpty()) return@withContext AiSearchExpansionResult()
 
+        val namedClusters = personClusterDao.getNamedVisibleClustersOnce()
+        val parsed = PeopleSearchQueryParser.parse(trimmed, namedClusters)
+
+        val allowedMediaIds: Set<Long>? = if (parsed.hasMatchedPeople) {
+            if (parsed.remainingQuery.isBlank()) {
+                // Pure People/Pets query is answered strictly offline via Room intersection.
+                return@withContext AiSearchExpansionResult()
+            }
+            val clusterIds = parsed.matchedClusterIds
+            val ids = personClusterDao
+                .getMediaIdsForAllClusters(clusterIds, clusterIds.size)
+                .toHashSet()
+            if (ids.isEmpty()) return@withContext AiSearchExpansionResult()
+            ids
+        } else {
+            null
+        }
+
+        val effectiveKeywordQuery = if (parsed.hasMatchedPeople) {
+            parsed.remainingQuery.trim()
+        } else {
+            trimmed
+        }
+        if (effectiveKeywordQuery.isEmpty()) {
+            return@withContext AiSearchExpansionResult()
+        }
+
         val config = preferences.settingsFlow.first().toCloudAiConfig()
         if (!config.isConfigured || !isDeviceOnline()) {
             return@withContext AiSearchExpansionResult()
         }
 
-        val normalizedQuery = trimmed.lowercase(java.util.Locale.US)
+        val normalizedQuery = effectiveKeywordQuery.lowercase(java.util.Locale.US)
         val cacheKey = "${config.mode.name}:${config.effectiveIndexingModel}:$normalizedQuery"
         val expandedTerms = expandedQueryCache[cacheKey] ?: run {
-            val fetched = cloudAiClient.expandSearchQuery(config, trimmed)
+            val fetched = cloudAiClient.expandSearchQuery(config, effectiveKeywordQuery)
                 .getOrDefault(emptyList())
             if (fetched.isNotEmpty()) {
                 if (expandedQueryCache.size >= MAX_EXPANDED_QUERY_CACHE) {
@@ -1172,7 +1253,13 @@ class ScreenshotRepository(
             directMatches = directMatches,
             ftsCandidates = ftsCandidates,
             allActive = allActive
-        )
+        ).let { matches ->
+            if (allowedMediaIds != null) {
+                matches.filter { it.id in allowedMediaIds }
+            } else {
+                matches
+            }
+        }
         AiSearchExpansionResult(
             expandedTerms = expandedTerms,
             expandedMatches = expandedOnly
@@ -1186,6 +1273,14 @@ class ScreenshotRepository(
      */
     fun enqueueBackgroundScan(replaceExisting: Boolean = false) {
         MediaIndexWorker.enqueueImmediate(context, replaceExisting = replaceExisting)
+        PeopleClusterWorker.enqueueImmediate(context)
+    }
+
+    /**
+     * Enqueues an immediate on-device People & Pets clustering scan for unscanned non-Lockbox photos.
+     */
+    fun enqueuePeopleClustering(replaceExisting: Boolean = false) {
+        PeopleClusterWorker.enqueueImmediate(context, replaceExisting = replaceExisting)
     }
 
     /**
@@ -1193,6 +1288,100 @@ class ScreenshotRepository(
      */
     fun cancelIndexing() {
         MediaIndexWorker.cancelIndexing(context)
+        PeopleClusterWorker.cancel(context)
+    }
+
+    fun observeMediaForCluster(clusterId: Long): Flow<List<ScreenshotEntity>> =
+        personClusterDao.observeMediaForCluster(clusterId)
+
+    fun observePersonClusterWithCover(clusterId: Long): Flow<PersonClusterWithCover?> =
+        personClusterDao.observeClusterWithCoverById(clusterId)
+
+    suspend fun renamePersonCluster(clusterId: Long, name: String?) = withContext(Dispatchers.IO) {
+        personClusterDao.updateClusterName(clusterId, name?.trim()?.takeIf { it.isNotEmpty() })
+    }
+
+    suspend fun setPersonClusterHidden(clusterId: Long, hidden: Boolean) = withContext(Dispatchers.IO) {
+        personClusterDao.updateClusterHidden(clusterId, hidden)
+    }
+
+    /**
+     * Combines all [com.example.data.local.MediaPersonCrossRef] rows from [sourceClusterId] into
+     * [targetClusterId], updates the target's weighted centroid and photo count, and deletes
+     * [sourceClusterId].
+     */
+    suspend fun mergePersonClusters(
+        targetClusterId: Long,
+        sourceClusterId: Long
+    ): Boolean = withContext(Dispatchers.IO) {
+        if (targetClusterId == sourceClusterId) return@withContext false
+        val target = personClusterDao.getClusterById(targetClusterId) ?: return@withContext false
+        val source = personClusterDao.getClusterById(sourceClusterId) ?: return@withContext false
+
+        val targetVec = EmbeddingMath.bytesToFloatArray(target.centroidEmbedding)
+        val sourceVec = EmbeddingMath.bytesToFloatArray(source.centroidEmbedding)
+        val mergedVec = when {
+            targetVec.isEmpty() && sourceVec.isEmpty() -> FloatArray(0)
+            targetVec.isEmpty() -> EmbeddingMath.l2Normalize(sourceVec)
+            sourceVec.isEmpty() || targetVec.size != sourceVec.size -> EmbeddingMath.l2Normalize(targetVec)
+            else -> {
+                val wT = target.photoCount.coerceAtLeast(1).toFloat()
+                val wS = source.photoCount.coerceAtLeast(1).toFloat()
+                val invTotal = 1f / (wT + wS)
+                EmbeddingMath.l2Normalize(
+                    FloatArray(targetVec.size) { i ->
+                        (targetVec[i] * wT + sourceVec[i] * wS) * invTotal
+                    }
+                )
+            }
+        }
+        val mergedBytes = if (mergedVec.isNotEmpty()) {
+            EmbeddingMath.floatArrayToBytes(mergedVec)
+        } else {
+            target.centroidEmbedding
+        }
+        val targetName = target.name?.trim()?.takeIf { it.isNotEmpty() }
+        val sourceName = source.name?.trim()?.takeIf { it.isNotEmpty() }
+        val resolvedName = if (targetName == null && sourceName != null) sourceName else null
+
+        personClusterDao.mergeClustersAtomic(
+            targetClusterId = targetClusterId,
+            sourceClusterId = sourceClusterId,
+            mergedCentroid = mergedBytes,
+            resolvedName = resolvedName
+        )
+    }
+
+    /**
+     * Reconciles cluster photo counts and cover photos after photos are deleted or moved into Lockbox.
+     */
+    suspend fun reconcilePersonClusters(clusterIds: Collection<Long>? = null) = withContext(Dispatchers.IO) {
+        val clustersToCheck = if (clusterIds != null) {
+            clusterIds.distinct().mapNotNull { personClusterDao.getClusterById(it) }
+        } else {
+            personClusterDao.getAllClustersOnce()
+        }
+        for (cluster in clustersToCheck) {
+            val remainingCount = personClusterDao.countNonLockedPhotosInCluster(cluster.id)
+            if (remainingCount <= 0) {
+                personClusterDao.deleteClusterById(cluster.id)
+            } else {
+                if (remainingCount != cluster.photoCount) {
+                    personClusterDao.updatePhotoCount(cluster.id, remainingCount)
+                }
+                val coverStillPresent = dao.getById(cluster.coverMediaId)?.let { !it.isLocked } == true
+                if (!coverStillPresent) {
+                    val replacement = personClusterDao.getLatestNonLockedCrossRefForCluster(cluster.id)
+                    if (replacement != null) {
+                        personClusterDao.updateCover(
+                            clusterId = cluster.id,
+                            coverMediaId = replacement.mediaId,
+                            coverFaceBox = replacement.faceBox
+                        )
+                    }
+                }
+            }
+        }
     }
 
     /**
@@ -2299,6 +2488,7 @@ class ScreenshotRepository(
             deleteSharedMediaFileIfOwned(entity?.contentUri)
         }
         dao.deleteByIds(ids)
+        reconcilePersonClusters()
         VaultShotWidgetUpdater.requestRefreshAll(context)
     }
 
@@ -2337,6 +2527,7 @@ class ScreenshotRepository(
         lockboxStorage.deleteLockboxFile(current?.lockboxPath)
         deleteSharedMediaFileIfOwned(current?.contentUri)
         dao.deleteById(id)
+        reconcilePersonClusters()
         VaultShotWidgetUpdater.requestRefreshAll(context)
     }
 
@@ -2358,14 +2549,20 @@ class ScreenshotRepository(
                 itemId = current.id
             )
             ReminderScheduler.cancelReminder(context, current.id)
+            val affectedClusters = personClusterDao.getClusterIdsForMediaOnce(current.id)
+            personClusterDao.deleteCrossRefsForMedia(current.id)
             dao.update(
                 current.copy(
                     isLocked = true,
                     isArchived = false,
                     reminderEnabled = false,
-                    lockboxPath = lockedFile.absolutePath
+                    lockboxPath = lockedFile.absolutePath,
+                    peopleScanned = false
                 )
             )
+            if (affectedClusters.isNotEmpty()) {
+                reconcilePersonClusters(affectedClusters)
+            }
             VaultShotWidgetUpdater.requestRefreshAll(context)
 
             val deleteSender = lockboxStorage.buildPublicDeleteIntentSender(current.contentUri)
@@ -2400,10 +2597,14 @@ class ScreenshotRepository(
             current.copy(
                 contentUri = galleryUri.toString(),
                 isLocked = false,
-                lockboxPath = null
+                lockboxPath = null,
+                peopleScanned = false
             )
         )
         lockboxStorage.deleteLockboxFile(lockedPath)
+        if (!current.isVideo) {
+            PeopleClusterWorker.enqueueImmediate(context)
+        }
         VaultShotWidgetUpdater.requestRefreshAll(context)
         Result.success(Unit)
     }
@@ -2419,6 +2620,7 @@ class ScreenshotRepository(
             }
             ExpiredHandlingMode.AUTO_DELETE -> {
                 dao.deleteExpired(now)
+                reconcilePersonClusters()
                 VaultShotWidgetUpdater.requestRefreshAll(context)
             }
         }
@@ -2431,6 +2633,7 @@ class ScreenshotRepository(
 
     suspend fun deleteAllExpired() = withContext(Dispatchers.IO) {
         dao.deleteExpired(System.currentTimeMillis())
+        reconcilePersonClusters()
         VaultShotWidgetUpdater.requestRefreshAll(context)
     }
 
@@ -2463,6 +2666,13 @@ class ScreenshotRepository(
     private suspend fun reschedulePeriodicWork() {
         val current = preferences.settingsFlow.first()
         MediaIndexWorker.schedulePeriodic(
+            context = context,
+            enabled = current.hasCompletedInitialSetup && current.autoIndexEnabled,
+            repeatIntervalMinutes = current.indexFrequency.minutes,
+            requiresCharging = current.chargeOnlyIndexing,
+            requiresBatteryNotLow = current.pauseOnLowBattery
+        )
+        PeopleClusterWorker.schedulePeriodic(
             context = context,
             enabled = current.hasCompletedInitialSetup && current.autoIndexEnabled,
             repeatIntervalMinutes = current.indexFrequency.minutes,

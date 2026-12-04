@@ -1,4 +1,6 @@
 import com.google.gms.googleservices.GoogleServicesPlugin.MissingGoogleServicesStrategy
+import java.net.HttpURLConnection
+import java.net.URI
 
 plugins {
   alias(libs.plugins.android.application)
@@ -19,8 +21,8 @@ android {
     targetSdk = 36
     val cliVersionCode = (project.findProperty("appVersionCode") as? String)?.toIntOrNull()
     val cliVersionName = (project.findProperty("appVersionName") as? String)?.takeIf { it.isNotBlank() }
-    versionCode = cliVersionCode ?: 7
-    versionName = cliVersionName ?: "2.2.7"
+    versionCode = cliVersionCode ?: 8
+    versionName = cliVersionName ?: "2.3.0"
 
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
   }
@@ -38,6 +40,10 @@ android {
     jniLibs {
       useLegacyPackaging = true
     }
+  }
+
+  androidResources {
+    noCompress += "tflite"
   }
 
   signingConfigs {
@@ -126,6 +132,8 @@ dependencies {
   implementation(libs.mlkit.barcode.scanning)
   implementation(libs.mlkit.objectDetection)
   implementation(libs.mlkit.image.labeling)
+  implementation(libs.mlkit.face.detection)
+  implementation(libs.mediapipe.tasks.vision)
   implementation(libs.mlkit.translate)
   implementation(libs.mlkit.language.id)
   implementation(libs.play.services.base)
@@ -163,3 +171,62 @@ dependencies {
   "ksp"(libs.androidx.room.compiler)
   // "ksp"(libs.moshi.kotlin.codegen)
 }
+
+val downloadMobilenetV3EmbedderModel by tasks.registering {
+  group = "build setup"
+  description = "Downloads Google's official mobilenet_v3_small.tflite ImageEmbedder model into app/src/main/assets/ if missing."
+
+  val modelUrl =
+    "https://storage.googleapis.com/mediapipe-models/image_embedder/mobilenet_v3_small/float32/1/mobilenet_v3_small.tflite"
+  val assetsDir = layout.projectDirectory.dir("src/main/assets").asFile
+  val targetFile = File(assetsDir, "mobilenet_v3_small.tflite")
+
+  outputs.file(targetFile)
+  onlyIf { !targetFile.exists() || targetFile.length() == 0L }
+
+  doLast {
+    if (!assetsDir.exists() && !assetsDir.mkdirs()) {
+      throw GradleException("Failed to create assets directory: ${assetsDir.absolutePath}")
+    }
+    val tempFile = File(assetsDir, "mobilenet_v3_small.tflite.tmp")
+    logger.lifecycle("Downloading MediaPipe ImageEmbedder model from $modelUrl to ${targetFile.absolutePath}...")
+    try {
+      val connection = URI.create(modelUrl).toURL().openConnection() as HttpURLConnection
+      connection.instanceFollowRedirects = true
+      connection.connectTimeout = 30_000
+      connection.readTimeout = 60_000
+      val responseCode = connection.responseCode
+      if (responseCode !in 200..299) {
+        throw GradleException("Failed to download mobilenet_v3_small.tflite (HTTP $responseCode) from $modelUrl")
+      }
+      connection.inputStream.use { input ->
+        tempFile.outputStream().use { output ->
+          input.copyTo(output)
+        }
+      }
+      if (!tempFile.exists() || tempFile.length() == 0L) {
+        throw GradleException("Downloaded mobilenet_v3_small.tflite was empty.")
+      }
+      if (targetFile.exists()) {
+        targetFile.delete()
+      }
+      if (!tempFile.renameTo(targetFile)) {
+        tempFile.copyTo(targetFile, overwrite = true)
+        tempFile.delete()
+      }
+      logger.lifecycle("Downloaded mobilenet_v3_small.tflite (${targetFile.length()} bytes).")
+    } catch (e: Exception) {
+      tempFile.delete()
+      throw GradleException("Could not download mobilenet_v3_small.tflite: ${e.message}", e)
+    }
+  }
+}
+
+tasks.named("preBuild") {
+  dependsOn(downloadMobilenetV3EmbedderModel)
+}
+
+tasks.matching { it.name.startsWith("merge") && it.name.endsWith("Assets") }.configureEach {
+  dependsOn(downloadMobilenetV3EmbedderModel)
+}
+

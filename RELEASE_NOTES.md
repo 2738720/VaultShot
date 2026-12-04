@@ -1,3 +1,9 @@
+## What's New in VaultShot v2.3.0
+
+* **On-Device People & Pets Grouping:** Automatically detects and clusters faces and pets locally on your device—no biometric data is ever uploaded to the cloud.
+* **Custom Names & Group Management:** Name, rename, merge duplicate clusters, or hide background strangers right from the new People & Pets view.
+* **Multi-Person & Combined Search:** Search two or more names together to find photos with everyone in the same shot, or pair names with keywords (like `"Max beach"`).
+
 ## What's New in VaultShot v2.2.7
 
 * **Hidden Rich Search Keywords:** Smart AI Indexing now generates 25–35 hidden synonyms, concepts, and visual attributes per photo to power much stronger offline search.
