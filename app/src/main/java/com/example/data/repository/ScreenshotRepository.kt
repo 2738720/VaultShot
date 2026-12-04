@@ -20,6 +20,7 @@ import com.example.data.local.PersonClusterEntity
 import com.example.data.local.PersonClusterWithCover
 import com.example.data.local.ScreenshotDao
 import com.example.data.local.ScreenshotEntity
+import com.example.data.local.VaultShotDatabase
 import com.example.data.model.ScreenshotCategory
 import com.example.data.preferences.AiProviderMode
 import com.example.data.preferences.BackgroundIndexFrequency
@@ -51,6 +52,7 @@ import com.example.domain.media.VideoKeyframeExtractor
 import com.example.domain.ocr.MlKitImageLabeler
 import com.example.domain.ocr.MlKitOcrEngine
 import com.example.domain.people.EmbeddingMath
+import com.example.domain.people.PeopleScanEngine
 import com.example.domain.redaction.RedactionRenderer
 import com.example.domain.search.PeopleSearchQueryParser
 import com.example.domain.search.SemanticSearchRanker
@@ -1291,9 +1293,10 @@ class ScreenshotRepository(
     }
 
     /**
-     * Enqueues an immediate, unconstrained on-device People & Pets clustering scan if enabled.
+     * Enqueues a background WorkManager People & Pets scan using [ExistingWorkPolicy.REPLACE]
+     * by default so stale/stuck jobs are replaced cleanly.
      */
-    fun enqueuePeopleClustering(replaceExisting: Boolean = false) {
+    fun enqueuePeopleClustering(replaceExisting: Boolean = true) {
         appScope.launch {
             if (preferences.settingsFlow.first().peopleGroupingEnabled) {
                 PeopleClusterWorker.enqueueImmediate(context, replaceExisting = replaceExisting)
@@ -1302,24 +1305,37 @@ class ScreenshotRepository(
     }
 
     /**
-     * User-initiated "Scan Now" action inside People & Pets. Replaces any stuck or failed worker
-     * immediately with zero constraints. If all photos were previously marked scanned while 0
-     * groups exist, resets scanned flags so a clean full pass can run.
+     * Runs a foreground People & Pets scan directly in [appScope] on `Dispatchers.Default`,
+     * cancelling any pending/stuck WorkManager jobs immediately so the UI gets instant
+     * step-by-step live progress without blocking on WorkManager's queue.
      */
-    suspend fun triggerManualPeopleScan(): Boolean = withContext(Dispatchers.IO) {
+    suspend fun startForegroundPeopleScan(
+        replaceRunning: Boolean = false,
+        forceRescanIfEmpty: Boolean = false
+    ): Boolean = withContext(Dispatchers.IO) {
         if (!preferences.settingsFlow.first().peopleGroupingEnabled) {
             return@withContext false
         }
-        val unscanned = dao.getUnscannedPeopleCountOnce()
-        if (unscanned == 0 && personClusterDao.getAllClustersOnce().isEmpty()) {
-            dao.resetAllPeopleScanned()
-        }
-        PeopleClusterWorker.enqueueImmediate(context, replaceExisting = true)
+        PeopleScanEngine.startForegroundScan(
+            context = context,
+            database = VaultShotDatabase.getInstance(context),
+            preferences = preferences,
+            appScope = appScope,
+            replaceRunning = replaceRunning,
+            forceRescanIfEmpty = forceRescanIfEmpty
+        )
         true
     }
 
     /**
-     * Stops an active immediate People & Pets clustering scan cleanly.
+     * User-initiated "Scan Now" action inside People & Pets. Cancels any stuck/pending WorkManager
+     * jobs and runs the scan directly in [appScope] on `Dispatchers.Default`.
+     */
+    suspend fun triggerManualPeopleScan(): Boolean =
+        startForegroundPeopleScan(replaceRunning = true, forceRescanIfEmpty = true)
+
+    /**
+     * Stops any active foreground or immediate WorkManager People & Pets scan cleanly.
      */
     fun cancelPeopleClustering() {
         PeopleClusterWorker.cancel(context)
@@ -2700,7 +2716,7 @@ class ScreenshotRepository(
         } else {
             reschedulePeriodicWork()
             if (dao.getUnscannedPeopleCountOnce() > 0) {
-                PeopleClusterWorker.enqueueImmediate(context)
+                startForegroundPeopleScan(replaceRunning = false, forceRescanIfEmpty = false)
             }
         }
     }

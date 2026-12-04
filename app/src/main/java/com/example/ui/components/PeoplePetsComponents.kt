@@ -261,10 +261,12 @@ fun PeoplePetsHorizontalStrip(
                                 modifier = Modifier.size(11.dp)
                             )
                             Text(
-                                text = if (clusterProgress.totalCount > 0) {
-                                    "${clusterProgress.scannedCount}/${clusterProgress.totalCount}"
-                                } else {
-                                    "Scanning"
+                                text = when {
+                                    clusterProgress.totalCount > 0 ->
+                                        "${clusterProgress.scannedCount}/${clusterProgress.totalCount}"
+                                    clusterProgress.statusMessage.isNotBlank() ->
+                                        clusterProgress.statusMessage
+                                    else -> "Loading model..."
                                 },
                                 style = MaterialTheme.typography.labelSmall
                             )
@@ -424,10 +426,12 @@ fun PeoplePetsBottomSheet(
                         color = MaterialTheme.colorScheme.onSurface
                     )
                     val subtitle = when {
+                        clusterProgress.isRunning && clusterProgress.statusMessage.isNotBlank() ->
+                            clusterProgress.statusMessage
                         clusterProgress.isRunning && clusterProgress.totalCount > 0 ->
-                            "Scanned ${clusterProgress.scannedCount} of ${clusterProgress.totalCount} photos"
+                            "Scanning ${clusterProgress.scannedCount} / ${clusterProgress.totalCount}..."
                         clusterProgress.isRunning ->
-                            "Starting face & pet scan…"
+                            "Loading model..."
                         !clusterProgress.errorMessage.isNullOrBlank() ->
                             stringResource(R.string.people_scan_error_title)
                         visibleClusters.isEmpty() ->
@@ -528,14 +532,17 @@ fun PeoplePetsBottomSheet(
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
+                        val liveStatusText = when {
+                            clusterProgress.statusMessage.isNotBlank() -> clusterProgress.statusMessage
+                            clusterProgress.totalCount > 0 ->
+                                "Scanning ${clusterProgress.scannedCount} / ${clusterProgress.totalCount}..."
+                            else -> "Loading model..."
+                        }
                         Text(
-                            text = if (clusterProgress.totalCount > 0) {
-                                "Scanned ${clusterProgress.scannedCount} of ${clusterProgress.totalCount} photos"
-                            } else {
-                                "Preparing on-device face & pet scanner…"
-                            },
+                            text = liveStatusText,
                             style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.testTag("people_sheet_live_status")
                         )
                         if (visibleClusters.isNotEmpty()) {
                             Text(
@@ -547,11 +554,12 @@ fun PeoplePetsBottomSheet(
                     }
                 }
             } else if (!clusterProgress.errorMessage.isNullOrBlank()) {
-                // Clear error card instead of silent infinite spinner
+                // Stop progress bar immediately and display exact error class + message in red
                 Surface(
                     shape = RoundedCornerShape(16.dp),
                     color = MaterialTheme.colorScheme.errorContainer,
-                    contentColor = MaterialTheme.colorScheme.onErrorContainer,
+                    contentColor = MaterialTheme.colorScheme.error,
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.error.copy(alpha = 0.65f)),
                     modifier = Modifier
                         .fillMaxWidth()
                         .padding(horizontal = 20.dp, vertical = 8.dp)
@@ -567,6 +575,7 @@ fun PeoplePetsBottomSheet(
                         Icon(
                             imageVector = Icons.Rounded.WarningAmber,
                             contentDescription = null,
+                            tint = MaterialTheme.colorScheme.error,
                             modifier = Modifier
                                 .padding(top = 2.dp)
                                 .size(20.dp)
@@ -577,11 +586,14 @@ fun PeoplePetsBottomSheet(
                         ) {
                             Text(
                                 text = stringResource(R.string.people_scan_error_title),
-                                style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold)
+                                style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
+                                color = MaterialTheme.colorScheme.error
                             )
                             Text(
                                 text = clusterProgress.errorMessage,
-                                style = MaterialTheme.typography.bodySmall
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.error,
+                                modifier = Modifier.testTag("people_sheet_error_message")
                             )
                         }
                     }

@@ -182,7 +182,7 @@ val downloadMobilenetV3EmbedderModel by tasks.registering {
   val targetFile = File(assetsDir, "mobilenet_v3_small.tflite")
 
   outputs.file(targetFile)
-  onlyIf { !targetFile.exists() || targetFile.length() == 0L }
+  onlyIf { !targetFile.exists() || targetFile.length() < 100_000L }
 
   doLast {
     if (!assetsDir.exists() && !assetsDir.mkdirs()) {
@@ -204,8 +204,8 @@ val downloadMobilenetV3EmbedderModel by tasks.registering {
           input.copyTo(output)
         }
       }
-      if (!tempFile.exists() || tempFile.length() == 0L) {
-        throw GradleException("Downloaded mobilenet_v3_small.tflite was empty.")
+      if (!tempFile.exists() || tempFile.length() < 100_000L) {
+        throw GradleException("Downloaded mobilenet_v3_small.tflite was missing or corrupted (${tempFile.length()} bytes).")
       }
       if (targetFile.exists()) {
         targetFile.delete()
@@ -226,7 +226,9 @@ tasks.named("preBuild") {
   dependsOn(downloadMobilenetV3EmbedderModel)
 }
 
-tasks.matching { it.name.startsWith("merge") && it.name.endsWith("Assets") }.configureEach {
+tasks.matching {
+  (it.name.startsWith("merge") || it.name.startsWith("generate")) && it.name.endsWith("Assets")
+}.configureEach {
   dependsOn(downloadMobilenetV3EmbedderModel)
 }
 

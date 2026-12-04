@@ -76,6 +76,22 @@ class PeoplePetDetector(private val context: Context) : Closeable {
     }
 
     /**
+     * Eagerly instantiates ML Kit detectors during the "Loading model..." phase so any native
+     * library or ML Kit initialization Throwable is surfaced immediately with its exact class and message.
+     */
+    fun verifyInitialized(): Result<Unit> {
+        return try {
+            faceDetector
+            objectDetector
+            imageLabeler
+            Result.success(Unit)
+        } catch (t: Throwable) {
+            Log.e(TAG, "ML Kit detector initialization failed: ${MediaPipeFaceEmbedder.formatError(t)}", t)
+            Result.failure(t)
+        }
+    }
+
+    /**
      * Decodes a memory-safe, EXIF-upright ARGB_8888 bitmap for detection and cropping.
      * Returns null if the URI is missing, empty, or unreadable.
      */
@@ -158,7 +174,7 @@ class PeoplePetDetector(private val context: Context) : Closeable {
         // 1. Human face detection (ML Kit Face Detection)
         val faceResult = detectFaces(inputImage)
         val faceError = faceResult.exceptionOrNull()?.let { err ->
-            err.localizedMessage?.takeIf { it.isNotBlank() } ?: err.javaClass.simpleName
+            MediaPipeFaceEmbedder.formatError(err)
         }
         val faces = faceResult.getOrDefault(emptyList())
         val faceBoxes = mutableListOf<NormalizedFaceBox>()
@@ -270,27 +286,37 @@ class PeoplePetDetector(private val context: Context) : Closeable {
 
     private suspend fun detectObjects(inputImage: InputImage): List<DetectedObject> {
         return suspendCancellableCoroutine { continuation ->
-            objectDetector.process(inputImage)
-                .addOnSuccessListener { objects ->
-                    if (continuation.isActive) continuation.resume(objects)
-                }
-                .addOnFailureListener { err ->
-                    Log.w(TAG, "ML Kit Object Detection failed: ${err.message}")
-                    if (continuation.isActive) continuation.resume(emptyList())
-                }
+            try {
+                objectDetector.process(inputImage)
+                    .addOnSuccessListener { objects ->
+                        if (continuation.isActive) continuation.resume(objects)
+                    }
+                    .addOnFailureListener { err ->
+                        Log.w(TAG, "ML Kit Object Detection failed: ${MediaPipeFaceEmbedder.formatError(err)}")
+                        if (continuation.isActive) continuation.resume(emptyList())
+                    }
+            } catch (t: Throwable) {
+                Log.w(TAG, "ML Kit Object Detection threw synchronously: ${MediaPipeFaceEmbedder.formatError(t)}")
+                if (continuation.isActive) continuation.resume(emptyList())
+            }
         }
     }
 
     private suspend fun labelBitmap(inputImage: InputImage): List<ImageLabel> {
         return suspendCancellableCoroutine { continuation ->
-            imageLabeler.process(inputImage)
-                .addOnSuccessListener { labels ->
-                    if (continuation.isActive) continuation.resume(labels)
-                }
-                .addOnFailureListener { err ->
-                    Log.w(TAG, "ML Kit Image Labeling failed: ${err.message}")
-                    if (continuation.isActive) continuation.resume(emptyList())
-                }
+            try {
+                imageLabeler.process(inputImage)
+                    .addOnSuccessListener { labels ->
+                        if (continuation.isActive) continuation.resume(labels)
+                    }
+                    .addOnFailureListener { err ->
+                        Log.w(TAG, "ML Kit Image Labeling failed: ${MediaPipeFaceEmbedder.formatError(err)}")
+                        if (continuation.isActive) continuation.resume(emptyList())
+                    }
+            } catch (t: Throwable) {
+                Log.w(TAG, "ML Kit Image Labeling threw synchronously: ${MediaPipeFaceEmbedder.formatError(t)}")
+                if (continuation.isActive) continuation.resume(emptyList())
+            }
         }
     }
 

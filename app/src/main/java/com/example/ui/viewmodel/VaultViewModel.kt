@@ -958,7 +958,12 @@ class VaultViewModel(
         if (state.peopleClusterProgress.isRunning) return
         if (state.peopleClusterProgress.errorMessage != null) return
         if (state.unscannedPeopleCount > 0) {
-            repository.enqueuePeopleClustering(replaceExisting = false)
+            viewModelScope.launch {
+                repository.startForegroundPeopleScan(
+                    replaceRunning = false,
+                    forceRescanIfEmpty = false
+                )
+            }
         }
     }
 

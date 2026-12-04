@@ -14,6 +14,7 @@ import com.example.domain.people.ClusterCandidate
 import com.example.domain.people.EmbeddingMath
 import com.example.domain.people.MediaPipeFaceEmbedder
 import com.example.domain.people.NormalizedFaceBox
+import com.example.domain.people.PeopleScanEngine
 import com.example.domain.search.PeopleSearchQueryParser
 import com.example.domain.search.SemanticSearchRanker
 import java.io.File
@@ -742,10 +743,71 @@ class PeopleClusteringTest {
         // On Robolectric JVM without native Android .so, initialize() must never hang or swallow
         // errors — it must either succeed or fail with a clear, non-blank diagnostic message.
         if (result.isFailure) {
-            val msg = result.exceptionOrNull()?.message ?: embedder.lastInitError
+            val msg = result.exceptionOrNull()?.let { MediaPipeFaceEmbedder.formatError(it) }
+                ?: embedder.lastInitError
             assertNotNull(msg)
-            assertTrue(msg!!.isNotBlank())
+            assertTrue("Expected error class and message, got: $msg", msg!!.contains(": "))
         }
         embedder.close()
+    }
+
+    @Test
+    fun `people scan engine emits Loading model status and stops immediately with exact Throwable error on init failure`() = runTest {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val db = Room.inMemoryDatabaseBuilder(context, VaultShotDatabase::class.java)
+            .allowMainThreadQueries()
+            .build()
+        val prefs = VaultPreferences(context)
+        prefs.setPeopleGroupingEnabled(true)
+
+        try {
+            val dao = db.screenshotDao()
+            dao.upsert(
+                ScreenshotEntity(
+                    contentUri = "file:///test_face_photo.jpg",
+                    displayName = "test_face_photo.jpg",
+                    capturedAtMillis = System.currentTimeMillis(),
+                    ocrText = "",
+                    aiSummary = "",
+                    category = "",
+                    tags = "",
+                    isLocked = false,
+                    peopleScanned = false
+                )
+            )
+
+            val observedStatuses = mutableListOf<String>()
+            val result = PeopleScanEngine.runScanLocked(
+                context = context,
+                database = db,
+                preferences = prefs,
+                forceRescanIfEmpty = false,
+                onStepProgress = { p ->
+                    if (p.statusMessage.isNotBlank()) observedStatuses.add(p.statusMessage)
+                }
+            )
+
+            assertTrue("Expected initial 'Loading model...' step", observedStatuses.firstOrNull() == "Loading model...")
+            val finalProgress = PeopleScanEngine.progress.value
+            assertEquals("Progress bar must stop when scan finishes or errors", false, finalProgress.isRunning)
+            if (!result.isSuccess) {
+                assertNotNull(finalProgress.errorMessage)
+                assertTrue(
+                    "Expected exact Throwable class name + message, got: ${finalProgress.errorMessage}",
+                    finalProgress.errorMessage!!.contains(": ")
+                )
+            }
+        } finally {
+            PeopleScanEngine.stopForegroundScan(clearError = true)
+            db.close()
+        }
+    }
+
+    @Test
+    fun `formatError preserves exact Throwable class name and message`() {
+        val ule = UnsatisfiedLinkError("dlopen failed: library \"libmediapipe_tasks_vision_jni.so\" not found")
+        val formatted = MediaPipeFaceEmbedder.formatError(ule)
+        assertTrue(formatted.startsWith("UnsatisfiedLinkError: "))
+        assertTrue(formatted.contains("libmediapipe_tasks_vision_jni.so"))
     }
 }
