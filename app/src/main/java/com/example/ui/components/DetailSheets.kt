@@ -82,8 +82,14 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.defaultMinSize
+import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.Face
+import androidx.compose.ui.draw.clip
 import com.example.R
 import com.example.data.local.CustomCollectionEntity
+import com.example.data.local.PersonClusterWithCover
 import com.example.data.local.ScreenshotEntity
 import com.example.data.model.QuickAction
 import com.example.data.model.QuickActionType
@@ -121,6 +127,11 @@ fun DetailInfoSheet(
     aiProviderLabel: String,
     customCollections: List<CustomCollectionEntity>,
     assignedCollectionIds: Set<Long>,
+    peopleGroupingEnabled: Boolean,
+    linkedPersonClusters: List<PersonClusterWithCover>,
+    onPersonClusterClick: (Long) -> Unit,
+    onRemovePersonCluster: (clusterId: Long, label: String) -> Unit,
+    onAddPersonClusterClick: () -> Unit,
     onManageCollections: () -> Unit,
     onGenerateWithAi: () -> Unit,
     onEditSummary: () -> Unit,
@@ -516,6 +527,159 @@ fun DetailInfoSheet(
                                             }
                                         }
                                     }
+                                }
+                            }
+                        }
+                    }
+
+                    // People & Pets Tags Row (clickable chips with x to remove + "+ Add" chip)
+                    if (peopleGroupingEnabled && !screenshot.isLocked && !screenshot.isVideo) {
+                        Surface(
+                            shape = RoundedCornerShape(14.dp),
+                            color = MaterialTheme.colorScheme.surfaceContainer,
+                            border = BorderStroke(
+                                1.dp,
+                                MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.7f)
+                            ),
+                            modifier = Modifier.testTag("detail_people_pets_card")
+                        ) {
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(12.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Face,
+                                        contentDescription = null,
+                                        tint = MaterialTheme.colorScheme.primary,
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                    Text(
+                                        text = stringResource(R.string.people_detail_section_title),
+                                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                                        color = MaterialTheme.colorScheme.primary
+                                    )
+                                }
+
+                                FlowRow(
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .testTag("detail_people_pets_chips_row")
+                                ) {
+                                    linkedPersonClusters.forEach { person ->
+                                        val isPet = person.cluster.isPet
+                                        val label = person.displayName
+                                            ?: stringResource(
+                                                if (isPet) {
+                                                    R.string.people_unnamed_pet
+                                                } else {
+                                                    R.string.people_unnamed_person
+                                                }
+                                            )
+                                        val chipBg = if (isPet) {
+                                            MaterialTheme.colorScheme.tertiaryContainer
+                                        } else {
+                                            MaterialTheme.colorScheme.secondaryContainer
+                                        }
+                                        val chipFg = if (isPet) {
+                                            MaterialTheme.colorScheme.onTertiaryContainer
+                                        } else {
+                                            MaterialTheme.colorScheme.onSecondaryContainer
+                                        }
+                                        Surface(
+                                            shape = CircleShape,
+                                            color = chipBg,
+                                            contentColor = chipFg,
+                                            modifier = Modifier
+                                                .defaultMinSize(minHeight = 48.dp)
+                                                .testTag("detail_person_chip_${person.cluster.id}")
+                                        ) {
+                                            Row(
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                modifier = Modifier.padding(start = 8.dp, end = 2.dp)
+                                            ) {
+                                                Row(
+                                                    verticalAlignment = Alignment.CenterVertically,
+                                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                                    modifier = Modifier
+                                                        .defaultMinSize(minHeight = 48.dp)
+                                                        .clip(CircleShape)
+                                                        .clickable { onPersonClusterClick(person.cluster.id) }
+                                                        .padding(horizontal = 4.dp, vertical = 6.dp)
+                                                ) {
+                                                    PersonClusterAvatar(
+                                                        clusterWithCover = person,
+                                                        size = 26.dp,
+                                                        showPetBadge = false
+                                                    )
+                                                    Text(
+                                                        text = label,
+                                                        style = MaterialTheme.typography.labelMedium.copy(
+                                                            fontWeight = FontWeight.SemiBold
+                                                        ),
+                                                        color = chipFg,
+                                                        maxLines = 1,
+                                                        overflow = TextOverflow.Ellipsis
+                                                    )
+                                                }
+                                                IconButton(
+                                                    onClick = { onRemovePersonCluster(person.cluster.id, label) },
+                                                    modifier = Modifier
+                                                        .size(48.dp)
+                                                        .testTag("detail_remove_person_chip_${person.cluster.id}")
+                                                ) {
+                                                    Icon(
+                                                        imageVector = Icons.Rounded.Close,
+                                                        contentDescription = stringResource(
+                                                            R.string.people_detail_remove_tag_desc,
+                                                            label
+                                                        ),
+                                                        tint = chipFg,
+                                                        modifier = Modifier.size(16.dp)
+                                                    )
+                                                }
+                                            }
+                                        }
+                                    }
+
+                                    AssistChip(
+                                        onClick = onAddPersonClusterClick,
+                                        label = {
+                                            Text(
+                                                text = stringResource(R.string.people_detail_add_chip),
+                                                style = MaterialTheme.typography.labelMedium.copy(
+                                                    fontWeight = FontWeight.SemiBold
+                                                )
+                                            )
+                                        },
+                                        leadingIcon = {
+                                            Icon(
+                                                imageVector = Icons.Rounded.Add,
+                                                contentDescription = null,
+                                                tint = MaterialTheme.colorScheme.primary,
+                                                modifier = Modifier.size(16.dp)
+                                            )
+                                        },
+                                        shape = CircleShape,
+                                        colors = AssistChipDefaults.assistChipColors(
+                                            containerColor = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f),
+                                            labelColor = MaterialTheme.colorScheme.onSurface
+                                        ),
+                                        border = BorderStroke(
+                                            1.dp,
+                                            MaterialTheme.colorScheme.primary.copy(alpha = 0.4f)
+                                        ),
+                                        modifier = Modifier
+                                            .defaultMinSize(minHeight = 48.dp)
+                                            .testTag("detail_add_person_tag_chip")
+                                    )
                                 }
                             }
                         }

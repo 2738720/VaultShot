@@ -14,9 +14,10 @@ import androidx.sqlite.db.SupportSQLiteDatabase
         CustomCollectionEntity::class,
         CollectionMediaCrossRef::class,
         PersonClusterEntity::class,
-        MediaPersonCrossRef::class
+        MediaPersonCrossRef::class,
+        ExcludedClusterMediaEntity::class
     ],
-    version = 13,
+    version = 14,
     exportSchema = false
 )
 abstract class VaultShotDatabase : RoomDatabase() {
@@ -248,6 +249,28 @@ abstract class VaultShotDatabase : RoomDatabase() {
             }
         }
 
+        internal val MIGRATION_13_14 = object : Migration(13, 14) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    "CREATE TABLE IF NOT EXISTS `excluded_cluster_media` (" +
+                        "`media_id` INTEGER NOT NULL, " +
+                        "`cluster_id` INTEGER NOT NULL, " +
+                        "`excluded_at_millis` INTEGER NOT NULL, " +
+                        "PRIMARY KEY(`media_id`, `cluster_id`), " +
+                        "FOREIGN KEY(`media_id`) REFERENCES `screenshots`(`id`) ON UPDATE NO ACTION ON DELETE CASCADE , " +
+                        "FOREIGN KEY(`cluster_id`) REFERENCES `person_clusters`(`id`) ON UPDATE NO ACTION ON DELETE CASCADE )"
+                )
+                db.execSQL(
+                    "CREATE INDEX IF NOT EXISTS `index_excluded_cluster_media_media_id` " +
+                        "ON `excluded_cluster_media` (`media_id`)"
+                )
+                db.execSQL(
+                    "CREATE INDEX IF NOT EXISTS `index_excluded_cluster_media_cluster_id` " +
+                        "ON `excluded_cluster_media` (`cluster_id`)"
+                )
+            }
+        }
+
         @Volatile
         private var INSTANCE: VaultShotDatabase? = null
 
@@ -269,7 +292,8 @@ abstract class VaultShotDatabase : RoomDatabase() {
                         MIGRATION_9_10,
                         MIGRATION_10_11,
                         MIGRATION_11_12,
-                        MIGRATION_12_13
+                        MIGRATION_12_13,
+                        MIGRATION_13_14
                     )
                     .fallbackToDestructiveMigration(dropAllTables = true)
                     .build()

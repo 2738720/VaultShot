@@ -1,7 +1,12 @@
 package com.example.ui.screens
 
+import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -25,20 +30,32 @@ import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.rounded.AddPhotoAlternate
+import androidx.compose.material.icons.rounded.Check
+import androidx.compose.material.icons.rounded.CheckCircle
+import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.DeleteOutline
+import androidx.compose.material.icons.rounded.DoneAll
 import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.Merge
+import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.Person
+import androidx.compose.material.icons.rounded.PersonRemove
 import androidx.compose.material.icons.rounded.Pets
 import androidx.compose.material.icons.rounded.PhotoLibrary
 import androidx.compose.material.icons.rounded.Visibility
 import androidx.compose.material.icons.rounded.VisibilityOff
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.HorizontalDivider
@@ -47,6 +64,7 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.ListItem
 import androidx.compose.material3.ListItemDefaults
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.MenuDefaults
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
@@ -85,6 +103,7 @@ import coil.request.ImageRequest
 import com.example.R
 import com.example.data.local.PersonClusterWithCover
 import com.example.data.local.ScreenshotEntity
+import com.example.ui.components.AddPhotosToClusterBottomSheet
 import com.example.ui.components.PersonClusterAvatar
 import com.example.ui.viewmodel.PersonClusterDetailViewModel
 
@@ -101,7 +120,28 @@ fun PersonClusterDetailScreen(
     var showRenameDialog by rememberSaveable { mutableStateOf(false) }
     var showMergeSheet by rememberSaveable { mutableStateOf(false) }
     var showHideDialog by rememberSaveable { mutableStateOf(false) }
+    var showDeleteDialog by rememberSaveable { mutableStateOf(false) }
+    var showAddPhotosSheet by rememberSaveable { mutableStateOf(false) }
+    var showOverflowMenu by remember { mutableStateOf(false) }
     var pendingMergeCandidate by remember { mutableStateOf<PersonClusterWithCover?>(null) }
+    var selectedPhotoIds by remember { mutableStateOf(emptySet<Long>()) }
+
+    val isSelectionMode = selectedPhotoIds.isNotEmpty()
+
+    // Prune any selected photo IDs that were removed from this cluster
+    LaunchedEffect(uiState.photos) {
+        if (selectedPhotoIds.isNotEmpty()) {
+            val validIds = uiState.photos.mapTo(HashSet(uiState.photos.size)) { it.id }
+            val pruned = selectedPhotoIds.intersect(validIds)
+            if (pruned.size != selectedPhotoIds.size) {
+                selectedPhotoIds = pruned
+            }
+        }
+    }
+
+    BackHandler(enabled = isSelectionMode) {
+        selectedPhotoIds = emptySet()
+    }
 
     LaunchedEffect(uiState.shouldNavigateBack) {
         if (uiState.shouldNavigateBack) {
@@ -125,105 +165,251 @@ fun PersonClusterDetailScreen(
 
     Scaffold(
         topBar = {
-            TopAppBar(
-                title = {
-                    Column(
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(10.dp))
-                            .clickable(enabled = cluster != null) { showRenameDialog = true }
-                            .padding(horizontal = 4.dp, vertical = 2.dp)
-                            .testTag("cluster_detail_title_clickable")
-                    ) {
+            if (isSelectionMode) {
+                TopAppBar(
+                    title = {
                         Text(
-                            text = clusterWithCover?.displayName
-                                ?: stringResource(R.string.people_add_name),
-                            style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Bold),
-                            color = if (clusterWithCover?.hasAssignedName == true) {
-                                MaterialTheme.colorScheme.onSurface
-                            } else {
-                                MaterialTheme.colorScheme.primary
-                            },
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
+                            text = "${selectedPhotoIds.size} selected",
+                            style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
+                            maxLines = 1
                         )
-                        Text(
-                            text = if (photoCount == 1) "1 photo" else "$photoCount photos",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    }
-                },
-                navigationIcon = {
-                    IconButton(
-                        onClick = onNavigateBack,
-                        modifier = Modifier
-                            .size(48.dp)
-                            .testTag("cluster_detail_back_button")
-                    ) {
-                        Icon(
-                            imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
-                            contentDescription = "Back"
-                        )
-                    }
-                },
-                actions = {
-                    if (cluster != null) {
+                    },
+                    navigationIcon = {
                         IconButton(
-                            onClick = { showRenameDialog = true },
-                            enabled = !uiState.isBusy,
+                            onClick = { selectedPhotoIds = emptySet() },
                             modifier = Modifier
                                 .size(48.dp)
-                                .testTag("cluster_action_rename_button")
+                                .testTag("cluster_selection_close_button")
                         ) {
                             Icon(
-                                imageVector = Icons.Rounded.Edit,
-                                contentDescription = stringResource(R.string.people_action_rename)
+                                imageVector = Icons.Rounded.Close,
+                                contentDescription = "Clear selection"
                             )
                         }
-
-                        IconButton(
-                            onClick = { showMergeSheet = true },
-                            enabled = !uiState.isBusy,
-                            modifier = Modifier
-                                .size(48.dp)
-                                .testTag("cluster_action_merge_button")
-                        ) {
-                            Icon(
-                                imageVector = Icons.Rounded.Merge,
-                                contentDescription = stringResource(R.string.people_action_merge)
-                            )
-                        }
-
+                    },
+                    actions = {
+                        val allSelected = uiState.photos.isNotEmpty() && selectedPhotoIds.size == uiState.photos.size
                         IconButton(
                             onClick = {
-                                if (cluster.isHidden) {
-                                    viewModel.setHidden(false)
+                                selectedPhotoIds = if (allSelected) {
+                                    emptySet()
                                 } else {
-                                    showHideDialog = true
+                                    uiState.photos.map { it.id }.toSet()
                                 }
                             },
-                            enabled = !uiState.isBusy,
                             modifier = Modifier
                                 .size(48.dp)
-                                .testTag("cluster_action_hide_button")
+                                .testTag("cluster_selection_toggle_all_button")
                         ) {
                             Icon(
-                                imageVector = if (cluster.isHidden) {
-                                    Icons.Rounded.Visibility
-                                } else {
-                                    Icons.Rounded.VisibilityOff
-                                },
-                                contentDescription = stringResource(
-                                    if (cluster.isHidden) R.string.people_action_unhide else R.string.people_action_hide
-                                )
+                                imageVector = Icons.Rounded.DoneAll,
+                                contentDescription = if (allSelected) "Deselect all" else "Select all"
                             )
                         }
-                    }
-                },
-                colors = TopAppBarDefaults.topAppBarColors(
-                    containerColor = MaterialTheme.colorScheme.background
+
+                        FilledTonalButton(
+                            onClick = {
+                                val idsToRemove = selectedPhotoIds.toList()
+                                selectedPhotoIds = emptySet()
+                                viewModel.removePhotos(idsToRemove)
+                            },
+                            enabled = !uiState.isBusy,
+                            colors = ButtonDefaults.filledTonalButtonColors(
+                                containerColor = MaterialTheme.colorScheme.errorContainer,
+                                contentColor = MaterialTheme.colorScheme.onErrorContainer
+                            ),
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                            modifier = Modifier
+                                .padding(end = 8.dp)
+                                .defaultMinSize(minHeight = 48.dp)
+                                .testTag("cluster_selection_remove_button")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.PersonRemove,
+                                contentDescription = null,
+                                modifier = Modifier.size(16.dp)
+                            )
+                            Spacer(Modifier.width(6.dp))
+                            Text(
+                                text = stringResource(R.string.people_action_remove_from_group),
+                                style = MaterialTheme.typography.labelMedium
+                            )
+                        }
+                    },
+                    colors = TopAppBarDefaults.topAppBarColors(
+                        containerColor = MaterialTheme.colorScheme.surfaceContainerHigh
+                    )
                 )
-            )
+            } else {
+                TopAppBar(
+                    title = {
+                        Column(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(10.dp))
+                                .clickable(enabled = cluster != null) { showRenameDialog = true }
+                                .padding(horizontal = 4.dp, vertical = 2.dp)
+                                .testTag("cluster_detail_title_clickable")
+                        ) {
+                            Text(
+                                text = clusterWithCover?.displayName
+                                    ?: stringResource(R.string.people_add_name),
+                                style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Bold),
+                                color = if (clusterWithCover?.hasAssignedName == true) {
+                                    MaterialTheme.colorScheme.onSurface
+                                } else {
+                                    MaterialTheme.colorScheme.primary
+                                },
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            Text(
+                                text = if (photoCount == 1) "1 photo" else "$photoCount photos",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    },
+                    navigationIcon = {
+                        IconButton(
+                            onClick = onNavigateBack,
+                            modifier = Modifier
+                                .size(48.dp)
+                                .testTag("cluster_detail_back_button")
+                        ) {
+                            Icon(
+                                imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
+                                contentDescription = "Back"
+                            )
+                        }
+                    },
+                    actions = {
+                        if (cluster != null) {
+                            FilledTonalButton(
+                                onClick = { showAddPhotosSheet = true },
+                                enabled = !uiState.isBusy,
+                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                                modifier = Modifier
+                                    .defaultMinSize(minHeight = 48.dp)
+                                    .testTag("cluster_action_add_photos_button")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.AddPhotoAlternate,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                                Spacer(Modifier.width(5.dp))
+                                Text(
+                                    text = stringResource(R.string.people_action_add_photos),
+                                    style = MaterialTheme.typography.labelMedium
+                                )
+                            }
+
+                            Box {
+                                IconButton(
+                                    onClick = { showOverflowMenu = true },
+                                    enabled = !uiState.isBusy,
+                                    modifier = Modifier
+                                        .size(48.dp)
+                                        .testTag("cluster_action_overflow_button")
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.MoreVert,
+                                        contentDescription = stringResource(R.string.people_action_more_options)
+                                    )
+                                }
+
+                                DropdownMenu(
+                                    expanded = showOverflowMenu,
+                                    onDismissRequest = { showOverflowMenu = false }
+                                ) {
+                                    DropdownMenuItem(
+                                        text = { Text(stringResource(R.string.people_action_rename)) },
+                                        leadingIcon = {
+                                            Icon(
+                                                imageVector = Icons.Rounded.Edit,
+                                                contentDescription = null
+                                            )
+                                        },
+                                        onClick = {
+                                            showOverflowMenu = false
+                                            showRenameDialog = true
+                                        },
+                                        modifier = Modifier.testTag("cluster_action_rename_button")
+                                    )
+                                    DropdownMenuItem(
+                                        text = { Text(stringResource(R.string.people_action_merge)) },
+                                        leadingIcon = {
+                                            Icon(
+                                                imageVector = Icons.Rounded.Merge,
+                                                contentDescription = null
+                                            )
+                                        },
+                                        onClick = {
+                                            showOverflowMenu = false
+                                            showMergeSheet = true
+                                        },
+                                        modifier = Modifier.testTag("cluster_action_merge_button")
+                                    )
+                                    DropdownMenuItem(
+                                        text = {
+                                            Text(
+                                                stringResource(
+                                                    if (cluster.isHidden) {
+                                                        R.string.people_action_unhide
+                                                    } else {
+                                                        R.string.people_action_hide
+                                                    }
+                                                )
+                                            )
+                                        },
+                                        leadingIcon = {
+                                            Icon(
+                                                imageVector = if (cluster.isHidden) {
+                                                    Icons.Rounded.Visibility
+                                                } else {
+                                                    Icons.Rounded.VisibilityOff
+                                                },
+                                                contentDescription = null
+                                            )
+                                        },
+                                        onClick = {
+                                            showOverflowMenu = false
+                                            if (cluster.isHidden) {
+                                                viewModel.setHidden(false)
+                                            } else {
+                                                showHideDialog = true
+                                            }
+                                        },
+                                        modifier = Modifier.testTag("cluster_action_hide_button")
+                                    )
+                                    HorizontalDivider(modifier = Modifier.padding(vertical = 4.dp))
+                                    DropdownMenuItem(
+                                        text = { Text(stringResource(R.string.people_action_delete_group)) },
+                                        leadingIcon = {
+                                            Icon(
+                                                imageVector = Icons.Rounded.DeleteOutline,
+                                                contentDescription = null
+                                            )
+                                        },
+                                        colors = MenuDefaults.itemColors(
+                                            textColor = MaterialTheme.colorScheme.error,
+                                            leadingIconColor = MaterialTheme.colorScheme.error
+                                        ),
+                                        onClick = {
+                                            showOverflowMenu = false
+                                            showDeleteDialog = true
+                                        },
+                                        modifier = Modifier.testTag("cluster_action_delete_group_button")
+                                    )
+                                }
+                            }
+                        }
+                    },
+                    colors = TopAppBarDefaults.topAppBarColors(
+                        containerColor = MaterialTheme.colorScheme.background
+                    )
+                )
+            }
         },
         snackbarHost = {
             SnackbarHost(
@@ -271,6 +457,23 @@ fun PersonClusterDetailScreen(
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         textAlign = TextAlign.Center
                     )
+                    if (cluster != null) {
+                        Spacer(Modifier.height(16.dp))
+                        FilledTonalButton(
+                            onClick = { showAddPhotosSheet = true },
+                            modifier = Modifier
+                                .defaultMinSize(minHeight = 48.dp)
+                                .testTag("cluster_empty_add_photos_button")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.AddPhotoAlternate,
+                                contentDescription = null,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Spacer(Modifier.width(8.dp))
+                            Text(stringResource(R.string.people_action_add_photos))
+                        }
+                    }
                 }
             } else {
                 LazyVerticalGrid(
@@ -306,14 +509,52 @@ fun PersonClusterDetailScreen(
                         items = uiState.photos,
                         key = { "cluster_photo_${it.id}" }
                     ) { photo ->
+                        val isSelected = photo.id in selectedPhotoIds
                         ClusterPhotoTile(
                             photo = photo,
-                            onClick = { onPhotoClick(photo.id) }
+                            isSelectionMode = isSelectionMode,
+                            isSelected = isSelected,
+                            onClick = {
+                                if (isSelectionMode) {
+                                    selectedPhotoIds = if (isSelected) {
+                                        selectedPhotoIds - photo.id
+                                    } else {
+                                        selectedPhotoIds + photo.id
+                                    }
+                                } else {
+                                    onPhotoClick(photo.id)
+                                }
+                            },
+                            onLongClick = {
+                                selectedPhotoIds = if (isSelected) {
+                                    selectedPhotoIds - photo.id
+                                } else {
+                                    selectedPhotoIds + photo.id
+                                }
+                            },
+                            onRemoveFromGroup = {
+                                viewModel.removePhotos(listOf(photo.id))
+                            },
+                            onStartMultiSelect = {
+                                selectedPhotoIds = selectedPhotoIds + photo.id
+                            }
                         )
                     }
                 }
             }
         }
+    }
+
+    if (showAddPhotosSheet && cluster != null) {
+        AddPhotosToClusterBottomSheet(
+            clusterLabel = resolvedTitle,
+            availablePhotos = uiState.availablePhotosToAdd,
+            onConfirmAdd = { selectedIds ->
+                showAddPhotosSheet = false
+                viewModel.addPhotos(selectedIds)
+            },
+            onDismiss = { showAddPhotosSheet = false }
+        )
     }
 
     if (showRenameDialog && cluster != null) {
@@ -407,6 +648,41 @@ fun PersonClusterDetailScreen(
             },
             dismissButton = {
                 TextButton(onClick = { showHideDialog = false }) {
+                    Text("Cancel")
+                }
+            }
+        )
+    }
+
+    if (showDeleteDialog && cluster != null) {
+        AlertDialog(
+            onDismissRequest = { showDeleteDialog = false },
+            icon = {
+                Icon(
+                    imageVector = Icons.Rounded.DeleteOutline,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.error
+                )
+            },
+            title = { Text(stringResource(R.string.people_delete_dialog_title)) },
+            text = { Text(stringResource(R.string.people_delete_dialog_body)) },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        showDeleteDialog = false
+                        viewModel.deleteCluster()
+                    },
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = MaterialTheme.colorScheme.error,
+                        contentColor = MaterialTheme.colorScheme.onError
+                    ),
+                    modifier = Modifier.testTag("confirm_delete_cluster_button")
+                ) {
+                    Text(stringResource(R.string.people_action_delete_group))
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showDeleteDialog = false }) {
                     Text("Cancel")
                 }
             }
@@ -512,7 +788,11 @@ private fun ClusterDetailHeaderCard(
                 )
 
                 Text(
-                    text = if (photoCount == 1) "1 photo detected on-device" else "$photoCount photos detected on-device",
+                    text = if (photoCount == 1) {
+                        "1 photo • Long-press photos to remove"
+                    } else {
+                        "$photoCount photos • Long-press photos to remove"
+                    },
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
@@ -542,19 +822,41 @@ private fun ClusterDetailHeaderCard(
     }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun ClusterPhotoTile(
     photo: ScreenshotEntity,
-    onClick: () -> Unit
+    isSelectionMode: Boolean,
+    isSelected: Boolean,
+    onClick: () -> Unit,
+    onLongClick: () -> Unit,
+    onRemoveFromGroup: () -> Unit,
+    onStartMultiSelect: () -> Unit
 ) {
     val context = LocalContext.current
+    var showItemMenu by remember { mutableStateOf(false) }
+
     Box(
         modifier = Modifier
             .fillMaxWidth()
             .aspectRatio(1f)
             .clip(RoundedCornerShape(12.dp))
             .background(MaterialTheme.colorScheme.surfaceContainerHigh)
-            .clickable(onClick = onClick)
+            .then(
+                if (isSelected) {
+                    Modifier.border(
+                        width = 3.dp,
+                        color = MaterialTheme.colorScheme.primary,
+                        shape = RoundedCornerShape(12.dp)
+                    )
+                } else {
+                    Modifier
+                }
+            )
+            .combinedClickable(
+                onClick = onClick,
+                onLongClick = onLongClick
+            )
             .testTag("cluster_photo_tile_${photo.id}")
     ) {
         AsyncImage(
@@ -566,6 +868,108 @@ private fun ClusterPhotoTile(
             contentScale = ContentScale.Crop,
             modifier = Modifier.fillMaxSize()
         )
+
+        if (isSelected) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.22f))
+            )
+        }
+
+        if (isSelectionMode) {
+            Surface(
+                shape = CircleShape,
+                color = if (isSelected) {
+                    MaterialTheme.colorScheme.primary
+                } else {
+                    MaterialTheme.colorScheme.scrim.copy(alpha = 0.45f)
+                },
+                border = BorderStroke(
+                    width = 1.5.dp,
+                    color = if (isSelected) {
+                        MaterialTheme.colorScheme.onPrimary
+                    } else {
+                        Color.White.copy(alpha = 0.85f)
+                    }
+                ),
+                modifier = Modifier
+                    .align(Alignment.TopStart)
+                    .padding(6.dp)
+                    .size(24.dp)
+            ) {
+                if (isSelected) {
+                    Box(contentAlignment = Alignment.Center) {
+                        Icon(
+                            imageVector = Icons.Rounded.Check,
+                            contentDescription = "Selected",
+                            tint = MaterialTheme.colorScheme.onPrimary,
+                            modifier = Modifier.size(15.dp)
+                        )
+                    }
+                }
+            }
+        } else {
+            Box(
+                modifier = Modifier.align(Alignment.TopEnd)
+            ) {
+                IconButton(
+                    onClick = { showItemMenu = true },
+                    modifier = Modifier
+                        .size(48.dp)
+                        .testTag("cluster_photo_menu_button_${photo.id}")
+                ) {
+                    Surface(
+                        shape = CircleShape,
+                        color = MaterialTheme.colorScheme.scrim.copy(alpha = 0.52f),
+                        modifier = Modifier.size(28.dp)
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            Icon(
+                                imageVector = Icons.Rounded.MoreVert,
+                                contentDescription = stringResource(R.string.people_action_more_options),
+                                tint = Color.White,
+                                modifier = Modifier.size(16.dp)
+                            )
+                        }
+                    }
+                }
+
+                DropdownMenu(
+                    expanded = showItemMenu,
+                    onDismissRequest = { showItemMenu = false }
+                ) {
+                    DropdownMenuItem(
+                        text = { Text(stringResource(R.string.people_action_remove_from_group)) },
+                        leadingIcon = {
+                            Icon(
+                                imageVector = Icons.Rounded.PersonRemove,
+                                contentDescription = null
+                            )
+                        },
+                        onClick = {
+                            showItemMenu = false
+                            onRemoveFromGroup()
+                        },
+                        modifier = Modifier.testTag("cluster_photo_remove_menu_item_${photo.id}")
+                    )
+                    DropdownMenuItem(
+                        text = { Text(stringResource(R.string.people_action_select_photos)) },
+                        leadingIcon = {
+                            Icon(
+                                imageVector = Icons.Rounded.CheckCircle,
+                                contentDescription = null
+                            )
+                        },
+                        onClick = {
+                            showItemMenu = false
+                            onStartMultiSelect()
+                        },
+                        modifier = Modifier.testTag("cluster_photo_select_menu_item_${photo.id}")
+                    )
+                }
+            }
+        }
     }
 }
 

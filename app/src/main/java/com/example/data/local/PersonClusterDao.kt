@@ -210,6 +210,142 @@ interface PersonClusterDao {
     @Query("DELETE FROM media_person_cross_ref WHERE media_id = :mediaId AND cluster_id = :clusterId")
     suspend fun deleteCrossRef(mediaId: Long, clusterId: Long)
 
+    @Query("DELETE FROM media_person_cross_ref WHERE cluster_id = :clusterId AND media_id IN (:mediaIds)")
+    suspend fun deleteCrossRefsForClusterAndMedia(clusterId: Long, mediaIds: List<Long>): Int
+
+    @Query("DELETE FROM media_person_cross_ref WHERE cluster_id = :clusterId")
+    suspend fun deleteAllCrossRefsForCluster(clusterId: Long)
+
+    @Query(
+        """
+        SELECT c.*, s.content_uri AS cover_uri, s.thumbnail_uri AS cover_thumbnail_uri
+        FROM person_clusters c
+        INNER JOIN media_person_cross_ref ref ON c.id = ref.cluster_id
+        LEFT JOIN screenshots s ON s.id = c.cover_media_id
+        WHERE ref.media_id = :mediaId
+        ORDER BY
+            CASE WHEN c.name IS NOT NULL AND TRIM(c.name) != '' THEN 0 ELSE 1 END ASC,
+            c.photo_count DESC,
+            LOWER(COALESCE(c.name, '')) ASC,
+            c.id ASC
+        """
+    )
+    fun observeClustersForMedia(mediaId: Long): Flow<List<PersonClusterWithCover>>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertExclusions(exclusions: List<ExcludedClusterMediaEntity>)
+
+    @Query("DELETE FROM excluded_cluster_media WHERE cluster_id = :clusterId AND media_id IN (:mediaIds)")
+    suspend fun deleteExclusions(clusterId: Long, mediaIds: List<Long>)
+
+    @Query("DELETE FROM excluded_cluster_media WHERE cluster_id = :clusterId")
+    suspend fun deleteAllExclusionsForCluster(clusterId: Long)
+
+    @Query("SELECT cluster_id FROM excluded_cluster_media WHERE media_id = :mediaId")
+    suspend fun getExcludedClusterIdsForMediaOnce(mediaId: Long): List<Long>
+
+    /**
+     * Atomically removes one or more photos from [clusterId] (deleting ONLY their
+     * [MediaPersonCrossRef] links, never the underlying photos), records [ExcludedClusterMediaEntity]
+     * entries so future scans never re-add them to this group, updates `photo_count`, and picks
+     * a replacement cover photo if the previous cover was removed.
+     */
+    @Transaction
+    suspend fun removeMediaFromClusterAtomic(
+        clusterId: Long,
+        mediaIds: List<Long>
+    ): Int {
+        val uniqueIds = mediaIds.distinct()
+        if (uniqueIds.isEmpty()) return 0
+        val cluster = getClusterById(clusterId) ?: return 0
+
+        val removedCount = deleteCrossRefsForClusterAndMedia(clusterId, uniqueIds)
+        val now = System.currentTimeMillis()
+        insertExclusions(
+            uniqueIds.map { mediaId ->
+                ExcludedClusterMediaEntity(
+                    mediaId = mediaId,
+                    clusterId = clusterId,
+                    excludedAtMillis = now
+                )
+            }
+        )
+
+        val remainingCount = countNonLockedPhotosInCluster(clusterId)
+        updatePhotoCount(clusterId, remainingCount)
+
+        if (cluster.coverMediaId in uniqueIds) {
+            val replacement = getLatestNonLockedCrossRefForCluster(clusterId)
+            if (replacement != null) {
+                updateCover(
+                    clusterId = clusterId,
+                    coverMediaId = replacement.mediaId,
+                    coverFaceBox = replacement.faceBox
+                )
+            }
+        }
+        return removedCount
+    }
+
+    /**
+     * Atomically adds one or more non-Lockbox Vault photos to [clusterId], clears any prior
+     * manual-exclusion records for those photos in this group, updates `photo_count`, and ensures
+     * the cluster has a valid cover if it was previously empty.
+     */
+    @Transaction
+    suspend fun addMediaToClusterAtomic(
+        clusterId: Long,
+        mediaIds: List<Long>
+    ): Int {
+        val uniqueIds = mediaIds.distinct()
+        if (uniqueIds.isEmpty()) return 0
+        val cluster = getClusterById(clusterId) ?: return 0
+
+        deleteExclusions(clusterId, uniqueIds)
+        var addedCount = 0
+        for (mediaId in uniqueIds) {
+            val rowId = insertCrossRef(
+                MediaPersonCrossRef(
+                    mediaId = mediaId,
+                    clusterId = clusterId,
+                    faceBox = ""
+                )
+            )
+            if (rowId != -1L) {
+                addedCount++
+            }
+        }
+
+        val updatedCount = countNonLockedPhotosInCluster(clusterId)
+        updatePhotoCount(clusterId, updatedCount)
+
+        if (cluster.photoCount <= 0 && updatedCount > 0) {
+            val replacement = getLatestNonLockedCrossRefForCluster(clusterId)
+            if (replacement != null) {
+                updateCover(
+                    clusterId = clusterId,
+                    coverMediaId = replacement.mediaId,
+                    coverFaceBox = replacement.faceBox
+                )
+            }
+        }
+        return addedCount
+    }
+
+    /**
+     * Atomically deletes a Person/Pet group and unlinks all its [MediaPersonCrossRef] and
+     * [ExcludedClusterMediaEntity] rows without touching the underlying photos or resetting
+     * their `people_scanned` flag (so the deleted group does not immediately regenerate).
+     */
+    @Transaction
+    suspend fun deleteClusterAtomic(clusterId: Long): Boolean {
+        getClusterById(clusterId) ?: return false
+        deleteAllCrossRefsForCluster(clusterId)
+        deleteAllExclusionsForCluster(clusterId)
+        deleteClusterById(clusterId)
+        return true
+    }
+
     /**
      * Atomically combines all [MediaPersonCrossRef] entries from [sourceClusterId] into
      * [targetClusterId], updates the target's centroid/count (and inherits the source name if
@@ -228,6 +364,7 @@ interface PersonClusterDao {
 
         val sourceRefs = getCrossRefsForClusterOnce(sourceClusterId)
         if (sourceRefs.isNotEmpty()) {
+            deleteExclusions(targetClusterId, sourceRefs.map { it.mediaId })
             insertCrossRefs(
                 sourceRefs.map { ref ->
                     MediaPersonCrossRef(

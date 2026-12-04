@@ -78,12 +78,16 @@
 -keep class com.google.android.gms.internal.mlkit_vision_face.** { *; }
 
 # =====================================================================
-# MediaPipe Tasks Vision (On-Device ImageEmbedder)
+# MediaPipe Tasks Vision (On-Device ImageEmbedder) & Protobuf / Flogger
 # =====================================================================
 -keep class com.google.mediapipe.** { *; }
 -keep class com.google.protobuf.** { *; }
+-keep class * extends com.google.protobuf.GeneratedMessageLite { *; }
+-keepclassmembers class * extends com.google.protobuf.GeneratedMessageLite { *; }
+-keep class com.google.common.flogger.** { *; }
 -dontwarn com.google.mediapipe.**
 -dontwarn com.google.protobuf.**
+-dontwarn com.google.common.flogger.**
 
 # =====================================================================
 # Media3 ExoPlayer & UI

@@ -100,6 +100,41 @@ data class MediaPersonCrossRef(
     val faceBox: String
 )
 
+/**
+ * Records a photo that the user explicitly removed from a Person/Pet cluster so future
+ * on-device scans never automatically re-assign that photo back into the same cluster.
+ */
+@Entity(
+    tableName = "excluded_cluster_media",
+    primaryKeys = ["media_id", "cluster_id"],
+    foreignKeys = [
+        ForeignKey(
+            entity = ScreenshotEntity::class,
+            parentColumns = ["id"],
+            childColumns = ["media_id"],
+            onDelete = ForeignKey.CASCADE
+        ),
+        ForeignKey(
+            entity = PersonClusterEntity::class,
+            parentColumns = ["id"],
+            childColumns = ["cluster_id"],
+            onDelete = ForeignKey.CASCADE
+        )
+    ],
+    indices = [
+        Index(value = ["media_id"]),
+        Index(value = ["cluster_id"])
+    ]
+)
+data class ExcludedClusterMediaEntity(
+    @ColumnInfo(name = "media_id")
+    val mediaId: Long,
+    @ColumnInfo(name = "cluster_id")
+    val clusterId: Long,
+    @ColumnInfo(name = "excluded_at_millis")
+    val excludedAtMillis: Long = System.currentTimeMillis()
+)
+
 data class PersonClusterWithCover(
     @Embedded
     val cluster: PersonClusterEntity,

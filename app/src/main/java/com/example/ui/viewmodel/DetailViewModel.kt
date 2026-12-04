@@ -6,6 +6,7 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
 import com.example.data.local.CustomCollectionEntity
+import com.example.data.local.PersonClusterWithCover
 import com.example.data.local.ScreenshotEntity
 import com.example.data.model.QuickAction
 import com.example.data.model.ScreenshotCategory
@@ -50,6 +51,8 @@ data class DetailUiState(
     val customCollections: List<CustomCollectionEntity> = emptyList(),
     val assignedCollectionIds: Set<Long> = emptySet(),
     val availableDynamicCategories: List<String> = emptyList(),
+    val linkedPersonClusters: List<PersonClusterWithCover> = emptyList(),
+    val availablePersonClustersToTag: List<PersonClusterWithCover> = emptyList(),
     val snackbarMessage: String? = null,
     val shouldNavigateBack: Boolean = false
 ) {
@@ -167,7 +170,9 @@ class DetailViewModel(
     private data class CollectionsAndCategoriesBundle(
         val collections: List<CustomCollectionEntity>,
         val assignedIds: Set<Long>,
-        val dynamicCategories: List<String>
+        val dynamicCategories: List<String>,
+        val linkedPersonClusters: List<PersonClusterWithCover>,
+        val availablePersonClustersToTag: List<PersonClusterWithCover>
     )
 
     private val collectionsStateFlow = combine(
@@ -175,8 +180,12 @@ class DetailViewModel(
         activeItemId.flatMapLatest { id ->
             repository.observeCollectionIdsForMedia(id)
         },
-        repository.activeScreenshots
-    ) { collections, assignedIds, allActive ->
+        repository.activeScreenshots,
+        activeItemId.flatMapLatest { id ->
+            repository.observeClustersForMedia(id)
+        },
+        repository.allPersonClustersWithCover
+    ) { collections, assignedIds, allActive, linkedClusters, allClusters ->
         val dynamicCats = allActive
             .mapNotNull { it.dynamicCategoryLabel }
             .groupingBy { it }
@@ -184,10 +193,14 @@ class DetailViewModel(
             .entries
             .sortedByDescending { it.value }
             .map { it.key }
+        val linkedIds = linkedClusters.mapTo(HashSet(linkedClusters.size)) { it.cluster.id }
+        val taggableClusters = allClusters.filter { !it.cluster.isHidden && it.cluster.id !in linkedIds }
         CollectionsAndCategoriesBundle(
             collections = collections,
             assignedIds = assignedIds.toSet(),
-            dynamicCategories = dynamicCats
+            dynamicCategories = dynamicCats,
+            linkedPersonClusters = linkedClusters,
+            availablePersonClustersToTag = taggableClusters
         )
     }
 
@@ -259,6 +272,8 @@ class DetailViewModel(
             customCollections = collectionsBundle.collections,
             assignedCollectionIds = collectionsBundle.assignedIds,
             availableDynamicCategories = collectionsBundle.dynamicCategories,
+            linkedPersonClusters = collectionsBundle.linkedPersonClusters,
+            availablePersonClustersToTag = collectionsBundle.availablePersonClustersToTag,
             snackbarMessage = message,
             shouldNavigateBack = navBack
         )
@@ -490,6 +505,28 @@ class DetailViewModel(
         viewModelScope.launch {
             repository.deleteCollection(collectionId)
             snackbarMessage.value = if (name != null) "Deleted \"$name\"" else "Collection deleted"
+        }
+    }
+
+    fun removePhotoFromPersonCluster(clusterId: Long, clusterLabel: String) {
+        val targetId = uiState.value.screenshot?.id ?: return
+        if (targetId == ScreenshotRepository.EXTERNAL_VIEW_ITEM_ID) return
+        viewModelScope.launch {
+            val removed = repository.removePhotosFromCluster(clusterId, listOf(targetId))
+            if (removed > 0) {
+                snackbarMessage.value = "Removed from \"$clusterLabel\""
+            }
+        }
+    }
+
+    fun addPhotoToPersonCluster(clusterId: Long, clusterLabel: String) {
+        val targetId = uiState.value.screenshot?.id ?: return
+        if (targetId == ScreenshotRepository.EXTERNAL_VIEW_ITEM_ID) return
+        viewModelScope.launch {
+            val added = repository.addPhotosToCluster(clusterId, listOf(targetId))
+            if (added > 0) {
+                snackbarMessage.value = "Tagged in \"$clusterLabel\""
+            }
         }
     }
 

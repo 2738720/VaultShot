@@ -153,9 +153,9 @@ class PeopleClusteringTest {
             rawDb.close()
         }
 
-        // Open with Room at v13 using MIGRATION_12_13 (without fallbackToDestructiveMigration!)
+        // Open with Room at v14 using MIGRATION_12_13 + MIGRATION_13_14 (without fallbackToDestructiveMigration!)
         val migratedDb = Room.databaseBuilder(context, VaultShotDatabase::class.java, dbName)
-            .addMigrations(VaultShotDatabase.MIGRATION_12_13)
+            .addMigrations(VaultShotDatabase.MIGRATION_12_13, VaultShotDatabase.MIGRATION_13_14)
             .allowMainThreadQueries()
             .build()
 
@@ -809,5 +809,226 @@ class PeopleClusteringTest {
         val formatted = MediaPipeFaceEmbedder.formatError(ule)
         assertTrue(formatted.startsWith("UnsatisfiedLinkError: "))
         assertTrue(formatted.contains("libmediapipe_tasks_vision_jni.so"))
+    }
+
+    @Test
+    fun `removeMediaFromClusterAtomic unlinks photo without deleting it, updates cover, and records exclusion`() = runTest {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val db = Room.inMemoryDatabaseBuilder(context, VaultShotDatabase::class.java)
+            .allowMainThreadQueries()
+            .build()
+        try {
+            val screenshotDao = db.screenshotDao()
+            val clusterDao = db.personClusterDao()
+            val now = System.currentTimeMillis()
+            val embVec = EmbeddingMath.l2Normalize(floatArrayOf(1f, 0f, 0f, 0f))
+            val embBytes = EmbeddingMath.floatArrayToBytes(embVec)
+
+            val p1 = screenshotDao.upsert(
+                ScreenshotEntity(
+                    contentUri = "file:///remove_p1.jpg",
+                    displayName = "remove_p1.jpg",
+                    capturedAtMillis = now,
+                    ocrText = "",
+                    aiSummary = "",
+                    category = "",
+                    tags = "",
+                    peopleScanned = true
+                )
+            )
+            val p2 = screenshotDao.upsert(
+                ScreenshotEntity(
+                    contentUri = "file:///remove_p2.jpg",
+                    displayName = "remove_p2.jpg",
+                    capturedAtMillis = now + 1000,
+                    ocrText = "",
+                    aiSummary = "",
+                    category = "",
+                    tags = "",
+                    peopleScanned = true
+                )
+            )
+
+            val clusterId = clusterDao.insertCluster(
+                PersonClusterEntity(
+                    name = "Alex",
+                    type = PersonClusterEntity.TYPE_PERSON,
+                    coverMediaId = p1,
+                    coverFaceBox = "0.1,0.1,0.4,0.4",
+                    centroidEmbedding = embBytes,
+                    photoCount = 2,
+                    isHidden = false
+                )
+            )
+            clusterDao.insertCrossRef(MediaPersonCrossRef(p1, clusterId, "0.1,0.1,0.4,0.4"))
+            clusterDao.insertCrossRef(MediaPersonCrossRef(p2, clusterId, "0.2,0.2,0.5,0.5"))
+
+            val removed = clusterDao.removeMediaFromClusterAtomic(clusterId, listOf(p1))
+            assertEquals(1, removed)
+
+            // Photo p1 MUST remain safely in Vault screenshots table
+            assertNotNull(screenshotDao.getById(p1))
+
+            // CrossRef deleted, count updated, and cover switched to p2
+            val updatedCluster = clusterDao.getClusterById(clusterId)
+            assertNotNull(updatedCluster)
+            assertEquals(1, updatedCluster!!.photoCount)
+            assertEquals(p2, updatedCluster.coverMediaId)
+            assertEquals(listOf(p2), clusterDao.observeMediaForCluster(clusterId).first().map { it.id })
+
+            // Exclusion recorded so future scans skip clusterId for p1
+            val excludedClusters = clusterDao.getExcludedClusterIdsForMediaOnce(p1).toSet()
+            assertEquals(setOf(clusterId), excludedClusters)
+            val matchIfRescanned = EmbeddingMath.findBestMatchingCluster(
+                embedding = embVec,
+                type = PersonClusterEntity.TYPE_PERSON,
+                candidates = listOf(
+                    ClusterCandidate(clusterId, PersonClusterEntity.TYPE_PERSON, embVec, 1)
+                ),
+                excludedClusterIds = excludedClusters
+            )
+            assertNull("Excluded cluster must not be re-assigned during future scans", matchIfRescanned)
+        } finally {
+            db.close()
+        }
+    }
+
+    @Test
+    fun `addMediaToClusterAtomic clears prior exclusion and immediately matches single and multi-person search`() = runTest {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val db = Room.inMemoryDatabaseBuilder(context, VaultShotDatabase::class.java)
+            .allowMainThreadQueries()
+            .build()
+        try {
+            val screenshotDao = db.screenshotDao()
+            val clusterDao = db.personClusterDao()
+            val now = System.currentTimeMillis()
+            val embBytes = EmbeddingMath.floatArrayToBytes(EmbeddingMath.l2Normalize(floatArrayOf(1f, 0f, 0f)))
+
+            val sideProfileId = screenshotDao.upsert(
+                ScreenshotEntity(
+                    contentUri = "file:///side_profile.jpg",
+                    displayName = "side_profile.jpg",
+                    capturedAtMillis = now,
+                    ocrText = "",
+                    aiSummary = "Side profile at the park",
+                    category = "Photos",
+                    tags = "park",
+                    peopleScanned = true
+                )
+            )
+
+            val alexId = clusterDao.insertCluster(
+                PersonClusterEntity(
+                    name = "Alex",
+                    type = PersonClusterEntity.TYPE_PERSON,
+                    coverMediaId = sideProfileId,
+                    coverFaceBox = "",
+                    centroidEmbedding = embBytes,
+                    photoCount = 0,
+                    isHidden = false
+                )
+            )
+            val sarahId = clusterDao.insertCluster(
+                PersonClusterEntity(
+                    name = "Sarah",
+                    type = PersonClusterEntity.TYPE_PERSON,
+                    coverMediaId = sideProfileId,
+                    coverFaceBox = "",
+                    centroidEmbedding = embBytes,
+                    photoCount = 0,
+                    isHidden = false
+                )
+            )
+
+            // Simulate prior manual removal from Alex, then user manually adds back
+            clusterDao.removeMediaFromClusterAtomic(alexId, listOf(sideProfileId))
+            assertTrue(alexId in clusterDao.getExcludedClusterIdsForMediaOnce(sideProfileId))
+
+            val addedAlex = clusterDao.addMediaToClusterAtomic(alexId, listOf(sideProfileId))
+            val addedSarah = clusterDao.addMediaToClusterAtomic(sarahId, listOf(sideProfileId))
+            assertEquals(1, addedAlex)
+            assertEquals(1, addedSarah)
+            assertTrue(clusterDao.getExcludedClusterIdsForMediaOnce(sideProfileId).isEmpty())
+
+            // Photo Details linked clusters observe both Alex & Sarah
+            val linkedClusters = clusterDao.observeClustersForMedia(sideProfileId).first()
+            assertEquals(setOf(alexId, sarahId), linkedClusters.map { it.cluster.id }.toSet())
+
+            // Single-name search and multi-name search immediately find the manually added photo
+            assertEquals(listOf(sideProfileId), clusterDao.getMediaIdsForAllClusters(listOf(alexId), 1))
+            assertEquals(listOf(sideProfileId), clusterDao.getMediaIdsForAllClusters(listOf(alexId, sarahId), 2))
+        } finally {
+            db.close()
+        }
+    }
+
+    @Test
+    fun `deleteClusterAtomic removes group and links without deleting photos or resetting peopleScanned`() = runTest {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val db = Room.inMemoryDatabaseBuilder(context, VaultShotDatabase::class.java)
+            .allowMainThreadQueries()
+            .build()
+        try {
+            val screenshotDao = db.screenshotDao()
+            val clusterDao = db.personClusterDao()
+            val now = System.currentTimeMillis()
+            val embBytes = EmbeddingMath.floatArrayToBytes(EmbeddingMath.l2Normalize(floatArrayOf(0f, 1f, 0f)))
+
+            val p1 = screenshotDao.upsert(
+                ScreenshotEntity(
+                    contentUri = "file:///del_group_p1.jpg",
+                    displayName = "del_group_p1.jpg",
+                    capturedAtMillis = now,
+                    ocrText = "",
+                    aiSummary = "",
+                    category = "",
+                    tags = "",
+                    peopleScanned = true
+                )
+            )
+            val p2 = screenshotDao.upsert(
+                ScreenshotEntity(
+                    contentUri = "file:///del_group_p2.jpg",
+                    displayName = "del_group_p2.jpg",
+                    capturedAtMillis = now + 1000,
+                    ocrText = "",
+                    aiSummary = "",
+                    category = "",
+                    tags = "",
+                    peopleScanned = true
+                )
+            )
+
+            val clusterId = clusterDao.insertCluster(
+                PersonClusterEntity(
+                    name = "Background Stranger",
+                    type = PersonClusterEntity.TYPE_PERSON,
+                    coverMediaId = p1,
+                    coverFaceBox = "0.1,0.1,0.3,0.3",
+                    centroidEmbedding = embBytes,
+                    photoCount = 2,
+                    isHidden = false
+                )
+            )
+            clusterDao.insertCrossRef(MediaPersonCrossRef(p1, clusterId, "0.1,0.1,0.3,0.3"))
+            clusterDao.insertCrossRef(MediaPersonCrossRef(p2, clusterId, "0.2,0.2,0.4,0.4"))
+
+            val deleted = clusterDao.deleteClusterAtomic(clusterId)
+            assertTrue(deleted)
+            assertNull(clusterDao.getClusterById(clusterId))
+            assertTrue(clusterDao.getCrossRefsForClusterOnce(clusterId).isEmpty())
+
+            // Underlying photos MUST remain intact AND peopleScanned MUST remain true so group won't regenerate
+            val afterP1 = screenshotDao.getById(p1)
+            val afterP2 = screenshotDao.getById(p2)
+            assertNotNull(afterP1)
+            assertNotNull(afterP2)
+            assertEquals(true, afterP1!!.peopleScanned)
+            assertEquals(true, afterP2!!.peopleScanned)
+            assertEquals(0, screenshotDao.getUnscannedPeopleCountOnce())
+        } finally {
+            db.close()
+        }
     }
 }

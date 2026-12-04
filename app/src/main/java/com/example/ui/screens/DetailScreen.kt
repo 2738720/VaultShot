@@ -136,6 +136,7 @@ import com.example.ui.components.DetailSheetMode
 import com.example.ui.components.GuidedAiSetupBottomSheet
 import com.example.ui.components.InlineExoVideoPlayer
 import com.example.ui.components.ShowPassFullScreenModal
+import com.example.ui.components.TagPhotoToClusterBottomSheet
 import com.example.ui.viewmodel.DetailViewModel
 import kotlinx.coroutines.flow.distinctUntilChanged
 
@@ -151,6 +152,7 @@ fun DetailScreen(
     onShareSafe: (Long) -> Unit,
     onSmartCrop: (Long) -> Unit,
     onSmartTranslate: (Long) -> Unit,
+    onOpenPersonCluster: (Long) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
@@ -167,6 +169,7 @@ fun DetailScreen(
     var promptedSensitiveIds by remember { mutableStateOf(emptySet<Long>()) }
     var showPassModal by remember { mutableStateOf(false) }
     var showAssignCollectionsSheet by remember { mutableStateOf(false) }
+    var showTagPersonSheet by remember { mutableStateOf(false) }
     var showCollectionEditor by remember { mutableStateOf(false) }
     var editingCollection by remember { mutableStateOf<CustomCollectionEntity?>(null) }
     var showAiSetupSheet by remember { mutableStateOf(false) }
@@ -912,6 +915,16 @@ fun DetailScreen(
                 aiProviderLabel = uiState.aiProviderLabel,
                 customCollections = uiState.customCollections,
                 assignedCollectionIds = uiState.assignedCollectionIds,
+                peopleGroupingEnabled = uiState.settings.peopleGroupingEnabled,
+                linkedPersonClusters = uiState.linkedPersonClusters,
+                onPersonClusterClick = { clusterId ->
+                    sheetMode = DetailSheetMode.NONE
+                    onOpenPersonCluster(clusterId)
+                },
+                onRemovePersonCluster = { clusterId, label ->
+                    viewModel.removePhotoFromPersonCluster(clusterId, label)
+                },
+                onAddPersonClusterClick = { showTagPersonSheet = true },
                 onManageCollections = { showAssignCollectionsSheet = true },
                 onGenerateWithAi = { viewModel.generateAiSummary() },
                 onEditSummary = { showSummaryDialog = true },
@@ -1227,6 +1240,19 @@ fun DetailScreen(
                 showCollectionEditor = true
             },
             onDismiss = { showAssignCollectionsSheet = false }
+        )
+    }
+
+    if (showTagPersonSheet) {
+        TagPhotoToClusterBottomSheet(
+            availableClusters = uiState.availablePersonClustersToTag,
+            onSelectCluster = { chosen ->
+                showTagPersonSheet = false
+                val label = chosen.displayName
+                    ?: if (chosen.cluster.isPet) "Unnamed pet" else "Unnamed person"
+                viewModel.addPhotoToPersonCluster(chosen.cluster.id, label)
+            },
+            onDismiss = { showTagPersonSheet = false }
         )
     }
 

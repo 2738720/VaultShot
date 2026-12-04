@@ -1355,12 +1355,33 @@ class ScreenshotRepository(
     fun observePersonClusterWithCover(clusterId: Long): Flow<PersonClusterWithCover?> =
         personClusterDao.observeClusterWithCoverById(clusterId)
 
+    fun observeClustersForMedia(mediaId: Long): Flow<List<PersonClusterWithCover>> =
+        personClusterDao.observeClustersForMedia(mediaId)
+
     suspend fun renamePersonCluster(clusterId: Long, name: String?) = withContext(Dispatchers.IO) {
         personClusterDao.updateClusterName(clusterId, name?.trim()?.takeIf { it.isNotEmpty() })
     }
 
     suspend fun setPersonClusterHidden(clusterId: Long, hidden: Boolean) = withContext(Dispatchers.IO) {
         personClusterDao.updateClusterHidden(clusterId, hidden)
+    }
+
+    suspend fun removePhotosFromCluster(
+        clusterId: Long,
+        mediaIds: List<Long>
+    ): Int = withContext(Dispatchers.IO) {
+        personClusterDao.removeMediaFromClusterAtomic(clusterId, mediaIds)
+    }
+
+    suspend fun addPhotosToCluster(
+        clusterId: Long,
+        mediaIds: List<Long>
+    ): Int = withContext(Dispatchers.IO) {
+        personClusterDao.addMediaToClusterAtomic(clusterId, mediaIds)
+    }
+
+    suspend fun deletePersonCluster(clusterId: Long): Boolean = withContext(Dispatchers.IO) {
+        personClusterDao.deleteClusterAtomic(clusterId)
     }
 
     /**

@@ -369,6 +369,9 @@ object PeopleScanEngine {
                                 screenshotDao.markPeopleScanned(latest.id)
                             }
                         } else {
+                            val userExcludedClusterIds = withContext(Dispatchers.IO) {
+                                clusterDao.getExcludedClusterIdsForMediaOnce(latest.id).toSet()
+                            }
                             val assignedClusterIds = mutableSetOf<Long>()
                             val plannedAssignments = mutableListOf<PlannedClusterAssignment>()
 
@@ -386,7 +389,7 @@ object PeopleScanEngine {
                                     type = subject.type,
                                     candidates = activeClusters.map { it.toCandidate() },
                                     threshold = EmbeddingMath.thresholdForType(subject.type),
-                                    excludedClusterIds = assignedClusterIds
+                                    excludedClusterIds = assignedClusterIds + userExcludedClusterIds
                                 )
 
                                 if (match != null) {
@@ -427,9 +430,15 @@ object PeopleScanEngine {
                                     if (fresh == null || fresh.isLocked) {
                                         return@withTransaction
                                     }
+                                    val latestExcluded = clusterDao
+                                        .getExcludedClusterIdsForMediaOnce(latest.id)
+                                        .toSet()
                                     for (assignment in plannedAssignments) {
                                         when (assignment) {
                                             is PlannedClusterAssignment.AssignExisting -> {
+                                                if (assignment.clusterId in latestExcluded) {
+                                                    continue
+                                                }
                                                 val rowId = clusterDao.insertCrossRef(
                                                     MediaPersonCrossRef(
                                                         mediaId = latest.id,

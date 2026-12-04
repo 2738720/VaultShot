@@ -658,6 +658,9 @@ fun VaultShotApp(
                             },
                             onSmartTranslate = { activeId ->
                                 navController.navigate(SmartTranslateRoute(activeId))
+                            },
+                            onOpenPersonCluster = { clusterId ->
+                                navController.navigate(PersonClusterDetailRoute(clusterId))
                             }
                         )
                     }

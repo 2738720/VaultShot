@@ -16,6 +16,7 @@ import kotlinx.coroutines.launch
 data class PersonClusterDetailUiState(
     val cluster: PersonClusterWithCover? = null,
     val photos: List<ScreenshotEntity> = emptyList(),
+    val availablePhotosToAdd: List<ScreenshotEntity> = emptyList(),
     val mergeCandidates: List<PersonClusterWithCover> = emptyList(),
     val isLoading: Boolean = true,
     val isBusy: Boolean = false,
@@ -32,22 +33,26 @@ class PersonClusterDetailViewModel(
     private val shouldNavigateBack = MutableStateFlow(false)
     private val snackbarMessage = MutableStateFlow<String?>(null)
 
-    val uiState: StateFlow<PersonClusterDetailUiState> = combine(
-        repository.observePersonClusterWithCover(clusterId),
-        repository.observeMediaForCluster(clusterId),
-        repository.allPersonClustersWithCover,
+    private val statusFlow = combine(
         isBusy,
         shouldNavigateBack,
         snackbarMessage
-    ) { values ->
-        val cluster = values[0] as PersonClusterWithCover?
-        @Suppress("UNCHECKED_CAST")
-        val photos = values[1] as List<ScreenshotEntity>
-        @Suppress("UNCHECKED_CAST")
-        val allClusters = values[2] as List<PersonClusterWithCover>
-        val busy = values[3] as Boolean
-        val navigateBack = values[4] as Boolean
-        val message = values[5] as String?
+    ) { busy, navBack, message ->
+        Triple(busy, navBack, message)
+    }
+
+    val uiState: StateFlow<PersonClusterDetailUiState> = combine(
+        repository.observePersonClusterWithCover(clusterId),
+        repository.observeMediaForCluster(clusterId),
+        repository.activeScreenshots,
+        repository.allPersonClustersWithCover,
+        statusFlow
+    ) { cluster, photos, allActiveMedia, allClusters, status ->
+        val (busy, navigateBack, message) = status
+        val existingPhotoIds = photos.mapTo(HashSet(photos.size)) { it.id }
+        val availableToAdd = allActiveMedia.filter { item ->
+            !item.isLocked && !item.isVideo && item.id !in existingPhotoIds
+        }
 
         val targetType = cluster?.cluster?.type
         val candidates = allClusters
@@ -62,6 +67,7 @@ class PersonClusterDetailViewModel(
         PersonClusterDetailUiState(
             cluster = cluster,
             photos = photos,
+            availablePhotosToAdd = availableToAdd,
             mergeCandidates = candidates,
             isLoading = false,
             isBusy = busy,
@@ -85,6 +91,44 @@ class PersonClusterDetailViewModel(
                     "Named \"$cleaned\""
                 } else {
                     "Name cleared"
+                }
+            } finally {
+                isBusy.value = false
+            }
+        }
+    }
+
+    fun removePhotos(mediaIds: List<Long>) {
+        if (isBusy.value || mediaIds.isEmpty()) return
+        viewModelScope.launch {
+            isBusy.value = true
+            try {
+                val removed = repository.removePhotosFromCluster(clusterId, mediaIds)
+                if (removed > 0) {
+                    snackbarMessage.value = if (removed == 1) {
+                        "Removed 1 photo from group (photo kept in Vault)"
+                    } else {
+                        "Removed $removed photos from group (photos kept in Vault)"
+                    }
+                }
+            } finally {
+                isBusy.value = false
+            }
+        }
+    }
+
+    fun addPhotos(mediaIds: List<Long>) {
+        if (isBusy.value || mediaIds.isEmpty()) return
+        viewModelScope.launch {
+            isBusy.value = true
+            try {
+                val added = repository.addPhotosToCluster(clusterId, mediaIds)
+                if (added > 0) {
+                    snackbarMessage.value = if (added == 1) {
+                        "Added 1 photo to group"
+                    } else {
+                        "Added $added photos to group"
+                    }
                 }
             } finally {
                 isBusy.value = false
@@ -122,6 +166,23 @@ class PersonClusterDetailViewModel(
                     shouldNavigateBack.value = true
                 } else {
                     snackbarMessage.value = "Group restored to People & Pets"
+                }
+            } finally {
+                isBusy.value = false
+            }
+        }
+    }
+
+    fun deleteCluster() {
+        if (isBusy.value) return
+        viewModelScope.launch {
+            isBusy.value = true
+            try {
+                val deleted = repository.deletePersonCluster(clusterId)
+                if (deleted) {
+                    shouldNavigateBack.value = true
+                } else {
+                    snackbarMessage.value = "Could not delete group"
                 }
             } finally {
                 isBusy.value = false
