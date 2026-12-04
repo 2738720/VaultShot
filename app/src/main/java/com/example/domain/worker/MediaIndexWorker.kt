@@ -106,7 +106,9 @@ class MediaIndexWorker(
                 }
             )
             repo.applyExpiredHandlingPolicy()
-            PeopleClusterWorker.enqueueImmediate(applicationContext)
+            if (app.container.preferences.settingsFlow.first().peopleGroupingEnabled) {
+                PeopleClusterWorker.enqueueImmediate(applicationContext)
+            }
             Result.success(
                 workDataOf(
                     KEY_CURRENT to indexedCount,

@@ -640,16 +640,18 @@ fun VaultScreen(
                             )
                         }
 
-                        val alreadyMatchedIds = remember(uiState.matchedSearchPeople) {
-                            uiState.matchedSearchPeople.mapTo(HashSet()) { it.cluster.id }
-                        }
-                        SearchPeopleSuggestionsRow(
-                            namedClusters = uiState.personClusters,
-                            alreadyMatchedIds = alreadyMatchedIds,
-                            onSelectPersonName = { name ->
-                                viewModel.appendPersonNameToSearch(name)
+                        if (uiState.settings.peopleGroupingEnabled) {
+                            val alreadyMatchedIds = remember(uiState.matchedSearchPeople) {
+                                uiState.matchedSearchPeople.mapTo(HashSet()) { it.cluster.id }
                             }
-                        )
+                            SearchPeopleSuggestionsRow(
+                                namedClusters = uiState.personClusters,
+                                alreadyMatchedIds = alreadyMatchedIds,
+                                onSelectPersonName = { name ->
+                                    viewModel.appendPersonNameToSearch(name)
+                                }
+                            )
+                        }
 
                         Text(
                             text = "Try natural-language queries",
@@ -824,39 +826,44 @@ fun VaultScreen(
                     }
 
                     // 1b. "People & Pets" chip opening the dedicated circular avatar sheet
-                    item(key = "filter_people_pets") {
-                        val clusterCount = uiState.personClusters.size
-                        FilterChip(
-                            selected = showPeoplePetsSheet,
-                            onClick = { showPeoplePetsSheet = true },
-                            label = {
-                                Text(
-                                    text = if (clusterCount > 0) {
-                                        "People & Pets ($clusterCount)"
-                                    } else {
-                                        stringResource(R.string.people_pets_title)
-                                    },
-                                    style = MaterialTheme.typography.labelMedium,
-                                    maxLines = 1
-                                )
-                            },
-                            leadingIcon = {
-                                Icon(
-                                    imageVector = Icons.Rounded.Face,
-                                    contentDescription = null,
-                                    modifier = Modifier.size(15.dp)
-                                )
-                            },
-                            shape = RoundedCornerShape(999.dp),
-                            colors = FilterChipDefaults.filterChipColors(
-                                containerColor = MaterialTheme.colorScheme.surfaceContainer,
-                                selectedContainerColor = MaterialTheme.colorScheme.primaryContainer,
-                                selectedLabelColor = MaterialTheme.colorScheme.onPrimaryContainer,
-                                selectedLeadingIconColor = MaterialTheme.colorScheme.primary
-                            ),
-                            border = null,
-                            modifier = Modifier.testTag("filter_chip_people_pets")
-                        )
+                    if (uiState.settings.peopleGroupingEnabled) {
+                        item(key = "filter_people_pets") {
+                            val clusterCount = uiState.personClusters.size
+                            FilterChip(
+                                selected = showPeoplePetsSheet,
+                                onClick = {
+                                    showPeoplePetsSheet = true
+                                    viewModel.triggerPeopleClusteringIfIdle()
+                                },
+                                label = {
+                                    Text(
+                                        text = if (clusterCount > 0) {
+                                            "People & Pets ($clusterCount)"
+                                        } else {
+                                            stringResource(R.string.people_pets_title)
+                                        },
+                                        style = MaterialTheme.typography.labelMedium,
+                                        maxLines = 1
+                                    )
+                                },
+                                leadingIcon = {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Face,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(15.dp)
+                                    )
+                                },
+                                shape = RoundedCornerShape(999.dp),
+                                colors = FilterChipDefaults.filterChipColors(
+                                    containerColor = MaterialTheme.colorScheme.surfaceContainer,
+                                    selectedContainerColor = MaterialTheme.colorScheme.primaryContainer,
+                                    selectedLabelColor = MaterialTheme.colorScheme.onPrimaryContainer,
+                                    selectedLeadingIconColor = MaterialTheme.colorScheme.primary
+                                ),
+                                border = null,
+                                modifier = Modifier.testTag("filter_chip_people_pets")
+                            )
+                        }
                     }
 
                     // 2. User-created custom collections (long-press to edit)
@@ -1308,7 +1315,8 @@ fun VaultScreen(
 
                 else -> {
                     val isSearching = uiState.searchQuery.isNotBlank()
-                    val showPeopleStrip = uiState.personClusters.isNotEmpty() &&
+                    val showPeopleStrip = uiState.settings.peopleGroupingEnabled &&
+                        uiState.personClusters.isNotEmpty() &&
                         !isSearching &&
                         !uiState.isMultiSelectMode &&
                         (
@@ -1388,7 +1396,10 @@ fun VaultScreen(
                                                 clusterProgress = uiState.peopleClusterProgress,
                                                 horizontalEdgeInset = 0.dp,
                                                 onClusterClick = onPersonClusterClick,
-                                                onSeeAllClick = { showPeoplePetsSheet = true }
+                                                onSeeAllClick = {
+                                                    showPeoplePetsSheet = true
+                                                    viewModel.triggerPeopleClusteringIfIdle()
+                                                }
                                             )
                                         }
                                     }
@@ -1495,7 +1506,10 @@ fun VaultScreen(
                                                 clusterProgress = uiState.peopleClusterProgress,
                                                 horizontalEdgeInset = 4.dp,
                                                 onClusterClick = onPersonClusterClick,
-                                                onSeeAllClick = { showPeoplePetsSheet = true }
+                                                onSeeAllClick = {
+                                                    showPeoplePetsSheet = true
+                                                    viewModel.triggerPeopleClusteringIfIdle()
+                                                }
                                             )
                                         }
                                     }
@@ -1604,7 +1618,10 @@ fun VaultScreen(
                                                 clusterProgress = uiState.peopleClusterProgress,
                                                 horizontalEdgeInset = 12.dp,
                                                 onClusterClick = onPersonClusterClick,
-                                                onSeeAllClick = { showPeoplePetsSheet = true }
+                                                onSeeAllClick = {
+                                                    showPeoplePetsSheet = true
+                                                    viewModel.triggerPeopleClusteringIfIdle()
+                                                }
                                             )
                                         }
                                     }
@@ -1711,7 +1728,10 @@ fun VaultScreen(
                                                 clusterProgress = uiState.peopleClusterProgress,
                                                 horizontalEdgeInset = 0.dp,
                                                 onClusterClick = onPersonClusterClick,
-                                                onSeeAllClick = { showPeoplePetsSheet = true }
+                                                onSeeAllClick = {
+                                                    showPeoplePetsSheet = true
+                                                    viewModel.triggerPeopleClusteringIfIdle()
+                                                }
                                             )
                                         }
                                     }
@@ -1799,7 +1819,13 @@ fun VaultScreen(
         )
     }
 
-    if (showPeoplePetsSheet) {
+    LaunchedEffect(uiState.settings.peopleGroupingEnabled) {
+        if (!uiState.settings.peopleGroupingEnabled && showPeoplePetsSheet) {
+            showPeoplePetsSheet = false
+        }
+    }
+
+    if (showPeoplePetsSheet && uiState.settings.peopleGroupingEnabled) {
         PeoplePetsBottomSheet(
             allClusters = uiState.allPersonClusters,
             clusterProgress = uiState.peopleClusterProgress,
@@ -1809,6 +1835,7 @@ fun VaultScreen(
                 onPersonClusterClick(clusterId)
             },
             onTriggerScan = { viewModel.triggerPeopleClustering() },
+            onStopScan = { viewModel.stopPeopleClustering() },
             onDismiss = { showPeoplePetsSheet = false }
         )
     }

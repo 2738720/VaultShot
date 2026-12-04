@@ -8,6 +8,7 @@ import com.google.mediapipe.tasks.core.BaseOptions
 import com.google.mediapipe.tasks.vision.core.RunningMode
 import com.google.mediapipe.tasks.vision.imageembedder.ImageEmbedder
 import java.io.Closeable
+import java.nio.ByteBuffer
 
 /**
  * On-device MediaPipe ImageEmbedder powered by Google's official `mobilenet_v3_small.tflite`
@@ -17,10 +18,42 @@ import java.io.Closeable
 class MediaPipeFaceEmbedder(private val context: Context) : Closeable {
 
     private var imageEmbedder: ImageEmbedder? = null
+    var lastInitError: String? = null
+        private set
 
-    fun initialize(): Boolean {
-        if (imageEmbedder != null) return true
-        return runCatching {
+    /**
+     * Initializes the on-device MediaPipe [ImageEmbedder].
+     *
+     * Verifies that `mobilenet_v3_small.tflite` exists in `assets/`, attempts direct asset path
+     * loading first, and automatically falls back to loading the asset into a direct [ByteBuffer]
+     * if MediaPipe's asset-path loader fails. Never swallows exceptions silently — returns a
+     * descriptive [Result.failure] so the UI can display a clear error instead of spinning forever.
+     */
+    fun initialize(): Result<Unit> {
+        if (imageEmbedder != null) {
+            lastInitError = null
+            return Result.success(Unit)
+        }
+
+        // Step 1: Verify the model asset is actually packaged and non-empty in assets/
+        val assetBytes: ByteArray = try {
+            context.assets.open(MODEL_ASSET_PATH).use { it.readBytes() }
+        } catch (t: Throwable) {
+            val msg = "Face & pet model ($MODEL_ASSET_PATH) is missing from app assets."
+            Log.e(TAG, "$msg Cause: ${t.message}", t)
+            lastInitError = msg
+            return Result.failure(IllegalStateException(msg, t))
+        }
+
+        if (assetBytes.isEmpty()) {
+            val msg = "Face & pet model ($MODEL_ASSET_PATH) in assets is empty."
+            Log.e(TAG, msg)
+            lastInitError = msg
+            return Result.failure(IllegalStateException(msg))
+        }
+
+        // Step 2: Try loading via MediaPipe's modelAssetPath
+        val assetPathError: Throwable? = try {
             val baseOptions = BaseOptions.builder()
                 .setModelAssetPath(MODEL_ASSET_PATH)
                 .build()
@@ -31,10 +64,40 @@ class MediaPipeFaceEmbedder(private val context: Context) : Closeable {
                 .setQuantize(false)
                 .build()
             imageEmbedder = ImageEmbedder.createFromOptions(context, options)
-            true
-        }.onFailure { err ->
-            Log.e(TAG, "Failed to initialize MediaPipe ImageEmbedder ($MODEL_ASSET_PATH): ${err.message}", err)
-        }.getOrDefault(false)
+            lastInitError = null
+            return Result.success(Unit)
+        } catch (t: Throwable) {
+            Log.w(TAG, "setModelAssetPath failed (${t.javaClass.simpleName}: ${t.message}); retrying with direct ByteBuffer.")
+            t
+        }
+
+        // Step 3: Fallback — load via direct ByteBuffer (handles OEM/APK compression quirks)
+        return try {
+            val directBuffer = ByteBuffer.allocateDirect(assetBytes.size).apply {
+                put(assetBytes)
+                rewind()
+            }
+            val baseOptions = BaseOptions.builder()
+                .setModelAssetBuffer(directBuffer)
+                .build()
+            val options = ImageEmbedder.ImageEmbedderOptions.builder()
+                .setBaseOptions(baseOptions)
+                .setRunningMode(RunningMode.IMAGE)
+                .setL2Normalize(true)
+                .setQuantize(false)
+                .build()
+            imageEmbedder = ImageEmbedder.createFromOptions(context, options)
+            lastInitError = null
+            Result.success(Unit)
+        } catch (t: Throwable) {
+            val reason = t.localizedMessage?.takeIf { it.isNotBlank() }
+                ?: assetPathError?.localizedMessage?.takeIf { it.isNotBlank() }
+                ?: t.javaClass.simpleName
+            val msg = "Could not load on-device face & pet model ($MODEL_ASSET_PATH): $reason"
+            Log.e(TAG, msg, t)
+            lastInitError = msg
+            Result.failure(IllegalStateException(msg, t))
+        }
     }
 
     /**
@@ -73,8 +136,8 @@ class MediaPipeFaceEmbedder(private val context: Context) : Closeable {
             } else {
                 EmbeddingMath.l2Normalize(rawVector)
             }
-        } catch (e: Exception) {
-            Log.w(TAG, "Failed to compute embedding for crop (${cropW}x${cropH}): ${e.message}")
+        } catch (t: Throwable) {
+            Log.w(TAG, "Failed to compute embedding for crop (${cropW}x${cropH}): ${t.message}")
             null
         } finally {
             argbBitmap?.recycle()

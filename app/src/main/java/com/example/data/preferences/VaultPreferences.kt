@@ -149,6 +149,7 @@ data class VaultSettingsState(
     val indexScreenshots: Boolean = true,
     val indexAllPhotos: Boolean = false,
     val indexVideos: Boolean = false,
+    val peopleGroupingEnabled: Boolean = true,
     val lockboxAutoPromptEnabled: Boolean = true,
     val gridLayout: VaultGridLayout = VaultGridLayout.MASONRY_2,
     val groupByDate: Boolean = false,
@@ -217,6 +218,7 @@ class VaultPreferences(private val context: Context) {
         val INDEX_SCREENSHOTS = booleanPreferencesKey("index_screenshots")
         val INDEX_ALL_PHOTOS = booleanPreferencesKey("index_all_photos")
         val INDEX_VIDEOS = booleanPreferencesKey("index_videos")
+        val PEOPLE_GROUPING_ENABLED = booleanPreferencesKey("people_grouping_enabled")
         val LOCKBOX_AUTO_PROMPT = booleanPreferencesKey("lockbox_auto_prompt_enabled")
         val VAULT_GRID_LAYOUT = stringPreferencesKey("vault_grid_layout")
         val GROUP_BY_DATE = booleanPreferencesKey("vault_group_by_date")
@@ -276,6 +278,7 @@ class VaultPreferences(private val context: Context) {
             indexScreenshots = prefs[Keys.INDEX_SCREENSHOTS] ?: true,
             indexAllPhotos = prefs[Keys.INDEX_ALL_PHOTOS] ?: false,
             indexVideos = prefs[Keys.INDEX_VIDEOS] ?: false,
+            peopleGroupingEnabled = prefs[Keys.PEOPLE_GROUPING_ENABLED] ?: true,
             lockboxAutoPromptEnabled = prefs[Keys.LOCKBOX_AUTO_PROMPT] ?: true,
             gridLayout = layout,
             groupByDate = prefs[Keys.GROUP_BY_DATE] ?: false,
@@ -326,6 +329,10 @@ class VaultPreferences(private val context: Context) {
 
     suspend fun setIndexVideos(enabled: Boolean) {
         context.vaultDataStore.edit { it[Keys.INDEX_VIDEOS] = enabled }
+    }
+
+    suspend fun setPeopleGroupingEnabled(enabled: Boolean) {
+        context.vaultDataStore.edit { it[Keys.PEOPLE_GROUPING_ENABLED] = enabled }
     }
 
     suspend fun setLockboxAutoPromptEnabled(enabled: Boolean) {

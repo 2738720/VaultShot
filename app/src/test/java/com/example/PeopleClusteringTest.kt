@@ -9,8 +9,10 @@ import com.example.data.local.MediaPersonCrossRef
 import com.example.data.local.PersonClusterEntity
 import com.example.data.local.ScreenshotEntity
 import com.example.data.local.VaultShotDatabase
+import com.example.data.preferences.VaultPreferences
 import com.example.domain.people.ClusterCandidate
 import com.example.domain.people.EmbeddingMath
+import com.example.domain.people.MediaPipeFaceEmbedder
 import com.example.domain.people.NormalizedFaceBox
 import com.example.domain.search.PeopleSearchQueryParser
 import com.example.domain.search.SemanticSearchRanker
@@ -668,5 +670,82 @@ class PeopleClusteringTest {
         } finally {
             db.close()
         }
+    }
+
+    @Test
+    fun `peopleGroupingEnabled preference defaults to true and toggles cleanly`() = runTest {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val prefs = VaultPreferences(context)
+
+        assertTrue(prefs.settingsFlow.first().peopleGroupingEnabled)
+        prefs.setPeopleGroupingEnabled(false)
+        assertEquals(false, prefs.settingsFlow.first().peopleGroupingEnabled)
+        prefs.setPeopleGroupingEnabled(true)
+        assertEquals(true, prefs.settingsFlow.first().peopleGroupingEnabled)
+    }
+
+    @Test
+    fun `resetAllPeopleScanned resets only non-locked images and preserves Lockbox isolation`() = runTest {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val db = Room.inMemoryDatabaseBuilder(context, VaultShotDatabase::class.java)
+            .allowMainThreadQueries()
+            .build()
+        try {
+            val dao = db.screenshotDao()
+            val now = System.currentTimeMillis()
+            val normalId = dao.upsert(
+                ScreenshotEntity(
+                    contentUri = "file:///normal_scanned.jpg",
+                    displayName = "normal_scanned.jpg",
+                    capturedAtMillis = now,
+                    ocrText = "",
+                    aiSummary = "",
+                    category = "",
+                    tags = "",
+                    isLocked = false,
+                    peopleScanned = true
+                )
+            )
+            val lockedId = dao.upsert(
+                ScreenshotEntity(
+                    contentUri = "file:///locked_scanned.jpg",
+                    displayName = "locked_scanned.jpg",
+                    capturedAtMillis = now + 1000,
+                    ocrText = "",
+                    aiSummary = "",
+                    category = "",
+                    tags = "",
+                    isLocked = true,
+                    peopleScanned = true
+                )
+            )
+
+            assertEquals(0, dao.getUnscannedPeopleCountOnce())
+            dao.resetAllPeopleScanned()
+
+            assertEquals(1, dao.getUnscannedPeopleCountOnce())
+            assertEquals(false, dao.getById(normalId)?.peopleScanned)
+            assertEquals(true, dao.getById(lockedId)?.peopleScanned)
+        } finally {
+            db.close()
+        }
+    }
+
+    @Test
+    fun `mobilenet_v3_small tflite asset exists and embedder surfaces explicit error when native runtime unavailable`() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val bytes = context.assets.open(MediaPipeFaceEmbedder.MODEL_ASSET_PATH).use { it.readBytes() }
+        assertTrue("Expected mobilenet_v3_small.tflite to be bundled in assets", bytes.size > 100_000)
+
+        val embedder = MediaPipeFaceEmbedder(context)
+        val result = embedder.initialize()
+        // On Robolectric JVM without native Android .so, initialize() must never hang or swallow
+        // errors — it must either succeed or fail with a clear, non-blank diagnostic message.
+        if (result.isFailure) {
+            val msg = result.exceptionOrNull()?.message ?: embedder.lastInitError
+            assertNotNull(msg)
+            assertTrue(msg!!.isNotBlank())
+        }
+        embedder.close()
     }
 }

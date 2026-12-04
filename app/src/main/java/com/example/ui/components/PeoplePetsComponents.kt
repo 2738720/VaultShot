@@ -34,9 +34,12 @@ import androidx.compose.material.icons.rounded.People
 import androidx.compose.material.icons.rounded.Person
 import androidx.compose.material.icons.rounded.Pets
 import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.Stop
 import androidx.compose.material.icons.rounded.VisibilityOff
+import androidx.compose.material.icons.rounded.WarningAmber
 import androidx.compose.material3.AssistChip
 import androidx.compose.material3.AssistChipDefaults
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledTonalButton
@@ -45,6 +48,7 @@ import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.InputChip
 import androidx.compose.material3.InputChipDefaults
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Surface
@@ -200,8 +204,8 @@ fun PersonClusterAvatar(
 }
 
 /**
- * Horizontal circular avatar strip displayed at the top of the Vault gallery showing detected
- * People & Pets sorted with named clusters first, then by photo count.
+ * Compact horizontal circular avatar strip displayed right under the filter chips in the Vault
+ * tab, showing the top named/largest detected People & Pets with a "See all" button.
  */
 @Composable
 fun PeoplePetsHorizontalStrip(
@@ -212,10 +216,11 @@ fun PeoplePetsHorizontalStrip(
     onSeeAllClick: () -> Unit,
     modifier: Modifier = Modifier
 ) {
+    val topClusters = remember(clusters) { clusters.take(12) }
     Column(
         modifier = modifier
             .fillMaxWidth()
-            .padding(top = 2.dp, bottom = 8.dp)
+            .padding(top = 2.dp, bottom = 6.dp)
             .testTag("people_pets_horizontal_strip")
     ) {
         Row(
@@ -241,10 +246,30 @@ fun PeoplePetsHorizontalStrip(
                     color = MaterialTheme.colorScheme.onSurface
                 )
                 if (clusterProgress.isRunning) {
-                    CircularProgressIndicator(
-                        strokeWidth = 2.dp,
-                        modifier = Modifier.size(14.dp)
-                    )
+                    Surface(
+                        shape = CircleShape,
+                        color = MaterialTheme.colorScheme.secondaryContainer,
+                        contentColor = MaterialTheme.colorScheme.onSecondaryContainer
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(5.dp)
+                        ) {
+                            CircularProgressIndicator(
+                                strokeWidth = 1.8.dp,
+                                modifier = Modifier.size(11.dp)
+                            )
+                            Text(
+                                text = if (clusterProgress.totalCount > 0) {
+                                    "${clusterProgress.scannedCount}/${clusterProgress.totalCount}"
+                                } else {
+                                    "Scanning"
+                                },
+                                style = MaterialTheme.typography.labelSmall
+                            )
+                        }
+                    }
                 }
             }
 
@@ -264,19 +289,19 @@ fun PeoplePetsHorizontalStrip(
 
         LazyRow(
             contentPadding = PaddingValues(horizontal = horizontalEdgeInset),
-            horizontalArrangement = Arrangement.spacedBy(12.dp),
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
             verticalAlignment = Alignment.Top,
             modifier = Modifier
                 .fillMaxWidth()
                 .testTag("people_pets_avatar_row")
         ) {
             items(
-                items = clusters,
+                items = topClusters,
                 key = { "cluster_strip_${it.cluster.id}" }
             ) { item ->
                 PersonAvatarTile(
                     item = item,
-                    avatarSize = 64.dp,
+                    avatarSize = 58.dp,
                     showCountSubtext = false,
                     onClick = { onClusterClick(item.cluster.id) }
                 )
@@ -348,6 +373,7 @@ fun PeoplePetsBottomSheet(
     unscannedCount: Int,
     onClusterClick: (Long) -> Unit,
     onTriggerScan: () -> Unit,
+    onStopScan: () -> Unit,
     onDismiss: () -> Unit
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
@@ -383,7 +409,7 @@ fun PeoplePetsBottomSheet(
                 .navigationBarsPadding()
                 .padding(bottom = 20.dp)
         ) {
-            // Sheet Header
+            // Sheet Header with Scan Now / Stop action
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -399,34 +425,59 @@ fun PeoplePetsBottomSheet(
                     )
                     val subtitle = when {
                         clusterProgress.isRunning && clusterProgress.totalCount > 0 ->
-                            "Scanning photos on-device (${clusterProgress.scannedCount}/${clusterProgress.totalCount})…"
+                            "Scanned ${clusterProgress.scannedCount} of ${clusterProgress.totalCount} photos"
                         clusterProgress.isRunning ->
-                            "Scanning photos for faces & pets on-device…"
+                            "Starting face & pet scan…"
+                        !clusterProgress.errorMessage.isNullOrBlank() ->
+                            stringResource(R.string.people_scan_error_title)
                         visibleClusters.isEmpty() ->
                             stringResource(R.string.people_on_device_subtitle)
                         else ->
-                            "${visibleClusters.size} group${if (visibleClusters.size == 1) "" else "s"} • 100% on-device"
+                            "${visibleClusters.size} group${if (visibleClusters.size == 1) "" else "s"} • Tap an avatar to view or name"
                     }
                     Text(
                         text = subtitle,
                         style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        color = if (!clusterProgress.errorMessage.isNullOrBlank() && !clusterProgress.isRunning) {
+                            MaterialTheme.colorScheme.error
+                        } else {
+                            MaterialTheme.colorScheme.onSurfaceVariant
+                        },
                         maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.testTag("people_sheet_status_subtitle")
                     )
                 }
 
+                Spacer(Modifier.width(10.dp))
+
                 if (clusterProgress.isRunning) {
-                    CircularProgressIndicator(
-                        strokeWidth = 2.5.dp,
+                    FilledTonalButton(
+                        onClick = onStopScan,
+                        colors = ButtonDefaults.filledTonalButtonColors(
+                            containerColor = MaterialTheme.colorScheme.errorContainer,
+                            contentColor = MaterialTheme.colorScheme.onErrorContainer
+                        ),
+                        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
                         modifier = Modifier
-                            .padding(start = 12.dp)
-                            .size(22.dp)
-                    )
-                } else if (unscannedCount > 0) {
+                            .defaultMinSize(minHeight = 48.dp)
+                            .testTag("people_sheet_stop_button")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Stop,
+                            contentDescription = null,
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Spacer(Modifier.width(6.dp))
+                        Text(
+                            text = stringResource(R.string.people_stop_scan_action),
+                            style = MaterialTheme.typography.labelMedium
+                        )
+                    }
+                } else {
                     FilledTonalButton(
                         onClick = onTriggerScan,
-                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
                         modifier = Modifier
                             .defaultMinSize(minHeight = 48.dp)
                             .testTag("people_sheet_scan_button")
@@ -438,14 +489,106 @@ fun PeoplePetsBottomSheet(
                         )
                         Spacer(Modifier.width(6.dp))
                         Text(
-                            text = stringResource(R.string.people_scan_action),
+                            text = stringResource(R.string.people_scan_now_action),
                             style = MaterialTheme.typography.labelMedium
                         )
                     }
                 }
             }
 
-            Spacer(Modifier.height(10.dp))
+            // Live scan progress bar (appears immediately while scanning; avatars still render below)
+            if (clusterProgress.isRunning) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 20.dp, vertical = 8.dp)
+                        .testTag("people_sheet_live_progress"),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    if (clusterProgress.totalCount > 0) {
+                        val fraction = (clusterProgress.scannedCount.toFloat() / clusterProgress.totalCount.toFloat())
+                            .coerceIn(0f, 1f)
+                        LinearProgressIndicator(
+                            progress = { fraction },
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(6.dp)
+                                .clip(RoundedCornerShape(999.dp))
+                        )
+                    } else {
+                        LinearProgressIndicator(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(6.dp)
+                                .clip(RoundedCornerShape(999.dp))
+                        )
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = if (clusterProgress.totalCount > 0) {
+                                "Scanned ${clusterProgress.scannedCount} of ${clusterProgress.totalCount} photos"
+                            } else {
+                                "Preparing on-device face & pet scanner…"
+                            },
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        if (visibleClusters.isNotEmpty()) {
+                            Text(
+                                text = "${visibleClusters.size} found",
+                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                                color = MaterialTheme.colorScheme.primary
+                            )
+                        }
+                    }
+                }
+            } else if (!clusterProgress.errorMessage.isNullOrBlank()) {
+                // Clear error card instead of silent infinite spinner
+                Surface(
+                    shape = RoundedCornerShape(16.dp),
+                    color = MaterialTheme.colorScheme.errorContainer,
+                    contentColor = MaterialTheme.colorScheme.onErrorContainer,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 20.dp, vertical = 8.dp)
+                        .testTag("people_sheet_error_card")
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(14.dp),
+                        verticalAlignment = Alignment.Top,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.WarningAmber,
+                            contentDescription = null,
+                            modifier = Modifier
+                                .padding(top = 2.dp)
+                                .size(20.dp)
+                        )
+                        Column(
+                            modifier = Modifier.weight(1f),
+                            verticalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            Text(
+                                text = stringResource(R.string.people_scan_error_title),
+                                style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold)
+                            )
+                            Text(
+                                text = clusterProgress.errorMessage,
+                                style = MaterialTheme.typography.bodySmall
+                            )
+                        }
+                    }
+                }
+            }
+
+            Spacer(Modifier.height(8.dp))
 
             // Filter Pills inside sheet
             LazyRow(
@@ -634,7 +777,7 @@ private fun PeoplePetsEmptyState(
             color = MaterialTheme.colorScheme.onSurfaceVariant,
             textAlign = TextAlign.Center
         )
-        if (!isScanning && hasUnscannedPhotos && filter != PeopleSheetFilter.HIDDEN) {
+        if (!isScanning && filter != PeopleSheetFilter.HIDDEN) {
             Spacer(Modifier.height(4.dp))
             FilledTonalButton(
                 onClick = onTriggerScan,

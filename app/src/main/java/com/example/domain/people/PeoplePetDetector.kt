@@ -37,6 +37,11 @@ data class DetectedSubject(
     val confidence: Float
 )
 
+data class DetectionOutcome(
+    val subjects: List<DetectedSubject> = emptyList(),
+    val mlKitError: String? = null
+)
+
 /**
  * On-device ML Kit detector for human faces (ML Kit Face Detection) and pets
  * (ML Kit Object Detection combined with ML Kit Image Labeling).
@@ -45,7 +50,7 @@ class PeoplePetDetector(private val context: Context) : Closeable {
 
     private val faceDetector: FaceDetector by lazy {
         val options = FaceDetectorOptions.Builder()
-            .setPerformanceMode(FaceDetectorOptions.PERFORMANCE_MODE_ACCURATE)
+            .setPerformanceMode(FaceDetectorOptions.PERFORMANCE_MODE_FAST)
             .setLandmarkMode(FaceDetectorOptions.LANDMARK_MODE_NONE)
             .setContourMode(FaceDetectorOptions.CONTOUR_MODE_NONE)
             .setClassificationMode(FaceDetectorOptions.CLASSIFICATION_MODE_NONE)
@@ -133,22 +138,29 @@ class PeoplePetDetector(private val context: Context) : Closeable {
     /**
      * Detects human faces via ML Kit Face Detection and pets via ML Kit Object Detection
      * verified with ML Kit Image Labeling.
+     *
+     * Surfaces any ML Kit face detection error in [DetectionOutcome.mlKitError] so the caller
+     * can report real failures instead of silently marking photos scanned with 0 detections.
      */
     suspend fun detect(
         bitmap: Bitmap,
         existingVisualLabels: List<String> = emptyList()
-    ): List<DetectedSubject> = withContext(Dispatchers.Default) {
+    ): DetectionOutcome = withContext(Dispatchers.Default) {
         val width = bitmap.width
         val height = bitmap.height
         if (width < MIN_IMAGE_SIDE_PX || height < MIN_IMAGE_SIDE_PX) {
-            return@withContext emptyList()
+            return@withContext DetectionOutcome()
         }
 
         val inputImage = InputImage.fromBitmap(bitmap, 0)
         val subjects = mutableListOf<DetectedSubject>()
 
         // 1. Human face detection (ML Kit Face Detection)
-        val faces = detectFaces(inputImage)
+        val faceResult = detectFaces(inputImage)
+        val faceError = faceResult.exceptionOrNull()?.let { err ->
+            err.localizedMessage?.takeIf { it.isNotBlank() } ?: err.javaClass.simpleName
+        }
+        val faces = faceResult.getOrDefault(emptyList())
         val faceBoxes = mutableListOf<NormalizedFaceBox>()
         for (face in faces) {
             val rect = face.boundingBox
@@ -232,19 +244,27 @@ class PeoplePetDetector(private val context: Context) : Closeable {
         }
 
         // Largest/clearest subjects first so primary faces claim clusters cleanly
-        subjects.sortedByDescending { it.box.area }
+        DetectionOutcome(
+            subjects = subjects.sortedByDescending { it.box.area },
+            mlKitError = faceError
+        )
     }
 
-    private suspend fun detectFaces(inputImage: InputImage): List<Face> {
+    private suspend fun detectFaces(inputImage: InputImage): Result<List<Face>> {
         return suspendCancellableCoroutine { continuation ->
-            faceDetector.process(inputImage)
-                .addOnSuccessListener { faces ->
-                    if (continuation.isActive) continuation.resume(faces)
-                }
-                .addOnFailureListener { err ->
-                    Log.w(TAG, "ML Kit Face Detection failed: ${err.message}")
-                    if (continuation.isActive) continuation.resume(emptyList())
-                }
+            try {
+                faceDetector.process(inputImage)
+                    .addOnSuccessListener { faces ->
+                        if (continuation.isActive) continuation.resume(Result.success(faces))
+                    }
+                    .addOnFailureListener { err ->
+                        Log.w(TAG, "ML Kit Face Detection failed: ${err.message}", err)
+                        if (continuation.isActive) continuation.resume(Result.failure(err))
+                    }
+            } catch (t: Throwable) {
+                Log.e(TAG, "ML Kit Face Detection threw synchronously: ${t.message}", t)
+                if (continuation.isActive) continuation.resume(Result.failure(t))
+            }
         }
     }
 

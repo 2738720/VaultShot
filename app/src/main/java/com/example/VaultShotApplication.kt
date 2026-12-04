@@ -85,7 +85,7 @@ class VaultShotApplication : Application() {
             )
             PeopleClusterWorker.schedulePeriodic(
                 context = this@VaultShotApplication,
-                enabled = setupCompleted && settings.autoIndexEnabled,
+                enabled = setupCompleted && settings.autoIndexEnabled && settings.peopleGroupingEnabled,
                 repeatIntervalMinutes = settings.indexFrequency.minutes,
                 requiresCharging = settings.chargeOnlyIndexing,
                 requiresBatteryNotLow = settings.pauseOnLowBattery
@@ -95,7 +95,9 @@ class VaultShotApplication : Application() {
             container.repository.pruneFalseHeuristicDeadlines()
             if (setupCompleted) {
                 container.repository.syncNewMediaInstant()
-                if (container.database.screenshotDao().getUnscannedPeopleCountOnce() > 0) {
+                if (settings.peopleGroupingEnabled &&
+                    container.database.screenshotDao().getUnscannedPeopleCountOnce() > 0
+                ) {
                     PeopleClusterWorker.enqueueImmediate(this@VaultShotApplication)
                 }
             }

@@ -82,4 +82,10 @@
     <string name="people_search_remove_chip_desc">Remove %1$s from search</string>
     <string name="people_search_suggestions_label">Search by people &amp; pets</string>
     <string name="people_search_together_badge">Together</string>
+    <string name="settings_people_grouping_title">People &amp; Pets Grouping</string>
+    <string name="settings_people_grouping_subtitle">Automatically group faces and pets on-device</string>
+    <string name="people_scan_now_action">Scan Now</string>
+    <string name="people_stop_scan_action">Stop</string>
+    <string name="people_retry_scan_action">Retry Scan</string>
+    <string name="people_scan_error_title">Face &amp; pet scan failed</string>
 </resources>

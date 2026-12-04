@@ -309,7 +309,7 @@ class ScreenshotRepository(
             }
 
             dao.insertAllIgnore(entities)
-            if (entities.any { !it.isVideo }) {
+            if (entities.any { !it.isVideo } && preferences.settingsFlow.first().peopleGroupingEnabled) {
                 PeopleClusterWorker.enqueueImmediate(context)
             }
             VaultShotWidgetUpdater.requestRefreshAll(context)
@@ -1138,7 +1138,12 @@ class ScreenshotRepository(
         val trimmed = query.trim()
         if (trimmed.isEmpty()) return@withContext allActive
 
-        val namedClusters = personClusterDao.getNamedVisibleClustersOnce()
+        val peopleGroupingEnabled = preferences.settingsFlow.first().peopleGroupingEnabled
+        val namedClusters = if (peopleGroupingEnabled) {
+            personClusterDao.getNamedVisibleClustersOnce()
+        } else {
+            emptyList()
+        }
         val parsed = PeopleSearchQueryParser.parse(trimmed, namedClusters)
 
         if (parsed.hasMatchedPeople) {
@@ -1191,7 +1196,12 @@ class ScreenshotRepository(
         val trimmed = query.trim()
         if (trimmed.isEmpty()) return@withContext AiSearchExpansionResult()
 
-        val namedClusters = personClusterDao.getNamedVisibleClustersOnce()
+        val peopleGroupingEnabled = preferences.settingsFlow.first().peopleGroupingEnabled
+        val namedClusters = if (peopleGroupingEnabled) {
+            personClusterDao.getNamedVisibleClustersOnce()
+        } else {
+            emptyList()
+        }
         val parsed = PeopleSearchQueryParser.parse(trimmed, namedClusters)
 
         val allowedMediaIds: Set<Long>? = if (parsed.hasMatchedPeople) {
@@ -1273,14 +1283,46 @@ class ScreenshotRepository(
      */
     fun enqueueBackgroundScan(replaceExisting: Boolean = false) {
         MediaIndexWorker.enqueueImmediate(context, replaceExisting = replaceExisting)
-        PeopleClusterWorker.enqueueImmediate(context)
+        appScope.launch {
+            if (preferences.settingsFlow.first().peopleGroupingEnabled) {
+                PeopleClusterWorker.enqueueImmediate(context)
+            }
+        }
     }
 
     /**
-     * Enqueues an immediate on-device People & Pets clustering scan for unscanned non-Lockbox photos.
+     * Enqueues an immediate, unconstrained on-device People & Pets clustering scan if enabled.
      */
     fun enqueuePeopleClustering(replaceExisting: Boolean = false) {
-        PeopleClusterWorker.enqueueImmediate(context, replaceExisting = replaceExisting)
+        appScope.launch {
+            if (preferences.settingsFlow.first().peopleGroupingEnabled) {
+                PeopleClusterWorker.enqueueImmediate(context, replaceExisting = replaceExisting)
+            }
+        }
+    }
+
+    /**
+     * User-initiated "Scan Now" action inside People & Pets. Replaces any stuck or failed worker
+     * immediately with zero constraints. If all photos were previously marked scanned while 0
+     * groups exist, resets scanned flags so a clean full pass can run.
+     */
+    suspend fun triggerManualPeopleScan(): Boolean = withContext(Dispatchers.IO) {
+        if (!preferences.settingsFlow.first().peopleGroupingEnabled) {
+            return@withContext false
+        }
+        val unscanned = dao.getUnscannedPeopleCountOnce()
+        if (unscanned == 0 && personClusterDao.getAllClustersOnce().isEmpty()) {
+            dao.resetAllPeopleScanned()
+        }
+        PeopleClusterWorker.enqueueImmediate(context, replaceExisting = true)
+        true
+    }
+
+    /**
+     * Stops an active immediate People & Pets clustering scan cleanly.
+     */
+    fun cancelPeopleClustering() {
+        PeopleClusterWorker.cancel(context)
     }
 
     /**
@@ -2602,7 +2644,7 @@ class ScreenshotRepository(
             )
         )
         lockboxStorage.deleteLockboxFile(lockedPath)
-        if (!current.isVideo) {
+        if (!current.isVideo && preferences.settingsFlow.first().peopleGroupingEnabled) {
             PeopleClusterWorker.enqueueImmediate(context)
         }
         VaultShotWidgetUpdater.requestRefreshAll(context)
@@ -2651,6 +2693,18 @@ class ScreenshotRepository(
         preferences.setIndexVideos(enabled)
     }
 
+    suspend fun updatePeopleGroupingEnabled(enabled: Boolean) {
+        preferences.setPeopleGroupingEnabled(enabled)
+        if (!enabled) {
+            PeopleClusterWorker.cancelAll(context)
+        } else {
+            reschedulePeriodicWork()
+            if (dao.getUnscannedPeopleCountOnce() > 0) {
+                PeopleClusterWorker.enqueueImmediate(context)
+            }
+        }
+    }
+
     suspend fun updateLockboxAutoPrompt(enabled: Boolean) {
         preferences.setLockboxAutoPromptEnabled(enabled)
     }
@@ -2674,7 +2728,9 @@ class ScreenshotRepository(
         )
         PeopleClusterWorker.schedulePeriodic(
             context = context,
-            enabled = current.hasCompletedInitialSetup && current.autoIndexEnabled,
+            enabled = current.hasCompletedInitialSetup &&
+                current.autoIndexEnabled &&
+                current.peopleGroupingEnabled,
             repeatIntervalMinutes = current.indexFrequency.minutes,
             requiresCharging = current.chargeOnlyIndexing,
             requiresBatteryNotLow = current.pauseOnLowBattery

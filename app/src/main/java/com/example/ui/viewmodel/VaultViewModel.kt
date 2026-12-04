@@ -373,7 +373,9 @@ class VaultViewModel(
 
         val validSelection = flags.selectedIds.filter { it in activeIdSet }
 
-        val matchedSearchPeople = if (query.isBlank() || peopleBundle.visibleClusters.isEmpty()) {
+        val matchedSearchPeople = if (
+            !settings.peopleGroupingEnabled || query.isBlank() || peopleBundle.visibleClusters.isEmpty()
+        ) {
             emptyList()
         } else {
             val parsed = PeopleSearchQueryParser.parse(
@@ -469,10 +471,14 @@ class VaultViewModel(
 
         // Keep local FTS & People/Pets matching instant and offline while typing; only check
         // for low-result (< 3) Cloud AI expansion when non-name keywords remain.
-        val parsedForExpand = PeopleSearchQueryParser.parse(
-            rawQuery = trimmed,
-            namedClusters = uiState.value.personClusters.map { it.cluster }
-        )
+        val parsedForExpand = if (uiState.value.settings.peopleGroupingEnabled) {
+            PeopleSearchQueryParser.parse(
+                rawQuery = trimmed,
+                namedClusters = uiState.value.personClusters.map { it.cluster }
+            )
+        } else {
+            com.example.domain.search.ParsedPeopleSearchQuery(remainingQuery = trimmed)
+        }
         val effectiveKeywordQuery = if (parsedForExpand.hasMatchedPeople) {
             parsedForExpand.remainingQuery.trim()
         } else {
@@ -534,10 +540,14 @@ class VaultViewModel(
         trimmedQuery: String,
         precomputedDirectMatches: List<ScreenshotEntity>?
     ) {
-        val parsed = PeopleSearchQueryParser.parse(
-            rawQuery = trimmedQuery,
-            namedClusters = uiState.value.personClusters.map { it.cluster }
-        )
+        val parsed = if (uiState.value.settings.peopleGroupingEnabled) {
+            PeopleSearchQueryParser.parse(
+                rawQuery = trimmedQuery,
+                namedClusters = uiState.value.personClusters.map { it.cluster }
+            )
+        } else {
+            com.example.domain.search.ParsedPeopleSearchQuery(remainingQuery = trimmedQuery)
+        }
         if (parsed.hasMatchedPeople && parsed.remainingQuery.isBlank()) {
             // Pure People/Pets searches are answered strictly offline via Room intersection.
             aiSearchExpansionJob?.cancel()
@@ -937,7 +947,23 @@ class VaultViewModel(
     }
 
     fun triggerPeopleClustering() {
-        repository.enqueuePeopleClustering(replaceExisting = false)
+        viewModelScope.launch {
+            repository.triggerManualPeopleScan()
+        }
+    }
+
+    fun triggerPeopleClusteringIfIdle() {
+        val state = uiState.value
+        if (!state.settings.peopleGroupingEnabled) return
+        if (state.peopleClusterProgress.isRunning) return
+        if (state.peopleClusterProgress.errorMessage != null) return
+        if (state.unscannedPeopleCount > 0) {
+            repository.enqueuePeopleClustering(replaceExisting = false)
+        }
+    }
+
+    fun stopPeopleClustering() {
+        repository.cancelPeopleClustering()
     }
 
     companion object {

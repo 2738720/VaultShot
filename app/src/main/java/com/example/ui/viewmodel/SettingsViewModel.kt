@@ -315,6 +315,15 @@ class SettingsViewModel(
         }
     }
 
+    fun setPeopleGroupingEnabled(enabled: Boolean) {
+        viewModelScope.launch {
+            repository.updatePeopleGroupingEnabled(enabled)
+            if (!enabled) {
+                snackbarMessage.value = "People & Pets grouping turned off"
+            }
+        }
+    }
+
     fun setLockboxAutoPrompt(enabled: Boolean) {
         viewModelScope.launch {
             repository.updateLockboxAutoPrompt(enabled)

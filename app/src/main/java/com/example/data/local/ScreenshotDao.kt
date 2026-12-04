@@ -254,6 +254,9 @@ interface ScreenshotDao {
     @Query("UPDATE screenshots SET people_scanned = 0 WHERE id = :id")
     suspend fun resetPeopleScanned(id: Long)
 
+    @Query("UPDATE screenshots SET people_scanned = 0 WHERE is_locked = 0 AND media_type = 'IMAGE'")
+    suspend fun resetAllPeopleScanned()
+
     @Query(
         """
         UPDATE screenshots

@@ -41,6 +41,7 @@ import androidx.compose.material.icons.rounded.BatterySaver
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.DarkMode
 import androidx.compose.material.icons.rounded.DocumentScanner
+import androidx.compose.material.icons.rounded.Face
 import androidx.compose.material.icons.rounded.FolderOpen
 import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.Pause
@@ -266,6 +267,15 @@ fun SettingsScreen(
                         icon = Icons.Rounded.Archive,
                         onClick = onOpenArchived,
                         testTag = "settings_archived_row"
+                    )
+                    SettingsListDivider()
+                    SettingsSwitchRow(
+                        title = stringResource(R.string.settings_people_grouping_title),
+                        subtitle = stringResource(R.string.settings_people_grouping_subtitle),
+                        icon = Icons.Rounded.Face,
+                        checked = uiState.settings.peopleGroupingEnabled,
+                        onCheckedChange = { viewModel.setPeopleGroupingEnabled(it) },
+                        testTag = "switch_people_grouping"
                     )
                 }
 
