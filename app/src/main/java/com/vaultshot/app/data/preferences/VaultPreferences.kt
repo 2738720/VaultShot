@@ -10,6 +10,8 @@ import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.core.stringSetPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
+import com.vaultshot.app.data.local.ScreenshotEntity
+import com.vaultshot.app.domain.media.DeviceMediaFolder
 import java.security.SecureRandom
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.first
@@ -287,6 +289,12 @@ enum class CloudBackupFrequency(val minutes: Long, val label: String) {
     WEEKLY(10080L, "Weekly")
 }
 
+data class FolderSelectionUpdate(
+    val galleryBucketIds: Set<String>,
+    val galleryFolderNames: Set<String>,
+    val aiAnalyzedBucketIds: Set<String>
+)
+
 data class VaultSettingsState(
     val hasCompletedInitialSetup: Boolean = false,
     val indexScreenshots: Boolean = true,
@@ -311,6 +319,8 @@ data class VaultSettingsState(
     val useMonitoredFolders: Boolean = false,
     val monitoredBucketIds: Set<String> = emptySet(),
     val monitoredFolderNames: Set<String> = emptySet(),
+    val useAiAnalyzedFolders: Boolean = false,
+    val aiAnalyzedBucketIds: Set<String> = emptySet(),
     val autoCheckUpdates: Boolean = true,
     val skippedUpdateVersion: String = "",
     val aiProviderMode: AiProviderMode = AiProviderMode.OFFLINE_ONLY,
@@ -373,6 +383,81 @@ data class VaultSettingsState(
                 AiProviderMode.OFFLINE_ONLY -> ""
             }
         }
+
+    fun isShownInGallery(item: ScreenshotEntity): Boolean {
+        if (item.isLocked) return false
+        if (!useMonitoredFolders) return true
+        if (monitoredBucketIds.isEmpty()) return false
+        return item.bucketId == null || item.bucketId in monitoredBucketIds
+    }
+
+    fun isEligibleForAiIndexing(item: ScreenshotEntity): Boolean {
+        if (item.isLocked || item.isArchived || item.isTrashed) return false
+        if (!isShownInGallery(item)) return false
+        if (item.isVideo && !indexVideos) return false
+        if (!useAiAnalyzedFolders) return true
+        if (aiAnalyzedBucketIds.isEmpty()) return false
+        return item.bucketId == null || item.bucketId in aiAnalyzedBucketIds
+    }
+
+    fun resolveGalleryBucketIds(folders: List<DeviceMediaFolder>): Set<String> {
+        return when {
+            useMonitoredFolders -> monitoredBucketIds
+            indexAllPhotos -> folders.map { it.bucketId }.toSet()
+            indexScreenshots -> folders.filter { it.isScreenshotsFolder }.map { it.bucketId }.toSet()
+            else -> emptySet()
+        }
+    }
+
+    fun resolveAiAnalyzedBucketIds(folders: List<DeviceMediaFolder>): Set<String> {
+        val galleryIds = resolveGalleryBucketIds(folders)
+        return if (useAiAnalyzedFolders) {
+            aiAnalyzedBucketIds.intersect(galleryIds)
+        } else {
+            galleryIds
+        }
+    }
+
+    fun computeUpdatedFolderSelection(
+        folders: List<DeviceMediaFolder>,
+        targetBucketId: String,
+        showInGallery: Boolean? = null,
+        aiAnalyze: Boolean? = null
+    ): FolderSelectionUpdate {
+        val currentGalleryIds = resolveGalleryBucketIds(folders)
+        val currentAiIds = resolveAiAnalyzedBucketIds(folders)
+        var nextGalleryIds = currentGalleryIds
+        var nextAiIds = currentAiIds
+
+        if (showInGallery != null) {
+            if (showInGallery) {
+                nextGalleryIds = nextGalleryIds + targetBucketId
+            } else {
+                nextGalleryIds = nextGalleryIds - targetBucketId
+                // Enforce dependency: turning Show in Gallery OFF automatically turns AI Analyze OFF
+                nextAiIds = nextAiIds - targetBucketId
+            }
+        }
+        if (aiAnalyze != null) {
+            if (aiAnalyze) {
+                // Enforce dependency: turning AI Analyze ON automatically turns Show in Gallery ON
+                nextGalleryIds = nextGalleryIds + targetBucketId
+                nextAiIds = nextAiIds + targetBucketId
+            } else {
+                nextAiIds = nextAiIds - targetBucketId
+            }
+        }
+        nextAiIds = nextAiIds.intersect(nextGalleryIds)
+        val nextFolderNames = folders
+            .filter { it.bucketId in nextGalleryIds }
+            .map { it.displayName }
+            .toSet()
+        return FolderSelectionUpdate(
+            galleryBucketIds = nextGalleryIds,
+            galleryFolderNames = nextFolderNames,
+            aiAnalyzedBucketIds = nextAiIds
+        )
+    }
 }
 
 class VaultPreferences(private val context: Context) {
@@ -401,6 +486,8 @@ class VaultPreferences(private val context: Context) {
         val USE_MONITORED_FOLDERS = booleanPreferencesKey("use_monitored_folders")
         val MONITORED_BUCKET_IDS = stringSetPreferencesKey("monitored_bucket_ids")
         val MONITORED_FOLDER_NAMES = stringSetPreferencesKey("monitored_folder_names")
+        val USE_AI_ANALYZED_FOLDERS = booleanPreferencesKey("use_ai_analyzed_folders")
+        val AI_ANALYZED_BUCKET_IDS = stringSetPreferencesKey("ai_analyzed_bucket_ids")
         val AUTO_CHECK_UPDATES = booleanPreferencesKey("auto_check_updates")
         val SKIPPED_UPDATE_VERSION = stringPreferencesKey("skipped_update_version")
 
@@ -486,6 +573,8 @@ class VaultPreferences(private val context: Context) {
             useMonitoredFolders = prefs[Keys.USE_MONITORED_FOLDERS] ?: false,
             monitoredBucketIds = prefs[Keys.MONITORED_BUCKET_IDS] ?: emptySet(),
             monitoredFolderNames = prefs[Keys.MONITORED_FOLDER_NAMES] ?: emptySet(),
+            useAiAnalyzedFolders = prefs[Keys.USE_AI_ANALYZED_FOLDERS] ?: false,
+            aiAnalyzedBucketIds = prefs[Keys.AI_ANALYZED_BUCKET_IDS] ?: emptySet(),
             autoCheckUpdates = prefs[Keys.AUTO_CHECK_UPDATES] ?: true,
             skippedUpdateVersion = prefs[Keys.SKIPPED_UPDATE_VERSION] ?: "",
             aiProviderMode = aiMode,
@@ -527,7 +616,14 @@ class VaultPreferences(private val context: Context) {
     }
 
     suspend fun setIndexAllPhotos(enabled: Boolean) {
-        context.vaultDataStore.edit { it[Keys.INDEX_ALL_PHOTOS] = enabled }
+        context.vaultDataStore.edit { prefs ->
+            prefs[Keys.INDEX_ALL_PHOTOS] = enabled
+            if (enabled) {
+                prefs[Keys.USE_MONITORED_FOLDERS] = false
+                prefs[Keys.MONITORED_BUCKET_IDS] = emptySet()
+                prefs[Keys.MONITORED_FOLDER_NAMES] = emptySet()
+            }
+        }
     }
 
     suspend fun setIndexVideos(enabled: Boolean) {
@@ -607,6 +703,34 @@ class VaultPreferences(private val context: Context) {
             prefs[Keys.USE_MONITORED_FOLDERS] = useCustomFilter
             prefs[Keys.MONITORED_BUCKET_IDS] = bucketIds
             prefs[Keys.MONITORED_FOLDER_NAMES] = folderNames
+            if (!useCustomFilter) {
+                prefs[Keys.USE_AI_ANALYZED_FOLDERS] = false
+                prefs[Keys.AI_ANALYZED_BUCKET_IDS] = emptySet()
+            } else if (prefs[Keys.USE_AI_ANALYZED_FOLDERS] == true) {
+                val existingAiIds = prefs[Keys.AI_ANALYZED_BUCKET_IDS] ?: emptySet()
+                prefs[Keys.AI_ANALYZED_BUCKET_IDS] = existingAiIds.intersect(bucketIds)
+            }
+        }
+    }
+
+    suspend fun setFoldersAndAiAnalysis(
+        useCustomGalleryFilter: Boolean,
+        galleryBucketIds: Set<String>,
+        galleryFolderNames: Set<String>,
+        useCustomAiFilter: Boolean,
+        aiAnalyzedBucketIds: Set<String>
+    ) {
+        val enforcedAiBucketIds = if (useCustomGalleryFilter) {
+            aiAnalyzedBucketIds.intersect(galleryBucketIds)
+        } else {
+            aiAnalyzedBucketIds
+        }
+        context.vaultDataStore.edit { prefs ->
+            prefs[Keys.USE_MONITORED_FOLDERS] = useCustomGalleryFilter
+            prefs[Keys.MONITORED_BUCKET_IDS] = galleryBucketIds
+            prefs[Keys.MONITORED_FOLDER_NAMES] = galleryFolderNames
+            prefs[Keys.USE_AI_ANALYZED_FOLDERS] = useCustomAiFilter
+            prefs[Keys.AI_ANALYZED_BUCKET_IDS] = enforcedAiBucketIds
         }
     }
 

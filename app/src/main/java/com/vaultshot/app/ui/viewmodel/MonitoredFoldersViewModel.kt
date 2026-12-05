@@ -17,6 +17,8 @@ import kotlinx.coroutines.launch
 data class MonitoredFoldersUiState(
     val folders: List<DeviceMediaFolder> = emptyList(),
     val selectedBucketIds: Set<String> = emptySet(),
+    val aiAnalyzedBucketIds: Set<String> = emptySet(),
+    val analyzeVideos: Boolean = false,
     val useCustomFilter: Boolean = false,
     val isLoading: Boolean = true,
     val hasMediaPermission: Boolean = false,
@@ -25,6 +27,9 @@ data class MonitoredFoldersUiState(
 ) {
     val selectedCount: Int
         get() = folders.count { it.bucketId in selectedBucketIds }
+
+    val aiAnalyzedCount: Int
+        get() = folders.count { it.bucketId in aiAnalyzedBucketIds && it.bucketId in selectedBucketIds }
 
     val selectedTotalItems: Int
         get() = folders.filter { it.bucketId in selectedBucketIds }.sumOf { it.itemCount }
@@ -51,7 +56,8 @@ class MonitoredFoldersViewModel(
         permissionRefreshTrigger,
         snackbarMessage
     ) { folderList, settings, loading, _, message ->
-        val effectiveSelected = resolveEffectiveSelection(folderList, settings)
+        val effectiveSelected = settings.resolveGalleryBucketIds(folderList)
+        val effectiveAiSelected = settings.resolveAiAnalyzedBucketIds(folderList)
         val screenshotBucketIds = folderList
             .filter { it.isScreenshotsFolder }
             .mapTo(HashSet()) { it.bucketId }
@@ -62,6 +68,8 @@ class MonitoredFoldersViewModel(
         MonitoredFoldersUiState(
             folders = folderList,
             selectedBucketIds = effectiveSelected,
+            aiAnalyzedBucketIds = effectiveAiSelected,
+            analyzeVideos = settings.indexVideos,
             useCustomFilter = settings.useMonitoredFolders,
             isLoading = loading,
             hasMediaPermission = repository.hasMediaPermission() || repository.hasVideoPermission(),
@@ -75,22 +83,6 @@ class MonitoredFoldersViewModel(
             hasMediaPermission = repository.hasMediaPermission() || repository.hasVideoPermission()
         )
     )
-
-    private fun resolveEffectiveSelection(
-        folderList: List<DeviceMediaFolder>,
-        settings: VaultSettingsState
-    ): Set<String> {
-        if (settings.useMonitoredFolders) {
-            return settings.monitoredBucketIds
-        }
-        return when {
-            settings.indexAllPhotos -> folderList.mapTo(HashSet()) { it.bucketId }
-            settings.indexScreenshots -> folderList
-                .filter { it.isScreenshotsFolder }
-                .mapTo(HashSet()) { it.bucketId }
-            else -> emptySet()
-        }
-    }
 
     fun loadFolders() {
         viewModelScope.launch {
@@ -108,25 +100,54 @@ class MonitoredFoldersViewModel(
         }
     }
 
+    fun setAnalyzeVideos(enabled: Boolean) {
+        viewModelScope.launch {
+            repository.updateIndexVideos(enabled)
+            hasPendingScan = true
+        }
+    }
+
     fun toggleFolder(folder: DeviceMediaFolder, enabled: Boolean) {
+        toggleFolderShowInGallery(folder, enabled)
+    }
+
+    fun toggleFolderShowInGallery(folder: DeviceMediaFolder, enabled: Boolean) {
         viewModelScope.launch {
             val currentFolders = folders.value
             val currentSettings = repository.settings.first()
-            val currentSelected = resolveEffectiveSelection(currentFolders, currentSettings).toMutableSet()
-            if (enabled) {
-                currentSelected.add(folder.bucketId)
-            } else {
-                currentSelected.remove(folder.bucketId)
-            }
-            val names = currentFolders
-                .filter { it.bucketId in currentSelected }
-                .mapTo(LinkedHashSet()) { it.displayName }
-
+            val updated = currentSettings.computeUpdatedFolderSelection(
+                folders = currentFolders,
+                targetBucketId = folder.bucketId,
+                showInGallery = enabled
+            )
             hasPendingScan = true
-            repository.updateMonitoredFolders(
-                useCustomFilter = true,
-                bucketIds = currentSelected,
-                folderNames = names,
+            repository.updateFoldersAndAiAnalysis(
+                useCustomGalleryFilter = true,
+                galleryBucketIds = updated.galleryBucketIds,
+                galleryFolderNames = updated.galleryFolderNames,
+                useCustomAiFilter = true,
+                aiAnalyzedBucketIds = updated.aiAnalyzedBucketIds,
+                triggerScan = false
+            )
+        }
+    }
+
+    fun toggleFolderAiAnalyze(folder: DeviceMediaFolder, enabled: Boolean) {
+        viewModelScope.launch {
+            val currentFolders = folders.value
+            val currentSettings = repository.settings.first()
+            val updated = currentSettings.computeUpdatedFolderSelection(
+                folders = currentFolders,
+                targetBucketId = folder.bucketId,
+                aiAnalyze = enabled
+            )
+            hasPendingScan = true
+            repository.updateFoldersAndAiAnalysis(
+                useCustomGalleryFilter = true,
+                galleryBucketIds = updated.galleryBucketIds,
+                galleryFolderNames = updated.galleryFolderNames,
+                useCustomAiFilter = true,
+                aiAnalyzedBucketIds = updated.aiAnalyzedBucketIds,
                 triggerScan = false
             )
         }
@@ -143,10 +164,12 @@ class MonitoredFoldersViewModel(
             val bucketIds = screenshotFolders.mapTo(LinkedHashSet()) { it.bucketId }
             val names = screenshotFolders.mapTo(LinkedHashSet()) { it.displayName }
             hasPendingScan = false
-            repository.updateMonitoredFolders(
-                useCustomFilter = true,
-                bucketIds = bucketIds,
-                folderNames = names,
+            repository.updateFoldersAndAiAnalysis(
+                useCustomGalleryFilter = true,
+                galleryBucketIds = bucketIds,
+                galleryFolderNames = names,
+                useCustomAiFilter = true,
+                aiAnalyzedBucketIds = bucketIds,
                 triggerScan = true
             )
             snackbarMessage.value = "Screenshots Only enabled — scanning ${screenshotFolders.sumOf { it.itemCount }} items"
@@ -160,10 +183,12 @@ class MonitoredFoldersViewModel(
             val bucketIds = currentFolders.mapTo(LinkedHashSet()) { it.bucketId }
             val names = currentFolders.mapTo(LinkedHashSet()) { it.displayName }
             hasPendingScan = false
-            repository.updateMonitoredFolders(
-                useCustomFilter = true,
-                bucketIds = bucketIds,
-                folderNames = names,
+            repository.updateFoldersAndAiAnalysis(
+                useCustomGalleryFilter = true,
+                galleryBucketIds = bucketIds,
+                galleryFolderNames = names,
+                useCustomAiFilter = true,
+                aiAnalyzedBucketIds = bucketIds,
                 triggerScan = true
             )
             snackbarMessage.value = "All ${currentFolders.size} folders selected — scanning in background"
@@ -181,10 +206,12 @@ class MonitoredFoldersViewModel(
             val names = current.folders
                 .filter { it.bucketId in current.selectedBucketIds }
                 .mapTo(LinkedHashSet()) { it.displayName }
-            repository.updateMonitoredFolders(
-                useCustomFilter = true,
-                bucketIds = current.selectedBucketIds,
-                folderNames = names,
+            repository.updateFoldersAndAiAnalysis(
+                useCustomGalleryFilter = true,
+                galleryBucketIds = current.selectedBucketIds,
+                galleryFolderNames = names,
+                useCustomAiFilter = true,
+                aiAnalyzedBucketIds = current.aiAnalyzedBucketIds.intersect(current.selectedBucketIds),
                 triggerScan = true
             )
             snackbarMessage.value = "Scanning ${current.selectedCount} monitored folder${if (current.selectedCount == 1) "" else "s"}…"

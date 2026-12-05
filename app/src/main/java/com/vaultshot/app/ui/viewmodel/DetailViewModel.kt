@@ -243,12 +243,14 @@ class DetailViewModel(
             .sortedByDescending { it.value }
             .map { it.key }
         val linkedIds = linkedClusters.mapTo(HashSet(linkedClusters.size)) { it.cluster.id }
-        val taggableClusters = allClusters.filter { !it.cluster.isHidden && it.cluster.id !in linkedIds }
+        val taggableClusters = allClusters.filter {
+            !it.cluster.isHidden && it.isSubstantialGroup && it.cluster.id !in linkedIds
+        }
         CollectionsAndCategoriesBundle(
             collections = collections,
             assignedIds = assignedIds.toSet(),
             dynamicCategories = dynamicCats,
-            linkedPersonClusters = linkedClusters,
+            linkedPersonClusters = linkedClusters.filter { it.isSubstantialGroup },
             availablePersonClustersToTag = taggableClusters
         )
     }

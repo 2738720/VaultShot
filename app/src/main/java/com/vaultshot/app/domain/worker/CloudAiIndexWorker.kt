@@ -200,8 +200,9 @@ class CloudAiIndexWorker(
                 )
             }
 
-            totalActive = dao.observeAiIndexableTotalCount().first()
-            currentIndexed = dao.observeAiIndexedCount().first()
+            val initialCounts = computeEligibleCounts(dao, settings)
+            currentIndexed = initialCounts.first
+            totalActive = initialCounts.second
 
             var activeBatchSize = config.effectiveIndexingBatchSize
             var lastConfigSignature = configSignature(config)
@@ -233,9 +234,13 @@ class CloudAiIndexWorker(
                     lastConfigSignature = liveSignature
                 }
 
-                val candidates = dao.getUnindexedActiveBatch(activeBatchSize + skippedParseIds.size)
-                val fetchedBatch = candidates
-                    .filterNot { it.id in skippedParseIds }
+                val liveEligibleItems = dao.getAllActiveOnce().filter {
+                    liveSettings.isEligibleForAiIndexing(it)
+                }
+                totalActive = liveEligibleItems.size
+                currentIndexed = liveEligibleItems.count { it.aiIndexed }
+                val fetchedBatch = liveEligibleItems
+                    .filter { !it.aiIndexed && it.id !in skippedParseIds }
                     .take(activeBatchSize)
                 if (fetchedBatch.isEmpty()) {
                     break
@@ -264,8 +269,9 @@ class CloudAiIndexWorker(
                             "Video id=${videoEntity.id} (${videoEntity.displayName}) failed keyframe extraction; marking ai_indexed = 1 so it won't stall indexing."
                         )
                         dao.markAiIndexed(videoEntity.id)
-                        totalActive = dao.observeAiIndexableTotalCount().first()
-                        currentIndexed = dao.observeAiIndexedCount().first()
+                        val updatedCounts = computeEligibleCounts(dao, liveSettings)
+                        currentIndexed = updatedCounts.first
+                        totalActive = updatedCounts.second
                         publishProgress(
                             indexed = currentIndexed,
                             total = totalActive,
@@ -312,7 +318,7 @@ class CloudAiIndexWorker(
                                 contactSheet = contactSheet,
                                 moments = moments
                             )
-                            currentIndexed = dao.observeAiIndexedCount().first()
+                            currentIndexed = computeEligibleCounts(dao, liveSettings).first
                             publishProgress(
                                 indexed = currentIndexed,
                                 total = totalActive,
@@ -328,7 +334,7 @@ class CloudAiIndexWorker(
                             )
                             dao.markAiIndexed(videoEntity.id)
                             safetySkippedCount++
-                            currentIndexed = dao.observeAiIndexedCount().first()
+                            currentIndexed = computeEligibleCounts(dao, liveSettings).first
                             publishProgress(
                                 indexed = currentIndexed,
                                 total = totalActive,
@@ -354,7 +360,7 @@ class CloudAiIndexWorker(
                             )
                             dao.markAiIndexed(videoEntity.id)
                             skippedParseIds.add(videoEntity.id)
-                            currentIndexed = dao.observeAiIndexedCount().first()
+                            currentIndexed = computeEligibleCounts(dao, liveSettings).first
                             break
                         }
 
@@ -400,8 +406,9 @@ class CloudAiIndexWorker(
                 }
 
                 if (markedUnreadable) {
-                    totalActive = dao.observeAiIndexableTotalCount().first()
-                    currentIndexed = dao.observeAiIndexedCount().first()
+                    val updatedCounts = computeEligibleCounts(dao, liveSettings)
+                    currentIndexed = updatedCounts.first
+                    totalActive = updatedCounts.second
                     publishProgress(
                         indexed = currentIndexed,
                         total = totalActive,
@@ -519,7 +526,7 @@ class CloudAiIndexWorker(
                                 when {
                                     singleError == null -> {
                                         repo.applyCloudAiBatchResults(listOf(entity), singleResult.getOrThrow())
-                                        currentIndexed = dao.observeAiIndexedCount().first()
+                                        currentIndexed = computeEligibleCounts(dao, liveSettings).first
                                         publishProgress(
                                             indexed = currentIndexed,
                                             total = totalActive,
@@ -533,7 +540,7 @@ class CloudAiIndexWorker(
                                         )
                                         dao.markAiIndexed(entity.id)
                                         safetySkippedCount++
-                                        currentIndexed = dao.observeAiIndexedCount().first()
+                                        currentIndexed = computeEligibleCounts(dao, liveSettings).first
                                         publishProgress(
                                             indexed = currentIndexed,
                                             total = totalActive,
@@ -547,7 +554,7 @@ class CloudAiIndexWorker(
                                         )
                                         dao.markAiIndexed(entity.id)
                                         skippedParseIds.add(entity.id)
-                                        currentIndexed = dao.observeAiIndexedCount().first()
+                                        currentIndexed = computeEligibleCounts(dao, liveSettings).first
                                     }
                                     else -> {
                                         val errText = singleError.message?.takeIf { it.isNotBlank() }
@@ -573,7 +580,7 @@ class CloudAiIndexWorker(
                             )
                             dao.markAiIndexed(blockedItem.id)
                             safetySkippedCount++
-                            currentIndexed = dao.observeAiIndexedCount().first()
+                            currentIndexed = computeEligibleCounts(dao, liveSettings).first
                             publishProgress(
                                 indexed = currentIndexed,
                                 total = totalActive,
@@ -641,7 +648,7 @@ class CloudAiIndexWorker(
                                 when {
                                     singleError == null -> {
                                         repo.applyCloudAiBatchResults(listOf(entity), singleResult.getOrThrow())
-                                        currentIndexed = dao.observeAiIndexedCount().first()
+                                        currentIndexed = computeEligibleCounts(dao, liveSettings).first
                                         publishProgress(
                                             indexed = currentIndexed,
                                             total = totalActive,
@@ -655,7 +662,7 @@ class CloudAiIndexWorker(
                                         )
                                         dao.markAiIndexed(entity.id)
                                         safetySkippedCount++
-                                        currentIndexed = dao.observeAiIndexedCount().first()
+                                        currentIndexed = computeEligibleCounts(dao, liveSettings).first
                                         publishProgress(
                                             indexed = currentIndexed,
                                             total = totalActive,
@@ -669,7 +676,7 @@ class CloudAiIndexWorker(
                                         )
                                         dao.markAiIndexed(entity.id)
                                         skippedParseIds.add(entity.id)
-                                        currentIndexed = dao.observeAiIndexedCount().first()
+                                        currentIndexed = computeEligibleCounts(dao, liveSettings).first
                                     }
                                     else -> {
                                         val errText = singleError.message?.takeIf { it.isNotBlank() }
@@ -695,7 +702,7 @@ class CloudAiIndexWorker(
                             )
                             dao.markAiIndexed(failedItem.id)
                             skippedParseIds.add(failedItem.id)
-                            currentIndexed = dao.observeAiIndexedCount().first()
+                            currentIndexed = computeEligibleCounts(dao, liveSettings).first
                         }
                         handledViaFallback = true
                         break
@@ -716,7 +723,7 @@ class CloudAiIndexWorker(
                 if (!handledViaFallback) {
                     val results = resolvedResults ?: break
                     repo.applyCloudAiBatchResults(currentBatch, results)
-                    currentIndexed = dao.observeAiIndexedCount().first()
+                    currentIndexed = computeEligibleCounts(dao, liveSettings).first
                     publishProgress(
                         indexed = currentIndexed,
                         total = totalActive,
@@ -763,6 +770,16 @@ class CloudAiIndexWorker(
                 )
             )
         }
+    }
+
+    private suspend fun computeEligibleCounts(
+        dao: com.vaultshot.app.data.local.ScreenshotDao,
+        settings: com.vaultshot.app.data.preferences.VaultSettingsState
+    ): Pair<Int, Int> {
+        val eligible = dao.getAllActiveOnce().filter { settings.isEligibleForAiIndexing(it) }
+        val total = eligible.size
+        val indexed = eligible.count { it.aiIndexed }
+        return indexed to total
     }
 
     /**

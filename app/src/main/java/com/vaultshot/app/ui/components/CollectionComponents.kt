@@ -360,6 +360,7 @@ fun AssignCollectionsSheet(
     onToggleCollection: (CustomCollectionEntity) -> Unit,
     onCreateNewClick: () -> Unit,
     onEditCollection: (CustomCollectionEntity) -> Unit,
+    onAssignCategory: ((String) -> Unit)? = null,
     onDismiss: () -> Unit
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
@@ -409,6 +410,30 @@ fun AssignCollectionsSheet(
                     )
                     Spacer(modifier = Modifier.width(4.dp))
                     Text("New", style = MaterialTheme.typography.labelMedium)
+                }
+            }
+
+            if (onAssignCategory != null) {
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text(
+                        text = "Categories",
+                        style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    androidx.compose.foundation.lazy.LazyRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        items(
+                            items = com.vaultshot.app.data.model.DynamicCategoryHelper.ALL_PRESET_LABELS,
+                            key = { it }
+                        ) { categoryLabel ->
+                            androidx.compose.material3.AssistChip(
+                                onClick = { onAssignCategory(categoryLabel) },
+                                label = { Text(categoryLabel) },
+                                modifier = Modifier.testTag("assign_category_chip_${categoryLabel.lowercase()}")
+                            )
+                        }
+                    }
                 }
             }
 

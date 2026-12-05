@@ -88,6 +88,18 @@ enum class ScreenshotCategory(
 }
 
 object DynamicCategoryHelper {
+    val ALL_PRESET_LABELS = listOf(
+        "Receipts",
+        "Codes & Wi-Fi",
+        "Tickets",
+        "Recipes",
+        "Notes",
+        "Screenshots",
+        "Documents",
+        "Travel",
+        "Shopping"
+    )
+
     private val IGNORED_LABELS = setOf(
         "",
         "other",

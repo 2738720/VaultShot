@@ -566,4 +566,98 @@ class ExampleRobolectricTest {
       dbFile.delete()
     }
   }
+
+  @Test
+  fun `folder selection enforces Show in Gallery and AI Analyze dependency rules`() {
+    val allFolders = listOf(
+      com.vaultshot.app.domain.media.DeviceMediaFolder(
+        bucketId = "bucket_camera",
+        displayName = "Camera",
+        itemCount = 10,
+        imageCount = 10,
+        videoCount = 0,
+        coverUri = null,
+        isScreenshotsFolder = false
+      ),
+      com.vaultshot.app.domain.media.DeviceMediaFolder(
+        bucketId = "bucket_screenshots",
+        displayName = "Screenshots",
+        itemCount = 5,
+        imageCount = 5,
+        videoCount = 0,
+        coverUri = null,
+        isScreenshotsFolder = true
+      ),
+      com.vaultshot.app.domain.media.DeviceMediaFolder(
+        bucketId = "bucket_whatsapp",
+        displayName = "WhatsApp Images",
+        itemCount = 8,
+        imageCount = 8,
+        videoCount = 0,
+        coverUri = null,
+        isScreenshotsFolder = false
+      )
+    )
+    val defaultSettings = com.vaultshot.app.data.preferences.VaultSettingsState(
+      indexAllPhotos = true,
+      useMonitoredFolders = false,
+      monitoredBucketIds = emptySet(),
+      useAiAnalyzedFolders = false,
+      aiAnalyzedBucketIds = emptySet()
+    )
+
+    // 1. Turning Show in Gallery OFF for bucket_whatsapp must also turn AI Analyze OFF for bucket_whatsapp
+    val afterGalleryOff = defaultSettings.computeUpdatedFolderSelection(
+      folders = allFolders,
+      targetBucketId = "bucket_whatsapp",
+      showInGallery = false
+    )
+    assertTrue("bucket_whatsapp" !in afterGalleryOff.galleryBucketIds)
+    assertTrue("bucket_whatsapp" !in afterGalleryOff.aiAnalyzedBucketIds)
+    assertTrue("bucket_camera" in afterGalleryOff.galleryBucketIds)
+    assertTrue("bucket_camera" in afterGalleryOff.aiAnalyzedBucketIds)
+
+    val settingsAfterGalleryOff = defaultSettings.copy(
+      useMonitoredFolders = true,
+      monitoredBucketIds = afterGalleryOff.galleryBucketIds,
+      monitoredFolderNames = afterGalleryOff.galleryFolderNames,
+      useAiAnalyzedFolders = true,
+      aiAnalyzedBucketIds = afterGalleryOff.aiAnalyzedBucketIds
+    )
+
+    // 2. Turning AI Analyze ON for bucket_whatsapp must automatically turn Show in Gallery ON
+    val afterAiOn = settingsAfterGalleryOff.computeUpdatedFolderSelection(
+      folders = allFolders,
+      targetBucketId = "bucket_whatsapp",
+      aiAnalyze = true
+    )
+    assertTrue("bucket_whatsapp" in afterAiOn.galleryBucketIds)
+    assertTrue("bucket_whatsapp" in afterAiOn.aiAnalyzedBucketIds)
+  }
+
+  @Test
+  fun `People and Pets isSubstantialGroup filters out unnamed single-image clusters`() {
+    val unnamedSingle = com.vaultshot.app.data.local.PersonClusterWithCover(
+      cluster = com.vaultshot.app.data.local.PersonClusterEntity(
+        id = 1L,
+        name = null,
+        type = com.vaultshot.app.data.local.PersonClusterEntity.TYPE_PERSON,
+        coverMediaId = 10L,
+        coverFaceBox = "0.1,0.1,0.5,0.5",
+        centroidEmbedding = ByteArray(16),
+        photoCount = 1
+      ),
+      coverUri = "content://media/1",
+      coverThumbnailUri = null
+    )
+    val unnamedMulti = unnamedSingle.copy(
+      cluster = unnamedSingle.cluster.copy(id = 2L, photoCount = 2)
+    )
+    val namedSingle = unnamedSingle.copy(
+      cluster = unnamedSingle.cluster.copy(id = 3L, name = "Maya", photoCount = 1)
+    )
+
+    val filtered = listOf(unnamedSingle, unnamedMulti, namedSingle).filter { it.isSubstantialGroup }
+    assertEquals(listOf(2L, 3L), filtered.map { it.cluster.id })
+  }
 }

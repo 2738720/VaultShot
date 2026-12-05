@@ -66,6 +66,8 @@ import coil.compose.AsyncImage
 import coil.request.ImageRequest
 import com.vaultshot.app.domain.media.DeviceMediaFolder
 import com.vaultshot.app.domain.media.MediaStoreScreenshotScanner
+import com.vaultshot.app.ui.components.AnalyzeVideosToggleCard
+import com.vaultshot.app.ui.components.FolderGalleryAndAiCard
 import com.vaultshot.app.ui.viewmodel.MonitoredFoldersViewModel
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -83,6 +85,30 @@ fun MonitoredFoldersScreen(
         contract = ActivityResultContracts.RequestMultiplePermissions()
     ) { _ ->
         viewModel.loadFolders()
+    }
+
+    val videoPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        if (granted) {
+            viewModel.setAnalyzeVideos(true)
+            viewModel.loadFolders()
+        } else {
+            viewModel.setAnalyzeVideos(false)
+        }
+    }
+
+    fun onToggleAnalyzeVideos(enabled: Boolean) {
+        if (!enabled) {
+            viewModel.setAnalyzeVideos(false)
+            return
+        }
+        val videoPerm = MediaStoreScreenshotScanner.requiredVideoPermission()
+        if (ContextCompat.checkSelfPermission(context, videoPerm) == PackageManager.PERMISSION_GRANTED) {
+            viewModel.setAnalyzeVideos(true)
+        } else {
+            videoPermissionLauncher.launch(videoPerm)
+        }
     }
 
     fun requestMediaPermissions() {
@@ -119,7 +145,7 @@ fun MonitoredFoldersScreen(
             TopAppBar(
                 title = {
                     Text(
-                        text = "Monitored Folders",
+                        text = "Folders & AI Analysis",
                         style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.SemiBold)
                     )
                 },
@@ -269,6 +295,14 @@ fun MonitoredFoldersScreen(
                         ),
                         verticalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
+                        // Analyze Videos Toggle at top
+                        item(key = "analyze_videos_top_toggle") {
+                            AnalyzeVideosToggleCard(
+                                checked = uiState.analyzeVideos,
+                                onCheckedChange = { onToggleAnalyzeVideos(it) }
+                            )
+                        }
+
                         // Top Preset & Summary Card
                         item(key = "preset_header") {
                             Surface(
@@ -284,12 +318,12 @@ fun MonitoredFoldersScreen(
                                 ) {
                                     Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                                         Text(
-                                            text = "${uiState.selectedCount} of ${uiState.folders.size} folders enabled",
+                                            text = "${uiState.selectedCount} in gallery • ${uiState.aiAnalyzedCount} AI analyzed",
                                             style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
                                             color = MaterialTheme.colorScheme.onSurface
                                         )
                                         Text(
-                                            text = "Only enabled folders are scanned by VaultShot and shown in your Vault (${uiState.selectedTotalItems} items).",
+                                            text = "Control per folder whether media is shown in VaultShot (${uiState.selectedTotalItems} items) and whether AI indexing runs on it.",
                                             style = MaterialTheme.typography.bodySmall,
                                             color = MaterialTheme.colorScheme.onSurfaceVariant
                                         )
@@ -356,137 +390,23 @@ fun MonitoredFoldersScreen(
                             items = uiState.folders,
                             key = { it.bucketId }
                         ) { folder ->
-                            val isSelected = folder.bucketId in uiState.selectedBucketIds
-                            FolderToggleCard(
+                            val showInGallery = folder.bucketId in uiState.selectedBucketIds
+                            val aiAnalyze = showInGallery && (folder.bucketId in uiState.aiAnalyzedBucketIds)
+                            FolderGalleryAndAiCard(
                                 folder = folder,
-                                checked = isSelected,
-                                onCheckedChange = { enabled ->
-                                    viewModel.toggleFolder(folder, enabled)
+                                showInGallery = showInGallery,
+                                aiAnalyze = aiAnalyze,
+                                onShowInGalleryChange = { enabled ->
+                                    viewModel.toggleFolderShowInGallery(folder, enabled)
+                                },
+                                onAiAnalyzeChange = { enabled ->
+                                    viewModel.toggleFolderAiAnalyze(folder, enabled)
                                 }
                             )
                         }
                     }
                 }
             }
-        }
-    }
-}
-
-@Composable
-private fun FolderToggleCard(
-    folder: DeviceMediaFolder,
-    checked: Boolean,
-    onCheckedChange: (Boolean) -> Unit
-) {
-    val context = LocalContext.current
-    val countLabel = remember(folder.imageCount, folder.videoCount, folder.itemCount) {
-        when {
-            folder.imageCount > 0 && folder.videoCount > 0 ->
-                "${folder.imageCount} photos • ${folder.videoCount} videos"
-            folder.videoCount > 0 ->
-                "${folder.videoCount} video${if (folder.videoCount == 1) "" else "s"}"
-            else ->
-                "${folder.itemCount} item${if (folder.itemCount == 1) "" else "s"}"
-        }
-    }
-
-    Surface(
-        onClick = { onCheckedChange(!checked) },
-        shape = RoundedCornerShape(16.dp),
-        color = if (checked) {
-            MaterialTheme.colorScheme.surfaceContainer
-        } else {
-            MaterialTheme.colorScheme.surfaceContainerLow
-        },
-        border = BorderStroke(
-            width = 1.dp,
-            color = if (checked) {
-                MaterialTheme.colorScheme.primary.copy(alpha = 0.45f)
-            } else {
-                MaterialTheme.colorScheme.outlineVariant
-            }
-        ),
-        modifier = Modifier
-            .fillMaxWidth()
-            .testTag("folder_row_${folder.bucketId}")
-    ) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 12.dp, vertical = 10.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(12.dp)
-        ) {
-            // Cover Thumbnail
-            Box(
-                modifier = Modifier
-                    .size(52.dp)
-                    .clip(RoundedCornerShape(12.dp))
-                    .background(MaterialTheme.colorScheme.surfaceContainerHigh),
-                contentAlignment = Alignment.Center
-            ) {
-                if (!folder.coverUri.isNullOrBlank()) {
-                    AsyncImage(
-                        model = ImageRequest.Builder(context)
-                            .data(folder.coverUri)
-                            .crossfade(true)
-                            .build(),
-                        contentDescription = folder.displayName,
-                        contentScale = ContentScale.Crop,
-                        modifier = Modifier.fillMaxSize()
-                    )
-                } else {
-                    Icon(
-                        imageVector = Icons.Rounded.Folder,
-                        contentDescription = null,
-                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.size(24.dp)
-                    )
-                }
-            }
-
-            Column(
-                modifier = Modifier.weight(1f),
-                verticalArrangement = Arrangement.spacedBy(3.dp)
-            ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)
-                ) {
-                    Text(
-                        text = folder.displayName,
-                        style = MaterialTheme.typography.bodyLarge.copy(fontWeight = FontWeight.Medium),
-                        color = MaterialTheme.colorScheme.onSurface,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.weight(1f, fill = false)
-                    )
-                    if (folder.isScreenshotsFolder) {
-                        Surface(
-                            shape = RoundedCornerShape(999.dp),
-                            color = MaterialTheme.colorScheme.primaryContainer
-                        ) {
-                            Text(
-                                text = "Screenshots",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onPrimaryContainer,
-                                modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp)
-                            )
-                        }
-                    }
-                }
-                Text(
-                    text = countLabel,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-            }
-
-            Switch(
-                checked = checked,
-                onCheckedChange = onCheckedChange,
-                modifier = Modifier.testTag("folder_switch_${folder.bucketId}")
-            )
         }
     }
 }

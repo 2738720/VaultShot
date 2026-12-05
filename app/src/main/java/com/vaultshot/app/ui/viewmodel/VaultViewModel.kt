@@ -16,6 +16,7 @@ import com.vaultshot.app.data.preferences.VaultSettingsState
 import com.vaultshot.app.data.repository.IndexingProgress
 import com.vaultshot.app.data.repository.ScreenshotRepository
 import com.vaultshot.app.domain.ai.CloudAiConfig
+import com.vaultshot.app.domain.media.DeviceMediaFolder
 import com.vaultshot.app.domain.search.PeopleSearchQueryParser
 import com.vaultshot.app.domain.search.SemanticSearchRanker
 import com.vaultshot.app.domain.share.SelectionSensitivityResult
@@ -129,6 +130,12 @@ class VaultViewModel(
     private val snackbarMessage = MutableStateFlow<String?>(null)
     private val _shareLinkState = MutableStateFlow<ShareLinkUiState>(ShareLinkUiState.Idle)
     val shareLinkState: StateFlow<ShareLinkUiState> = _shareLinkState.asStateFlow()
+
+    private val _deviceFolders = MutableStateFlow<List<DeviceMediaFolder>>(emptyList())
+    val deviceFolders: StateFlow<List<DeviceMediaFolder>> = _deviceFolders.asStateFlow()
+
+    private val _isLoadingFolders = MutableStateFlow(false)
+    val isLoadingFolders: StateFlow<Boolean> = _isLoadingFolders.asStateFlow()
 
     private data class ExpandedSearchState(
         val normalizedQuery: String,
@@ -365,25 +372,17 @@ class VaultViewModel(
         val activeCollectionId = rawSelectedColId?.takeIf { id -> collections.any { it.id == id } }
 
         val brokenIds = flags.brokenMediaIds
-        val folderFilteredAllActive = (if (settings.useMonitoredFolders) {
-            allActive.filter { item ->
-                item.bucketId == null || item.bucketId in settings.monitoredBucketIds
+        val folderFilteredAllActive = allActive
+            .filter { item -> settings.isShownInGallery(item) }
+            .let { list ->
+                if (brokenIds.isEmpty()) list else list.filterNot { it.id in brokenIds }
             }
-        } else {
-            allActive
-        }).let { list ->
-            if (brokenIds.isEmpty()) list else list.filterNot { it.id in brokenIds }
-        }
 
-        val folderFilteredSearched = (if (settings.useMonitoredFolders) {
-            searched.filter { item ->
-                item.bucketId == null || item.bucketId in settings.monitoredBucketIds
+        val folderFilteredSearched = searched
+            .filter { item -> settings.isShownInGallery(item) }
+            .let { list ->
+                if (brokenIds.isEmpty()) list else list.filterNot { it.id in brokenIds }
             }
-        } else {
-            searched
-        }).let { list ->
-            if (brokenIds.isEmpty()) list else list.filterNot { it.id in brokenIds }
-        }
 
         val activeIdSet = folderFilteredAllActive.mapTo(HashSet()) { it.id }
 
@@ -516,8 +515,8 @@ class VaultViewModel(
             isAiExpandingSearch = flags.isAiExpandingSearch,
             isDeletingSelection = flags.isDeleting,
             isExporting = flags.isExporting,
-            personClusters = peopleBundle.visibleClusters,
-            allPersonClusters = peopleBundle.allClusters,
+            personClusters = peopleBundle.visibleClusters.filter { it.isSubstantialGroup },
+            allPersonClusters = peopleBundle.allClusters.filter { it.isSubstantialGroup },
             matchedSearchPeople = matchedSearchPeople,
             matchedVideoTimestamps = matchedVideoTimestamps,
             peopleClusterProgress = peopleBundle.progress,
@@ -844,6 +843,121 @@ class VaultViewModel(
             } else {
                 "Removed ${ids.size} item${if (ids.size == 1) "" else "s"} from Favorites"
             }
+        }
+    }
+
+    fun archiveSelected() {
+        val ids = uiState.value.selectedIds
+        if (ids.isEmpty()) return
+        viewModelScope.launch {
+            repository.setArchivedBatch(ids, true)
+            clearSelection()
+            snackbarMessage.value = "Archived ${ids.size} item${if (ids.size == 1) "" else "s"}"
+        }
+    }
+
+    fun assignCategoryToSelected(categoryLabel: String) {
+        val ids = uiState.value.selectedIds
+        val cleanLabel = categoryLabel.trim()
+        if (ids.isEmpty() || cleanLabel.isEmpty()) return
+        viewModelScope.launch {
+            repository.updateCategoryLabelBatch(ids, cleanLabel)
+            clearSelection()
+            snackbarMessage.value = "Assigned ${ids.size} item${if (ids.size == 1) "" else "s"} to \"$cleanLabel\""
+        }
+    }
+
+    fun moveSelectedToLockbox(onNeedsPublicDeletePrompt: (IntentSender) -> Unit) {
+        val ids = uiState.value.selectedIds
+        if (ids.isEmpty()) return
+        viewModelScope.launch {
+            val result = repository.moveBatchToLockbox(ids)
+            result.onSuccess { moveRes ->
+                clearSelection()
+                snackbarMessage.value = "Moved ${ids.size} item${if (ids.size == 1) "" else "s"} to Lockbox"
+                if (moveRes.publicDeleteIntentSender != null) {
+                    onNeedsPublicDeletePrompt(moveRes.publicDeleteIntentSender)
+                }
+            }.onFailure { err ->
+                snackbarMessage.value = "Could not move items to Lockbox: ${err.message ?: "error"}"
+            }
+        }
+    }
+
+    fun loadDeviceFolders() {
+        viewModelScope.launch {
+            _isLoadingFolders.value = true
+            permissionRefreshTrigger.value++
+            try {
+                if (repository.hasMediaPermission() || repository.hasVideoPermission()) {
+                    _deviceFolders.value = repository.queryDeviceFolders()
+                } else {
+                    _deviceFolders.value = emptyList()
+                }
+            } finally {
+                _isLoadingFolders.value = false
+            }
+        }
+    }
+
+    fun setAnalyzeVideos(enabled: Boolean) {
+        viewModelScope.launch {
+            repository.updateIndexVideos(enabled)
+            if (enabled) {
+                repository.enqueueBackgroundScan(replaceExisting = true)
+            }
+        }
+    }
+
+    fun toggleFolderShowInGallery(folder: DeviceMediaFolder, enabled: Boolean) {
+        viewModelScope.launch {
+            val currentFolders = _deviceFolders.value.ifEmpty {
+                if (repository.hasMediaPermission() || repository.hasVideoPermission()) {
+                    repository.queryDeviceFolders().also { _deviceFolders.value = it }
+                } else {
+                    emptyList()
+                }
+            }
+            val currentSettings = repository.settings.first()
+            val updated = currentSettings.computeUpdatedFolderSelection(
+                folders = currentFolders,
+                targetBucketId = folder.bucketId,
+                showInGallery = enabled
+            )
+            repository.updateFoldersAndAiAnalysis(
+                useCustomGalleryFilter = true,
+                galleryBucketIds = updated.galleryBucketIds,
+                galleryFolderNames = updated.galleryFolderNames,
+                useCustomAiFilter = true,
+                aiAnalyzedBucketIds = updated.aiAnalyzedBucketIds,
+                triggerScan = true
+            )
+        }
+    }
+
+    fun toggleFolderAiAnalyze(folder: DeviceMediaFolder, enabled: Boolean) {
+        viewModelScope.launch {
+            val currentFolders = _deviceFolders.value.ifEmpty {
+                if (repository.hasMediaPermission() || repository.hasVideoPermission()) {
+                    repository.queryDeviceFolders().also { _deviceFolders.value = it }
+                } else {
+                    emptyList()
+                }
+            }
+            val currentSettings = repository.settings.first()
+            val updated = currentSettings.computeUpdatedFolderSelection(
+                folders = currentFolders,
+                targetBucketId = folder.bucketId,
+                aiAnalyze = enabled
+            )
+            repository.updateFoldersAndAiAnalysis(
+                useCustomGalleryFilter = true,
+                galleryBucketIds = updated.galleryBucketIds,
+                galleryFolderNames = updated.galleryFolderNames,
+                useCustomAiFilter = true,
+                aiAnalyzedBucketIds = updated.aiAnalyzedBucketIds,
+                triggerScan = true
+            )
         }
     }
 

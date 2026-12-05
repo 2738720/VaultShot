@@ -354,12 +354,24 @@ fun SettingsScreen(
                     val monitoredFoldersSubtitle = remember(
                         uiState.settings.useMonitoredFolders,
                         uiState.settings.monitoredBucketIds,
-                        uiState.settings.monitoredFolderNames
+                        uiState.settings.monitoredFolderNames,
+                        uiState.settings.useAiAnalyzedFolders,
+                        uiState.settings.aiAnalyzedBucketIds
                     ) {
+                        val aiSuffix = if (uiState.settings.useAiAnalyzedFolders) {
+                            val aiCount = if (uiState.settings.useMonitoredFolders) {
+                                uiState.settings.aiAnalyzedBucketIds.intersect(uiState.settings.monitoredBucketIds).size
+                            } else {
+                                uiState.settings.aiAnalyzedBucketIds.size
+                            }
+                            " • $aiCount AI analyzed"
+                        } else {
+                            ""
+                        }
                         if (uiState.settings.useMonitoredFolders) {
                             val names = uiState.settings.monitoredFolderNames.sorted()
                             val count = uiState.settings.monitoredBucketIds.size
-                            when {
+                            val base = when {
                                 count == 0 -> "No folders selected"
                                 names.size == 1 && names.first().contains("screenshot", ignoreCase = true) ->
                                     "Screenshots Only (${names.first()})"
@@ -368,13 +380,14 @@ fun SettingsScreen(
                                         if (names.size > 3) " +${names.size - 3}" else ""
                                 else -> "$count folder${if (count == 1) "" else "s"} selected"
                             }
+                            base + aiSuffix
                         } else {
-                            "Choose specific folders to include"
+                            "Choose which folders appear in Gallery and get AI analyzed$aiSuffix"
                         }
                     }
 
                     SettingsNavRow(
-                        title = "Monitored Folders",
+                        title = "Folders & AI Analysis",
                         subtitle = monitoredFoldersSubtitle,
                         icon = Icons.Rounded.FolderOpen,
                         onClick = onOpenMonitoredFolders,
@@ -406,8 +419,8 @@ fun SettingsScreen(
                     )
                     SettingsListDivider()
                     SettingsSwitchRow(
-                        title = "Videos",
-                        subtitle = "Index video thumbnails, duration, and dates",
+                        title = "Analyze Videos",
+                        subtitle = "Include videos in gallery and run AI keyframe indexing",
                         icon = Icons.Rounded.VideoLibrary,
                         checked = uiState.settings.indexVideos,
                         onCheckedChange = { onToggleVideos(it) },

@@ -42,11 +42,17 @@ class LockboxStorageManager(private val context: Context) {
     }
 
     fun buildPublicDeleteIntentSender(contentUri: String): IntentSender? {
+        return buildBatchPublicDeleteIntentSender(listOf(contentUri))
+    }
+
+    fun buildBatchPublicDeleteIntentSender(contentUris: List<String>): IntentSender? {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) return null
-        val uri = Uri.parse(contentUri)
-        if (uri.scheme != "content") return null
+        val uris = contentUris
+            .mapNotNull { raw -> runCatching { Uri.parse(raw) }.getOrNull() }
+            .filter { it.scheme == "content" }
+        if (uris.isEmpty()) return null
         return runCatching {
-            MediaStore.createDeleteRequest(context.contentResolver, listOf(uri)).intentSender
+            MediaStore.createDeleteRequest(context.contentResolver, uris).intentSender
         }.getOrNull()
     }
 

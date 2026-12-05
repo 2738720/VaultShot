@@ -57,6 +57,7 @@ import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.outlined.FavoriteBorder
 import androidx.compose.material.icons.outlined.Lock
+import androidx.compose.material.icons.outlined.MoreHoriz
 import androidx.compose.material.icons.rounded.Archive
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.ContentCopy
@@ -84,17 +85,20 @@ import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -1656,6 +1660,7 @@ fun DetailScreen(
     }
 }
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun DetailBottomActionBar(
     isVideo: Boolean,
@@ -1672,114 +1677,185 @@ private fun DetailBottomActionBar(
     onAskAi: () -> Unit,
     onInfo: () -> Unit
 ) {
-    val needsHorizontalScroll = true
-
-    val rowModifier = Modifier
-        .fillMaxWidth()
-        .horizontalScroll(rememberScrollState())
-        .padding(horizontal = 8.dp, vertical = 12.dp)
-        .testTag("detail_bottom_action_bar")
+    var showMoreSheet by remember { mutableStateOf(false) }
 
     Row(
-        modifier = rowModifier,
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 8.dp, vertical = 12.dp)
+            .testTag("detail_bottom_action_bar"),
+        horizontalArrangement = Arrangement.SpaceEvenly,
         verticalAlignment = Alignment.CenterVertically
     ) {
-        if (!isVideo) {
-            BottomActionItem(
-                icon = Icons.Rounded.Tune,
-                label = "Edit",
-                onClick = onEditPhoto,
-                testTag = "detail_edit_photo_button",
-                modifier = if (needsHorizontalScroll) Modifier else Modifier.weight(1f)
-            )
-            BottomActionItem(
-                icon = Icons.Rounded.Share,
-                label = stringResource(R.string.share_action),
-                onClick = onShare,
-                testTag = "detail_share_button",
-                modifier = if (needsHorizontalScroll) Modifier else Modifier.weight(1f)
-            )
-            BottomActionItem(
-                icon = Icons.Rounded.Link,
-                label = stringResource(R.string.share_link_action),
-                onClick = onShareLink,
-                testTag = "detail_share_link_button",
-                modifier = if (needsHorizontalScroll) Modifier else Modifier.weight(1f)
-            )
-            BottomActionItem(
-                icon = Icons.Rounded.Shield,
-                label = "Share Safe",
-                onClick = onShareSafe,
-                testTag = "detail_share_safe_button",
-                modifier = if (needsHorizontalScroll) Modifier else Modifier.weight(1f)
-            )
-            BottomActionItem(
-                icon = Icons.Rounded.Crop,
-                label = "Smart Crop",
-                onClick = onSmartCrop,
-                testTag = "detail_smart_crop_button",
-                modifier = if (needsHorizontalScroll) Modifier else Modifier.weight(1f)
-            )
-            BottomActionItem(
-                icon = Icons.Rounded.Translate,
-                label = "Translate",
-                onClick = onTranslate,
-                testTag = "detail_translate_button",
-                modifier = if (needsHorizontalScroll) Modifier else Modifier.weight(1f)
-            )
-        } else {
-            BottomActionItem(
-                icon = Icons.Rounded.Tune,
-                label = "Edit",
-                onClick = onEditVideo,
-                testTag = "detail_edit_video_button",
-                modifier = if (needsHorizontalScroll) Modifier else Modifier.weight(1f)
-            )
-            BottomActionItem(
-                icon = if (isVideoPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
-                label = if (isVideoPlaying) "Pause" else "Play",
-                onClick = onToggleVideoPlay,
-                testTag = "detail_toggle_video_playback_button",
-                modifier = if (needsHorizontalScroll) Modifier else Modifier.weight(1f)
-            )
-            BottomActionItem(
-                icon = Icons.Rounded.Share,
-                label = stringResource(R.string.share_action),
-                onClick = onShare,
-                testTag = "detail_share_button",
-                modifier = if (needsHorizontalScroll) Modifier else Modifier.weight(1f)
-            )
-            BottomActionItem(
-                icon = Icons.Rounded.Link,
-                label = stringResource(R.string.share_link_action),
-                onClick = onShareLink,
-                testTag = "detail_share_link_button",
-                modifier = if (needsHorizontalScroll) Modifier else Modifier.weight(1f)
-            )
-        }
-
         BottomActionItem(
-            icon = Icons.Rounded.ContentCopy,
-            label = "Copy",
-            onClick = onCopy,
-            testTag = "detail_copy_media_button",
-            modifier = if (needsHorizontalScroll) Modifier else Modifier.weight(1f)
+            icon = Icons.Rounded.Tune,
+            label = "Edit",
+            onClick = if (isVideo) onEditVideo else onEditPhoto,
+            testTag = if (isVideo) "detail_edit_video_button" else "detail_edit_photo_button",
+            modifier = Modifier.weight(1f)
+        )
+        BottomActionItem(
+            icon = Icons.Rounded.Share,
+            label = stringResource(R.string.share_action),
+            onClick = onShare,
+            testTag = "detail_share_button",
+            modifier = Modifier.weight(1f)
         )
         BottomActionItem(
             icon = Icons.Rounded.AutoAwesome,
             label = "Ask AI",
             onClick = onAskAi,
             testTag = "detail_ask_ai_button",
-            modifier = if (needsHorizontalScroll) Modifier else Modifier.weight(1f)
+            modifier = Modifier.weight(1f)
         )
         BottomActionItem(
             icon = Icons.Rounded.Info,
             label = "Info",
             onClick = onInfo,
             testTag = "detail_info_button",
-            modifier = if (needsHorizontalScroll) Modifier else Modifier.weight(1f)
+            modifier = Modifier.weight(1f)
         )
+        BottomActionItem(
+            icon = Icons.Outlined.MoreHoriz,
+            label = "More",
+            onClick = { showMoreSheet = true },
+            testTag = "detail_more_button",
+            modifier = Modifier.weight(1f)
+        )
+    }
+
+    if (showMoreSheet) {
+        val moreSheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+        ModalBottomSheet(
+            onDismissRequest = { showMoreSheet = false },
+            sheetState = moreSheetState,
+            containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+            modifier = Modifier.testTag("detail_more_actions_sheet")
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .navigationBarsPadding()
+                    .padding(horizontal = 16.dp, vertical = 8.dp)
+                    .padding(bottom = 12.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Text(
+                    text = "More Actions",
+                    style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
+                    color = MaterialTheme.colorScheme.onSurface,
+                    modifier = Modifier.padding(horizontal = 4.dp, vertical = 4.dp)
+                )
+
+                MoreSheetActionRow(
+                    icon = Icons.Rounded.Link,
+                    title = "Share Link",
+                    subtitle = "Create a temporary encrypted cloud link",
+                    testTag = "detail_share_link_button",
+                    onClick = {
+                        showMoreSheet = false
+                        onShareLink()
+                    }
+                )
+                MoreSheetActionRow(
+                    icon = Icons.Rounded.Shield,
+                    title = "Share Safe",
+                    subtitle = "Auto-redact sensitive info before sharing",
+                    testTag = "detail_share_safe_button",
+                    onClick = {
+                        showMoreSheet = false
+                        onShareSafe()
+                    }
+                )
+                MoreSheetActionRow(
+                    icon = Icons.Rounded.Crop,
+                    title = "Smart Crop",
+                    subtitle = "Crop out status & navigation bars cleanly",
+                    testTag = "detail_smart_crop_button",
+                    onClick = {
+                        showMoreSheet = false
+                        onSmartCrop()
+                    }
+                )
+                MoreSheetActionRow(
+                    icon = Icons.Rounded.Translate,
+                    title = "Translate",
+                    subtitle = "Translate on-screen text in place",
+                    testTag = "detail_translate_button",
+                    onClick = {
+                        showMoreSheet = false
+                        onTranslate()
+                    }
+                )
+                MoreSheetActionRow(
+                    icon = Icons.Rounded.ContentCopy,
+                    title = "Copy Image",
+                    subtitle = "Copy media directly to your clipboard",
+                    testTag = "detail_copy_media_button",
+                    onClick = {
+                        showMoreSheet = false
+                        onCopy()
+                    }
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun MoreSheetActionRow(
+    icon: ImageVector,
+    title: String,
+    subtitle: String,
+    testTag: String,
+    onClick: () -> Unit
+) {
+    Surface(
+        onClick = onClick,
+        shape = RoundedCornerShape(14.dp),
+        color = MaterialTheme.colorScheme.surfaceContainer,
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+        modifier = Modifier
+            .fillMaxWidth()
+            .defaultMinSize(minHeight = 56.dp)
+            .testTag(testTag)
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 14.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            Surface(
+                shape = RoundedCornerShape(10.dp),
+                color = MaterialTheme.colorScheme.primaryContainer
+            ) {
+                Icon(
+                    imageVector = icon,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.onPrimaryContainer,
+                    modifier = Modifier
+                        .padding(8.dp)
+                        .size(20.dp)
+                )
+            }
+            Column(
+                modifier = Modifier.weight(1f),
+                verticalArrangement = Arrangement.spacedBy(2.dp)
+            ) {
+                Text(
+                    text = title,
+                    style = MaterialTheme.typography.bodyLarge.copy(fontWeight = FontWeight.Medium),
+                    color = MaterialTheme.colorScheme.onSurface
+                )
+                Text(
+                    text = subtitle,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+        }
     }
 }
 

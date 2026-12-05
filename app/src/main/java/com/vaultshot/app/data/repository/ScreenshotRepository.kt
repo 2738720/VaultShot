@@ -140,10 +140,19 @@ class ScreenshotRepository(
     val lockedScreenshots: Flow<List<ScreenshotEntity>> = dao.observeLockedScreenshots()
     val lockedCount: Flow<Int> = dao.observeLockedCount()
     val nonLockedMedia: Flow<List<ScreenshotEntity>> = dao.observeNonLockedMedia()
-    val activeMediaCount: Flow<Int> = dao.observeActiveCount()
-    val aiIndexableTotalCount: Flow<Int> = dao.observeAiIndexableTotalCount()
-    val aiIndexedCount: Flow<Int> = dao.observeAiIndexedCount()
-    val unindexedAiCount: Flow<Int> = dao.observeUnindexedAiCount()
+    val settings: Flow<VaultSettingsState> = preferences.settingsFlow
+    val activeMediaCount: Flow<Int> = combine(activeScreenshots, settings) { items, currentSettings ->
+        items.count { currentSettings.isShownInGallery(it) }
+    }
+    val aiIndexableTotalCount: Flow<Int> = combine(activeScreenshots, settings) { items, currentSettings ->
+        items.count { currentSettings.isEligibleForAiIndexing(it) }
+    }
+    val aiIndexedCount: Flow<Int> = combine(activeScreenshots, settings) { items, currentSettings ->
+        items.count { it.aiIndexed && currentSettings.isEligibleForAiIndexing(it) }
+    }
+    val unindexedAiCount: Flow<Int> = combine(activeScreenshots, settings) { items, currentSettings ->
+        items.count { !it.aiIndexed && currentSettings.isEligibleForAiIndexing(it) }
+    }
     val expiringScreenshots: Flow<List<ScreenshotEntity>> = dao.observeExpiringScreenshots()
     val cleanupCandidates: Flow<List<ScreenshotEntity>> = dao.observeCleanupCandidates()
     val customCollections: Flow<List<CustomCollectionEntity>> = collectionDao.observeAllCollections()
@@ -156,7 +165,6 @@ class ScreenshotRepository(
         personClusterDao.observeAllClustersWithCover()
     val unscannedPeopleCount: Flow<Int> = dao.observeUnscannedPeopleCount()
     val mediaIdsWithPeopleOrPets: Flow<List<Long>> = personClusterDao.observeMediaIdsWithPeopleOrPets()
-    val settings: Flow<VaultSettingsState> = preferences.settingsFlow
 
     private val lockboxStorage = LockboxStorageManager(context)
     private val cleanupManager = MediaCleanupManager(context)
@@ -1939,6 +1947,17 @@ class ScreenshotRepository(
         VaultShotWidgetUpdater.requestRefreshAll(context)
     }
 
+    suspend fun updateCategoryLabelBatch(ids: List<Long>, categoryLabel: String) = withContext(Dispatchers.IO) {
+        if (ids.isEmpty()) return@withContext
+        val normalized = com.vaultshot.app.data.model.DynamicCategoryHelper.normalizeDisplayCategory(categoryLabel)
+            ?: ScreenshotCategory.OTHER.name
+        val items = dao.getByIds(ids)
+        items.forEach { current ->
+            dao.update(current.copy(category = normalized))
+        }
+        VaultShotWidgetUpdater.requestRefreshAll(context)
+    }
+
     suspend fun updateSummary(id: Long, newSummary: String) = withContext(Dispatchers.IO) {
         val current = dao.getById(id) ?: return@withContext
         if (newSummary.isNotBlank()) {
@@ -1991,6 +2010,36 @@ class ScreenshotRepository(
             }
         } else if (triggerScan) {
             enqueueBackgroundScan(replaceExisting = true)
+        }
+    }
+
+    suspend fun updateFoldersAndAiAnalysis(
+        useCustomGalleryFilter: Boolean,
+        galleryBucketIds: Set<String>,
+        galleryFolderNames: Set<String>,
+        useCustomAiFilter: Boolean,
+        aiAnalyzedBucketIds: Set<String>,
+        triggerScan: Boolean = true
+    ) = withContext(Dispatchers.IO) {
+        preferences.setFoldersAndAiAnalysis(
+            useCustomGalleryFilter = useCustomGalleryFilter,
+            galleryBucketIds = galleryBucketIds,
+            galleryFolderNames = galleryFolderNames,
+            useCustomAiFilter = useCustomAiFilter,
+            aiAnalyzedBucketIds = aiAnalyzedBucketIds
+        )
+        if (useCustomGalleryFilter || useCustomAiFilter) {
+            backfillMissingBucketIds()
+        }
+        if (triggerScan && (!useCustomGalleryFilter || galleryBucketIds.isNotEmpty())) {
+            val current = preferences.settingsFlow.first()
+            if (!current.hasCompletedInitialSetup) {
+                completeInitialSetup()
+            }
+            enqueueBackgroundScan(replaceExisting = true)
+            if (current.smartAiIndexingEnabled && current.isCloudAiConfigured) {
+                CloudAiIndexManager.start(context)
+            }
         }
     }
 
@@ -2912,6 +2961,23 @@ class ScreenshotRepository(
         VaultShotWidgetUpdater.requestRefreshAll(context)
     }
 
+    suspend fun setArchivedBatch(ids: List<Long>, archived: Boolean) = withContext(Dispatchers.IO) {
+        if (ids.isEmpty()) return@withContext
+        val items = dao.getByIds(ids)
+        items.forEach { current ->
+            if (archived) {
+                ReminderScheduler.cancelReminder(context, current.id)
+            }
+            dao.update(
+                current.copy(
+                    isArchived = archived,
+                    reminderEnabled = if (archived) false else current.reminderEnabled
+                )
+            )
+        }
+        VaultShotWidgetUpdater.requestRefreshAll(context)
+    }
+
     suspend fun deleteScreenshot(id: Long) = withContext(Dispatchers.IO) {
         val current = dao.getById(id)
         ReminderScheduler.cancelReminder(context, id)
@@ -2964,6 +3030,56 @@ class ScreenshotRepository(
                 lockboxStorage.deletePublicCopyLegacy(current.contentUri)
             } else {
                 false
+            }
+            Result.success(MoveToLockboxResult(deleteSender, legacyDeleted))
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
+    }
+
+    suspend fun moveBatchToLockbox(ids: List<Long>): Result<MoveToLockboxResult> = withContext(Dispatchers.IO) {
+        val items = dao.getByIds(ids).filter { !it.isLocked || it.lockboxPath.isNullOrBlank() }
+        if (items.isEmpty()) {
+            return@withContext Result.success(MoveToLockboxResult(null, false))
+        }
+        try {
+            val movedContentUris = mutableListOf<String>()
+            val affectedClusters = mutableSetOf<Long>()
+            for (current in items) {
+                val lockedFile = lockboxStorage.copyToLockbox(
+                    contentUri = current.contentUri,
+                    displayName = current.displayName,
+                    itemId = current.id
+                )
+                ReminderScheduler.cancelReminder(context, current.id)
+                affectedClusters.addAll(personClusterDao.getClusterIdsForMediaOnce(current.id))
+                personClusterDao.deleteCrossRefsForMedia(current.id)
+                dao.update(
+                    current.copy(
+                        isLocked = true,
+                        isArchived = false,
+                        isTrashed = false,
+                        trashedAt = null,
+                        reminderEnabled = false,
+                        lockboxPath = lockedFile.absolutePath,
+                        peopleScanned = false
+                    )
+                )
+                movedContentUris.add(current.contentUri)
+            }
+            if (affectedClusters.isNotEmpty()) {
+                reconcilePersonClusters(affectedClusters.toList())
+            }
+            VaultShotWidgetUpdater.requestRefreshAll(context)
+
+            val deleteSender = lockboxStorage.buildBatchPublicDeleteIntentSender(movedContentUris)
+            var legacyDeleted = false
+            if (deleteSender == null) {
+                movedContentUris.forEach { uri ->
+                    if (lockboxStorage.deletePublicCopyLegacy(uri)) {
+                        legacyDeleted = true
+                    }
+                }
             }
             Result.success(MoveToLockboxResult(deleteSender, legacyDeleted))
         } catch (e: Exception) {

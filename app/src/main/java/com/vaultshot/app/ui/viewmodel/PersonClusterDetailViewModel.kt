@@ -56,7 +56,7 @@ class PersonClusterDetailViewModel(
 
         val targetType = cluster?.cluster?.type
         val candidates = allClusters
-            .filter { it.cluster.id != clusterId && !it.cluster.isHidden }
+            .filter { it.cluster.id != clusterId && !it.cluster.isHidden && it.isSubstantialGroup }
             .sortedWith(
                 compareByDescending<PersonClusterWithCover> { it.cluster.type == targetType }
                     .thenByDescending { it.hasAssignedName }

@@ -392,22 +392,15 @@ fun PeoplePetsBottomSheet(
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     var activeFilter by rememberSaveable { mutableStateOf(PeopleSheetFilter.ALL) }
-    var showSinglePhotoGroups by rememberSaveable { mutableStateOf(false) }
     var showOverflowMenu by remember { mutableStateOf(false) }
     var showResetConfirmDialog by rememberSaveable { mutableStateOf(false) }
 
-    val allVisibleClusters = remember(allClusters) { allClusters.filterNot { it.cluster.isHidden } }
-    val singlePhotoHiddenCount = remember(allVisibleClusters) {
-        allVisibleClusters.count { !it.isSubstantialGroup }
+    val visibleClusters = remember(allClusters) {
+        allClusters.filter { !it.cluster.isHidden && it.isSubstantialGroup }
     }
-    val visibleClusters = remember(allVisibleClusters, showSinglePhotoGroups) {
-        if (showSinglePhotoGroups) {
-            allVisibleClusters
-        } else {
-            allVisibleClusters.filter { it.isSubstantialGroup }
-        }
+    val hiddenClusters = remember(allClusters) {
+        allClusters.filter { it.cluster.isHidden && it.isSubstantialGroup }
     }
-    val hiddenClusters = remember(allClusters) { allClusters.filter { it.cluster.isHidden } }
     val peopleCount = remember(visibleClusters) {
         visibleClusters.count { it.cluster.type == PersonClusterEntity.TYPE_PERSON }
     }
@@ -754,7 +747,6 @@ fun PeoplePetsBottomSheet(
                     filter = activeFilter,
                     isScanning = clusterProgress.isRunning,
                     hasUnscannedPhotos = unscannedCount > 0,
-                    hiddenSinglePhotoCount = if (showSinglePhotoGroups) 0 else singlePhotoHiddenCount,
                     onTriggerScan = onTriggerScan
                 )
             } else {
@@ -794,54 +786,6 @@ fun PeoplePetsBottomSheet(
                             }
                         }
                     }
-                }
-            }
-
-            if (activeFilter != PeopleSheetFilter.HIDDEN) {
-                HorizontalDivider(
-                    color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f),
-                    modifier = Modifier.padding(top = 8.dp, start = 20.dp, end = 20.dp)
-                )
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .defaultMinSize(minHeight = 48.dp)
-                        .clickable { showSinglePhotoGroups = !showSinglePhotoGroups }
-                        .padding(horizontal = 20.dp, vertical = 6.dp)
-                        .testTag("people_sheet_show_single_photo_row"),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween
-                ) {
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = stringResource(R.string.people_show_single_photo_groups),
-                            style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium),
-                            color = MaterialTheme.colorScheme.onSurface
-                        )
-                        val toggleSubtitle = when {
-                            showSinglePhotoGroups ->
-                                stringResource(R.string.people_show_single_photo_subtitle_all)
-                            singlePhotoHiddenCount > 0 ->
-                                stringResource(
-                                    R.string.people_show_single_photo_subtitle_hidden,
-                                    singlePhotoHiddenCount
-                                )
-                            else -> null
-                        }
-                        if (toggleSubtitle != null) {
-                            Text(
-                                text = toggleSubtitle,
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                        }
-                    }
-                    Spacer(Modifier.width(12.dp))
-                    Switch(
-                        checked = showSinglePhotoGroups,
-                        onCheckedChange = { showSinglePhotoGroups = it },
-                        modifier = Modifier.testTag("people_sheet_show_single_photo_switch")
-                    )
                 }
             }
         }
@@ -888,7 +832,6 @@ private fun PeoplePetsEmptyState(
     filter: PeopleSheetFilter,
     isScanning: Boolean,
     hasUnscannedPhotos: Boolean,
-    hiddenSinglePhotoCount: Int = 0,
     onTriggerScan: () -> Unit
 ) {
     Column(
@@ -926,7 +869,6 @@ private fun PeoplePetsEmptyState(
             isScanning -> stringResource(R.string.people_scanning_subtitle)
             filter == PeopleSheetFilter.PETS -> stringResource(R.string.people_empty_pets_subtitle)
             filter == PeopleSheetFilter.HIDDEN -> stringResource(R.string.people_empty_hidden_subtitle)
-            hiddenSinglePhotoCount > 0 -> stringResource(R.string.people_empty_only_single_photo_subtitle)
             else -> stringResource(R.string.people_empty_subtitle)
         }
         Text(

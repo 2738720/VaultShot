@@ -51,6 +51,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ViewList
 import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.outlined.FavoriteBorder
+import androidx.compose.material.icons.outlined.FolderOpen
 import androidx.compose.material.icons.outlined.Lock
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Archive
@@ -164,6 +165,7 @@ import com.vaultshot.app.domain.share.ExifStripper
 import com.vaultshot.app.ui.components.AssignCollectionsSheet
 import com.vaultshot.app.ui.components.CollectionEditorDialog
 import com.vaultshot.app.ui.components.CollectionVisuals
+import com.vaultshot.app.ui.components.FoldersAndAnalysisBottomSheet
 import com.vaultshot.app.ui.components.ShareLinkBottomSheet
 import com.vaultshot.app.ui.components.CountdownPill
 import com.vaultshot.app.ui.components.DynamicCategoryBadgePill
@@ -218,6 +220,8 @@ fun VaultScreen(
 ) {
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
     val shareLinkState by viewModel.shareLinkState.collectAsStateWithLifecycle()
+    val deviceFolders by viewModel.deviceFolders.collectAsStateWithLifecycle()
+    val isLoadingFolders by viewModel.isLoadingFolders.collectAsStateWithLifecycle()
     val context = LocalContext.current
     val keyboardController = LocalSoftwareKeyboardController.current
     val focusManager = LocalFocusManager.current
@@ -227,6 +231,7 @@ fun VaultScreen(
     var searchExpanded by rememberSaveable { mutableStateOf(false) }
     var showAiSetupSheet by rememberSaveable { mutableStateOf(false) }
     var showPeoplePetsSheet by rememberSaveable { mutableStateOf(false) }
+    var showFoldersAnalysisSheet by rememberSaveable { mutableStateOf(false) }
     var showLayoutMenu by remember { mutableStateOf(false) }
     var showVaultOverflowMenu by remember { mutableStateOf(false) }
     var showExportSheet by remember { mutableStateOf(false) }
@@ -289,9 +294,29 @@ fun VaultScreen(
         contract = ActivityResultContracts.RequestMultiplePermissions()
     ) { results ->
         viewModel.refreshMediaPermission()
+        viewModel.loadDeviceFolders()
         if (results.values.any { it } && uiState.settings.hasCompletedInitialSetup) {
             viewModel.scanDeviceScreenshots()
         }
+    }
+
+    val videoPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        viewModel.refreshMediaPermission()
+        if (granted) {
+            viewModel.setAnalyzeVideos(true)
+            viewModel.loadDeviceFolders()
+        } else {
+            viewModel.setAnalyzeVideos(false)
+            viewModel.showMessage("Video access permission is required to analyze videos")
+        }
+    }
+
+    val lockboxPublicDeleteLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.StartIntentSenderForResult()
+    ) { _ ->
+        viewModel.refreshMediaPermission()
     }
 
     val batchDeleteLauncher = rememberLauncherForActivityResult(
@@ -377,7 +402,6 @@ fun VaultScreen(
                     selectedCount = uiState.selectedIds.size,
                     allSelectedFavorited = allSelectedFavorited,
                     isDeleting = uiState.isDeletingSelection,
-                    isExporting = uiState.isExporting,
                     isSharing = isPreparingShare,
                     onCancel = { viewModel.clearSelection() },
                     onToggleFavorite = { viewModel.toggleFavoriteSelected() },
@@ -425,8 +449,15 @@ fun VaultScreen(
                             shareLinkItemsSnapshot = selected
                         }
                     },
-                    onExport = { showExportSheet = true },
-                    onAddToCollection = { showBulkCollectionsSheet = true },
+                    onCompare = {
+                        val ids = uiState.selectedIds
+                        if (ids.size in 2..3) {
+                            viewModel.clearSelection()
+                            onCompareItems(ids)
+                        } else {
+                            viewModel.showMessage("Select 2 or 3 items to compare")
+                        }
+                    },
                     onCopy = {
                         val copied = MediaClipboardHelper.copyMediaToClipboard(
                             context,
@@ -441,34 +472,13 @@ fun VaultScreen(
                             }
                         )
                     },
-                    onCompare = {
-                        val ids = uiState.selectedIds
-                        if (ids.size in 2..3) {
-                            viewModel.clearSelection()
-                            onCompareItems(ids)
-                        } else {
-                            viewModel.showMessage("Select 2 or 3 items to compare")
+                    onMoveToLockbox = {
+                        viewModel.moveSelectedToLockbox { sender ->
+                            lockboxPublicDeleteLauncher.launch(IntentSenderRequest.Builder(sender).build())
                         }
                     },
-                    onSwipeLock = {
-                        val ids = uiState.selectedIds
-                        if (ids.isEmpty()) return@MultiSelectTopActionBar
-                        val readinessError = BiometricAuthHelper.checkCanAuthenticateError(
-                            context = context,
-                            featureName = "Swipe Lock"
-                        )
-                        if (readinessError != null) {
-                            viewModel.showMessage(readinessError)
-                            return@MultiSelectTopActionBar
-                        }
-                        if (!uiState.settings.hasSeenSwipeLockTip) {
-                            pendingSwipeLockIds = ids
-                            showSwipeLockTipDialog = true
-                        } else {
-                            viewModel.clearSelection()
-                            onSwipeLockItems(ids)
-                        }
-                    },
+                    onAddToCategory = { showBulkCollectionsSheet = true },
+                    onArchive = { viewModel.archiveSelected() },
                     onDelete = {
                         viewModel.requestDeleteSelected { sender ->
                             batchDeleteLauncher.launch(IntentSenderRequest.Builder(sender).build())
@@ -604,18 +614,21 @@ fun VaultScreen(
                         }
 
                         FilledTonalIconButton(
-                            onClick = onOpenArchived,
+                            onClick = {
+                                showFoldersAnalysisSheet = true
+                                viewModel.loadDeviceFolders()
+                            },
                             modifier = Modifier
                                 .size(48.dp)
-                                .testTag("vault_archived_button"),
+                                .testTag("vault_folders_analysis_button"),
                             colors = IconButtonDefaults.filledTonalIconButtonColors(
                                 containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
                                 contentColor = MaterialTheme.colorScheme.onSurface
                             )
                         ) {
                             Icon(
-                                imageVector = Icons.Rounded.Archive,
-                                contentDescription = "Archived photos"
+                                imageVector = Icons.Outlined.FolderOpen,
+                                contentDescription = "Folders & AI Analysis"
                             )
                         }
 
@@ -2291,10 +2304,60 @@ fun VaultScreen(
         )
     }
 
+    if (showFoldersAnalysisSheet) {
+        val galleryBucketIds = remember(uiState.settings, deviceFolders) {
+            uiState.settings.resolveGalleryBucketIds(deviceFolders)
+        }
+        val aiAnalyzedBucketIds = remember(uiState.settings, deviceFolders) {
+            uiState.settings.resolveAiAnalyzedBucketIds(deviceFolders)
+        }
+        FoldersAndAnalysisBottomSheet(
+            folders = deviceFolders,
+            galleryBucketIds = galleryBucketIds,
+            aiAnalyzedBucketIds = aiAnalyzedBucketIds,
+            analyzeVideos = uiState.settings.indexVideos,
+            isLoading = isLoadingFolders,
+            hasMediaPermission = uiState.hasMediaPermission,
+            onToggleAnalyzeVideos = { enabled ->
+                if (!enabled) {
+                    viewModel.setAnalyzeVideos(false)
+                } else {
+                    val videoPerm = MediaStoreScreenshotScanner.requiredVideoPermission()
+                    if (ContextCompat.checkSelfPermission(context, videoPerm) == PackageManager.PERMISSION_GRANTED) {
+                        viewModel.setAnalyzeVideos(true)
+                    } else {
+                        videoPermissionLauncher.launch(videoPerm)
+                    }
+                }
+            },
+            onToggleShowInGallery = { folder, enabled ->
+                viewModel.toggleFolderShowInGallery(folder, enabled)
+            },
+            onToggleAiAnalyze = { folder, enabled ->
+                viewModel.toggleFolderAiAnalyze(folder, enabled)
+            },
+            onRefreshFolders = { viewModel.loadDeviceFolders() },
+            onRequestMediaPermission = {
+                val perms = linkedSetOf(
+                    MediaStoreScreenshotScanner.requiredMediaPermission(),
+                    MediaStoreScreenshotScanner.requiredVideoPermission()
+                ).filter {
+                    ContextCompat.checkSelfPermission(context, it) != PackageManager.PERMISSION_GRANTED
+                }
+                if (perms.isNotEmpty()) {
+                    mediaPermissionLauncher.launch(perms.toTypedArray())
+                } else {
+                    viewModel.loadDeviceFolders()
+                }
+            },
+            onDismiss = { showFoldersAnalysisSheet = false }
+        )
+    }
+
     if (showBulkCollectionsSheet && uiState.isMultiSelectMode) {
         AssignCollectionsSheet(
-            title = "Add to Collection",
-            subtitle = "Add ${uiState.selectedIds.size} selected item${if (uiState.selectedIds.size == 1) "" else "s"} to a custom collection",
+            title = "Add to Category",
+            subtitle = "Assign ${uiState.selectedIds.size} selected item${if (uiState.selectedIds.size == 1) "" else "s"} to a category or collection",
             collections = uiState.customCollections,
             assignedCollectionIds = emptySet(),
             onToggleCollection = { col ->
@@ -2312,6 +2375,10 @@ fun VaultScreen(
                 editingCollection = col
                 assignSelectionAfterCreate = false
                 showCollectionEditor = true
+            },
+            onAssignCategory = { categoryLabel ->
+                showBulkCollectionsSheet = false
+                viewModel.assignCategoryToSelected(categoryLabel)
             },
             onDismiss = { showBulkCollectionsSheet = false }
         )
@@ -2408,20 +2475,21 @@ private fun MultiSelectTopActionBar(
     selectedCount: Int,
     allSelectedFavorited: Boolean,
     isDeleting: Boolean,
-    isExporting: Boolean,
     isSharing: Boolean,
     onCancel: () -> Unit,
     onToggleFavorite: () -> Unit,
     onShare: () -> Unit,
     onShareLink: () -> Unit,
-    onExport: () -> Unit,
-    onAddToCollection: () -> Unit,
-    onCopy: () -> Unit,
     onCompare: () -> Unit,
-    onSwipeLock: () -> Unit,
+    onCopy: () -> Unit,
+    onMoveToLockbox: () -> Unit,
+    onAddToCategory: () -> Unit,
+    onArchive: () -> Unit,
     onDelete: () -> Unit
 ) {
     val canCompare = selectedCount in 2..3
+    var showMoreMenu by remember { mutableStateOf(false) }
+
     Surface(
         color = MaterialTheme.colorScheme.surfaceContainerHigh,
         shape = RoundedCornerShape(18.dp),
@@ -2458,9 +2526,6 @@ private fun MultiSelectTopActionBar(
             }
 
             Row(
-                modifier = Modifier
-                    .weight(1f)
-                    .horizontalScroll(rememberScrollState()),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.End
             ) {
@@ -2485,18 +2550,6 @@ private fun MultiSelectTopActionBar(
                         } else {
                             MaterialTheme.colorScheme.primary
                         }
-                    )
-                }
-
-                IconButton(
-                    onClick = onSwipeLock,
-                    enabled = !isDeleting,
-                    modifier = Modifier.testTag("vault_multiselect_swipe_lock_button")
-                ) {
-                    Icon(
-                        imageVector = Icons.Outlined.Lock,
-                        contentDescription = stringResource(R.string.swipe_lock_selected_action_desc),
-                        tint = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                 }
 
@@ -2531,78 +2584,127 @@ private fun MultiSelectTopActionBar(
                     )
                 }
 
-                IconButton(
-                    onClick = onExport,
-                    enabled = !isExporting && !isDeleting,
-                    modifier = Modifier.testTag("vault_multiselect_export_button")
-                ) {
-                    if (isExporting) {
-                        CircularProgressIndicator(
-                            modifier = Modifier.size(18.dp),
-                            strokeWidth = 2.dp
-                        )
-                    } else {
-                        Icon(
-                            imageVector = Icons.Rounded.IosShare,
-                            contentDescription = "Export selected as PDF or Markdown",
-                            tint = MaterialTheme.colorScheme.primary
-                        )
-                    }
-                }
-
-                IconButton(
-                    onClick = onAddToCollection,
-                    enabled = !isDeleting,
-                    modifier = Modifier.testTag("vault_multiselect_collection_button")
-                ) {
-                    Icon(
-                        imageVector = Icons.Rounded.CreateNewFolder,
-                        contentDescription = "Add selected to collection",
-                        tint = MaterialTheme.colorScheme.primary
-                    )
-                }
-
-                IconButton(
-                    onClick = onCopy,
-                    modifier = Modifier.testTag("vault_multiselect_copy_button")
-                ) {
-                    Icon(
-                        imageVector = Icons.Rounded.ContentCopy,
-                        contentDescription = "Copy selected to clipboard",
-                        tint = MaterialTheme.colorScheme.primary
-                    )
-                }
-
-                IconButton(
-                    onClick = onCompare,
-                    modifier = Modifier.testTag("vault_compare_button")
-                ) {
-                    Icon(
-                        imageVector = Icons.Rounded.CompareArrows,
-                        contentDescription = "Compare selected items",
-                        tint = if (canCompare) {
-                            MaterialTheme.colorScheme.primary
+                Box {
+                    IconButton(
+                        onClick = { showMoreMenu = true },
+                        enabled = !isDeleting,
+                        modifier = Modifier.testTag("vault_multiselect_more_button")
+                    ) {
+                        if (isDeleting) {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(18.dp),
+                                strokeWidth = 2.dp
+                            )
                         } else {
-                            MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.45f)
+                            Icon(
+                                imageVector = Icons.Rounded.MoreVert,
+                                contentDescription = "More actions",
+                                tint = MaterialTheme.colorScheme.onSurface
+                            )
                         }
-                    )
-                }
+                    }
 
-                IconButton(
-                    onClick = onDelete,
-                    enabled = !isDeleting,
-                    modifier = Modifier.testTag("vault_multiselect_delete_button")
-                ) {
-                    if (isDeleting) {
-                        CircularProgressIndicator(
-                            modifier = Modifier.size(18.dp),
-                            strokeWidth = 2.dp
+                    DropdownMenu(
+                        expanded = showMoreMenu,
+                        onDismissRequest = { showMoreMenu = false }
+                    ) {
+                        DropdownMenuItem(
+                            text = { Text("AI Compare") },
+                            leadingIcon = {
+                                Icon(
+                                    imageVector = Icons.Rounded.CompareArrows,
+                                    contentDescription = null,
+                                    tint = if (canCompare) {
+                                        MaterialTheme.colorScheme.primary
+                                    } else {
+                                        MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.55f)
+                                    }
+                                )
+                            },
+                            onClick = {
+                                showMoreMenu = false
+                                onCompare()
+                            },
+                            modifier = Modifier.testTag("vault_compare_button")
                         )
-                    } else {
-                        Icon(
-                            imageVector = Icons.Rounded.DeleteOutline,
-                            contentDescription = "Delete selected items",
-                            tint = MaterialTheme.colorScheme.error
+                        DropdownMenuItem(
+                            text = { Text("Copy Images") },
+                            leadingIcon = {
+                                Icon(
+                                    imageVector = Icons.Rounded.ContentCopy,
+                                    contentDescription = null
+                                )
+                            },
+                            onClick = {
+                                showMoreMenu = false
+                                onCopy()
+                            },
+                            modifier = Modifier.testTag("vault_multiselect_copy_button")
+                        )
+                        DropdownMenuItem(
+                            text = { Text("Move to Lockbox") },
+                            leadingIcon = {
+                                Icon(
+                                    imageVector = Icons.Outlined.Lock,
+                                    contentDescription = null
+                                )
+                            },
+                            onClick = {
+                                showMoreMenu = false
+                                onMoveToLockbox()
+                            },
+                            modifier = Modifier.testTag("vault_multiselect_lockbox_button")
+                        )
+                        DropdownMenuItem(
+                            text = { Text("Add to Category") },
+                            leadingIcon = {
+                                Icon(
+                                    imageVector = Icons.Rounded.CreateNewFolder,
+                                    contentDescription = null
+                                )
+                            },
+                            onClick = {
+                                showMoreMenu = false
+                                onAddToCategory()
+                            },
+                            modifier = Modifier.testTag("vault_multiselect_category_button")
+                        )
+                        DropdownMenuItem(
+                            text = { Text("Archive") },
+                            leadingIcon = {
+                                Icon(
+                                    imageVector = Icons.Rounded.Archive,
+                                    contentDescription = null
+                                )
+                            },
+                            onClick = {
+                                showMoreMenu = false
+                                onArchive()
+                            },
+                            modifier = Modifier.testTag("vault_multiselect_archive_button")
+                        )
+                        HorizontalDivider(
+                            color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)
+                        )
+                        DropdownMenuItem(
+                            text = {
+                                Text(
+                                    text = "Move to Trash",
+                                    color = MaterialTheme.colorScheme.error
+                                )
+                            },
+                            leadingIcon = {
+                                Icon(
+                                    imageVector = Icons.Rounded.DeleteOutline,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.error
+                                )
+                            },
+                            onClick = {
+                                showMoreMenu = false
+                                onDelete()
+                            },
+                            modifier = Modifier.testTag("vault_multiselect_delete_button")
                         )
                     }
                 }
