@@ -1,0 +1,4 @@
+User-agent: *
+Allow: /
+
+Sitemap: https://2738720.github.io/VaultShot/sitemap.xml

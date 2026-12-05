@@ -1,0 +1,373 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>VaultShot: Local-First Open-Source Android Gallery</title>
+  <meta name="description" content="VaultShot is a local-first, open-source Android gallery and screenshot organizer with on-device ML Kit AI, cleanup tools, encrypted share links, and zero telemetry.">
+  <meta name="theme-color" content="#0B0C0E">
+  <link rel="canonical" href="https://2738720.github.io/VaultShot/">
+  <link rel="icon" type="image/png" href="appicon.png">
+  <link rel="apple-touch-icon" href="appicon.png">
+
+  <!-- Open Graph -->
+  <meta property="og:type" content="website">
+  <meta property="og:site_name" content="VaultShot">
+  <meta property="og:title" content="VaultShot: Local-First Open-Source Android Gallery">
+  <meta property="og:description" content="Organize screenshots and photos with on-device ML Kit AI, exact duplicate cleanup, biometric Lockbox, and zero telemetry.">
+  <meta property="og:url" content="https://2738720.github.io/VaultShot/">
+  <meta property="og:image" content="https://2738720.github.io/VaultShot/appicon.png">
+
+  <!-- Twitter -->
+  <meta name="twitter:card" content="summary">
+  <meta name="twitter:title" content="VaultShot: Local-First Open-Source Android Gallery">
+  <meta name="twitter:description" content="Local-first, open-source Android gallery with on-device ML Kit AI, cleanup gestures, encrypted share links, and zero telemetry.">
+  <meta name="twitter:image" content="https://2738720.github.io/VaultShot/appicon.png">
+
+  <!-- Fonts -->
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;600&family=Plus+Jakarta+Sans:wght@400;500;600;700&display=swap" rel="stylesheet">
+
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+  <a class="skip-link" href="#main">Skip to content</a>
+
+  <header class="site-header">
+    <div class="container header-inner">
+      <a class="brand" href="#top" aria-label="VaultShot home">
+        <img class="brand-icon" src="appicon.png" alt="VaultShot app icon" width="28" height="28">
+        <span class="brand-name">VaultShot</span>
+      </a>
+
+      <nav class="site-nav" id="site-nav" aria-label="Primary navigation">
+        <a href="#features">Features</a>
+        <a href="#privacy">Privacy</a>
+        <a href="https://github.com/2738720/VaultShot" target="_blank" rel="noopener noreferrer">GitHub</a>
+      </nav>
+
+      <div class="header-actions">
+        <a class="btn btn-primary btn-sm" id="nav-download-btn" href="https://github.com/2738720/VaultShot/releases/latest" target="_blank" rel="noopener noreferrer">
+          Download
+        </a>
+        <button class="nav-toggle" id="nav-toggle" type="button" aria-expanded="false" aria-controls="mobile-menu" aria-label="Toggle navigation menu">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true">
+            <line x1="4" y1="7" x2="20" y2="7"></line>
+            <line x1="4" y1="12" x2="20" y2="12"></line>
+            <line x1="4" y1="17" x2="20" y2="17"></line>
+          </svg>
+        </button>
+      </div>
+    </div>
+
+    <div class="mobile-menu" id="mobile-menu" hidden>
+      <div class="container mobile-menu-inner">
+        <a href="#features">Features</a>
+        <a href="#privacy">Privacy</a>
+        <a href="#release">Release &amp; Install</a>
+        <a href="https://github.com/2738720/VaultShot" target="_blank" rel="noopener noreferrer">GitHub</a>
+      </div>
+    </div>
+  </header>
+
+  <main id="main">
+    <!-- Hero -->
+    <section class="hero" id="top">
+      <div class="container hero-grid">
+        <div class="hero-copy">
+          <div class="hero-meta">
+            <span class="pill">OPEN SOURCE ANDROID</span>
+            <span class="version-badge" id="hero-version-badge">Releases</span>
+          </div>
+
+          <h1>A local-first gallery built for screenshots and photos.</h1>
+
+          <p class="hero-pitch">
+            VaultShot organizes your Android media library on-device with ML Kit OCR, smart cleanup, and biometric storage, with zero telemetry or tracking. Keep it completely offline, or plug in your own API key for vision search and translation.
+          </p>
+
+          <div class="hero-cta-row">
+            <a class="btn btn-primary" id="hero-download-btn" href="https://github.com/2738720/VaultShot/releases/latest" target="_blank" rel="noopener noreferrer">
+              <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path>
+                <polyline points="7 10 12 15 17 10"></polyline>
+                <line x1="12" y1="15" x2="12" y2="3"></line>
+              </svg>
+              <span>Download APK</span>
+            </a>
+            <a class="btn btn-secondary" href="https://github.com/2738720/VaultShot" target="_blank" rel="noopener noreferrer">
+              View Source
+            </a>
+          </div>
+
+          <p class="hero-release-readout mono" id="hero-release-readout">
+            Loading latest release from GitHub...
+          </p>
+        </div>
+
+        <div class="hero-visual">
+          <figure class="device-frame device-frame-hero">
+            <img src="screenshots/vault_grid.png" alt="VaultShot main gallery grid showing search bar, People and Pets clusters, and photo grid" width="720" height="1604">
+          </figure>
+        </div>
+      </div>
+    </section>
+
+    <!-- Core Features -->
+    <section class="section features-section" id="features">
+      <div class="container">
+        <div class="section-header">
+          <span class="section-kicker mono">01 / CORE CAPABILITIES</span>
+          <h2>Practical tools for cluttered camera rolls.</h2>
+          <p class="section-lead">Every feature is built around local speed, clear controls, and keeping your media under your ownership.</p>
+        </div>
+
+        <!-- Feature Row 1: On-Device AI & OCR -->
+        <article class="feature-row">
+          <div class="feature-copy">
+            <span class="feature-tag mono">ON-DEVICE ML KIT + OPTIONAL BYOK</span>
+            <h3>On-device AI Smart Crop, Auto-Editor, and offline OCR</h3>
+            <p>
+              Extract text, translate dense menus or documents with an image overlay, cluster faces and pets locally, and run subject-aware Smart Crop and one-tap Auto-Editor using ML Kit without an internet connection.
+            </p>
+            <p>
+              Want natural-language search across thousands of screenshots? Switch on Bring-Your-Own-Key indexing with Gemini, OpenAI, Claude, OpenRouter, or a custom endpoint, or leave Offline Only enabled at any time.
+            </p>
+            <ul class="spec-list mono">
+              <li>Offline OCR and language packs via ML Kit</li>
+              <li>Subject-aware Smart Crop and Auto-Editor</li>
+              <li>Local People and Pets face clustering</li>
+            </ul>
+          </div>
+
+          <div class="feature-media-pair">
+            <figure class="device-frame">
+              <img src="screenshots/translation.png" alt="VaultShot live image translation replacing French menu text with English overlay" width="720" height="1604" loading="lazy">
+              <figcaption class="frame-caption mono">In-place OCR translation</figcaption>
+            </figure>
+            <figure class="device-frame">
+              <img src="screenshots/ask_ai.png" alt="VaultShot natural-language search matching a query for french menu" width="720" height="1604" loading="lazy">
+              <figcaption class="frame-caption mono">Natural-language search</figcaption>
+            </figure>
+          </div>
+        </article>
+
+        <!-- Feature Row 2: Cleanup Tab -->
+        <article class="feature-row feature-row-reverse">
+          <div class="feature-copy">
+            <span class="feature-tag mono">CLEANUP STUDIO</span>
+            <h3>Exact duplicate detection and swipe-to-clean gestures</h3>
+            <p>
+              The Cleanup tab separates one-off clutter from photos you care about. It groups byte-identical files using SHA-256 hashing, flags expired 2FA codes or tracking screenshots, and gives you a fast swipe deck to trash or keep items.
+            </p>
+            <p>
+              Strict local safeguards protect Favorites, Lockbox items, People and Pets clusters, and camera photos from accidental deletion, while Android's 30-day Trash lets you undo mistakes.
+            </p>
+            <ul class="spec-list mono">
+              <li>SHA-256 exact duplicate grouping</li>
+              <li>Swipe left to trash, swipe right to keep</li>
+              <li>Built-in guards for Favorites and Lockbox</li>
+            </ul>
+          </div>
+
+          <div class="feature-media-single">
+            <figure class="device-frame">
+              <img src="screenshots/cleanup.png" alt="VaultShot Cleanup Studio showing Smart Junk, Duplicates, and Swipe Clean deck" width="720" height="1604" loading="lazy">
+              <figcaption class="frame-caption mono">Cleanup Studio: Swipe Clean</figcaption>
+            </figure>
+          </div>
+        </article>
+
+        <!-- Bento Row 3: Lockbox + Encrypted Share Links & Cloud Backup -->
+        <div class="bento-grid">
+          <article class="bento-card">
+            <div class="bento-copy">
+              <span class="feature-tag mono">PRIVACY &amp; SHARING</span>
+              <h3>Biometric Lockbox and temporary encrypted share links</h3>
+              <p>
+                Move IDs, recovery codes, and banking screenshots into app-private internal storage behind biometric unlock, completely hidden from the main grid and search.
+              </p>
+              <p>
+                When sharing across devices, VaultShot auto-routes sensitive items through end-to-end encrypted temporary links (where the decryption key stays inside the URL fragment) and strips GPS and camera EXIF tags before upload. Handing your phone to a friend? Enable Swipe Lock to pin the viewer to a single photo.
+              </p>
+              <ul class="spec-list mono">
+                <li>Biometric internal Lockbox and Swipe Lock</li>
+                <li>Auto E2EE temporary links with QR codes</li>
+                <li>EXIF GPS and device metadata stripping</li>
+              </ul>
+            </div>
+            <div class="bento-media">
+              <figure class="device-frame device-frame-compact">
+                <img src="screenshots/lockbox.png" alt="VaultShot Biometric Lockbox unlock screen" width="720" height="1604" loading="lazy">
+              </figure>
+            </div>
+          </article>
+
+          <article class="bento-card">
+            <div class="bento-copy">
+              <span class="feature-tag mono">CLOUD BACKUP &amp; BYOK</span>
+              <h3>Multi-provider backup with drive.file scoped access</h3>
+              <p>
+                Back up your library on your schedule (6h, daily, weekly, Wi-Fi and charging constraints) to Google Drive, S3-compatible buckets (Cloudflare R2, Backblaze B2, AWS S3, Wasabi, MinIO), WebDAV (Nextcloud, Synology, Koofr, pCloud), or a local folder.
+              </p>
+              <p>
+                Google Drive integration uses the restricted <code class="inline-code">drive.file</code> OAuth scope so VaultShot can only see and touch its own dedicated <code class="inline-code">VaultShot</code> backup folder. Turn on on-device Storage Saver compression to cut cloud usage by 50 to 70 percent.
+              </p>
+              <ul class="spec-list mono">
+                <li>Google Drive drive.file scope only</li>
+                <li>S3-compatible, WebDAV, and local folder</li>
+                <li>On-device Storage Saver compression</li>
+              </ul>
+            </div>
+            <div class="bento-media">
+              <figure class="device-frame device-frame-compact">
+                <img src="screenshots/settings.png" alt="VaultShot AI Assistant settings showing provider selector, API key entry, and Offline Only option" width="720" height="1604" loading="lazy">
+              </figure>
+            </div>
+          </article>
+        </div>
+      </div>
+    </section>
+
+    <!-- Privacy & Architecture Strip -->
+    <section class="section architecture-section" id="privacy">
+      <div class="container">
+        <div class="section-header compact-header">
+          <span class="section-kicker mono">02 / ARCHITECTURE &amp; PRIVACY</span>
+          <h2>Built like a native Android tool, not a cloud wrapper.</h2>
+        </div>
+
+        <div class="spec-strip">
+          <div class="spec-cell">
+            <span class="spec-label mono">STACK</span>
+            <h3>Kotlin + Jetpack Compose</h3>
+            <p>Native Material 3 UI targeting Android 7.0+ (API 24+) with Media3 ExoPlayer and WorkManager background jobs.</p>
+          </div>
+          <div class="spec-cell">
+            <span class="spec-label mono">LOCAL STORAGE</span>
+            <h3>Room + DataStore</h3>
+            <p>All search metadata, full-text FTS indices, face clusters, and app preferences stay stored locally on your device.</p>
+          </div>
+          <div class="spec-cell">
+            <span class="spec-label mono">TELEMETRY</span>
+            <h3>Zero analytics or trackers</h3>
+            <p>No VaultShot servers, no crash-reporting SDKs, no ad trackers, and no account required to open your gallery.</p>
+          </div>
+          <div class="spec-cell">
+            <span class="spec-label mono">TRANSPARENCY</span>
+            <h3>Open-source on GitHub</h3>
+            <p>Every permission, Room migration, OAuth scope, and share provider can be audited directly in the repository.</p>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Latest Release & Install Guide -->
+    <section class="section release-section" id="release">
+      <div class="container">
+        <div class="section-header compact-header">
+          <span class="section-kicker mono">03 / RELEASE &amp; SIDELOADING</span>
+          <h2>Get the latest APK.</h2>
+        </div>
+
+        <div class="release-grid">
+          <div class="release-card">
+            <div class="release-card-top">
+              <div>
+                <span class="spec-label mono">LATEST GITHUB RELEASE</span>
+                <div class="release-title-row">
+                  <h3 id="release-version">VaultShot Latest</h3>
+                  <span class="pill pill-accent mono" id="release-tag">latest</span>
+                </div>
+              </div>
+              <a class="btn btn-primary" id="release-download-btn" href="https://github.com/2738720/VaultShot/releases/latest" target="_blank" rel="noopener noreferrer">
+                Download APK
+              </a>
+            </div>
+
+            <dl class="release-stats mono">
+              <div>
+                <dt>Asset</dt>
+                <dd id="release-asset-name">GitHub Releases (.apk)</dd>
+              </div>
+              <div>
+                <dt>Size</dt>
+                <dd id="release-size">See GitHub</dd>
+              </div>
+              <div>
+                <dt>Published</dt>
+                <dd id="release-date">Latest build</dd>
+              </div>
+            </dl>
+
+            <div class="release-links-row">
+              <a class="text-link mono" id="release-secondary-apk" href="https://github.com/2738720/VaultShot/releases/latest" target="_blank" rel="noopener noreferrer" hidden></a>
+              <a class="text-link mono" id="release-fallback-link" href="https://github.com/2738720/VaultShot/releases/latest" target="_blank" rel="noopener noreferrer">
+                All releases on GitHub &rarr;
+              </a>
+            </div>
+
+            <details class="release-notes" id="release-notes-details">
+              <summary>
+                <span>Latest Release Notes</span>
+                <span class="summary-hint mono" id="release-notes-status">Changelog</span>
+              </summary>
+              <div class="release-notes-body" id="release-notes-body">
+                <p>Loading release notes from GitHub...</p>
+              </div>
+            </details>
+          </div>
+
+          <div class="install-card">
+            <span class="spec-label mono">3-STEP ANDROID INSTALL</span>
+            <h3>Sideload in under a minute</h3>
+            <ol class="install-steps">
+              <li>
+                <span class="step-num mono">01</span>
+                <div>
+                  <strong>Download the APK</strong>
+                  <p>Grab the <code class="inline-code">arm64</code> build above (recommended for nearly all modern Android phones) or <code class="inline-code">arm32</code> for older 32-bit devices.</p>
+                </div>
+              </li>
+              <li>
+                <span class="step-num mono">02</span>
+                <div>
+                  <strong>Allow unknown app installs</strong>
+                  <p>Tap the downloaded <code class="inline-code">.apk</code> file and enable "Install unknown apps" for your browser or file manager if Android prompts you.</p>
+                </div>
+              </li>
+              <li>
+                <span class="step-num mono">03</span>
+                <div>
+                  <strong>Grant media permissions</strong>
+                  <p>Launch VaultShot to scan your photos and screenshots locally. Optionally open Settings &gt; AI Assistant to connect your own API key.</p>
+                </div>
+              </li>
+            </ol>
+          </div>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <footer class="site-footer">
+    <div class="container footer-inner">
+      <div class="footer-left">
+        <img src="appicon.png" alt="" width="20" height="20" aria-hidden="true">
+        <span>VaultShot (<code class="inline-code">com.vaultshot.app</code>)</span>
+        <span class="footer-sep" aria-hidden="true">&middot;</span>
+        <span>Open-source Android gallery</span>
+      </div>
+      <div class="footer-links mono">
+        <a href="https://github.com/2738720/VaultShot" target="_blank" rel="noopener noreferrer">GitHub</a>
+        <a href="https://github.com/2738720/VaultShot/releases" target="_blank" rel="noopener noreferrer">Releases</a>
+        <a href="https://github.com/2738720/VaultShot/blob/main/PRIVACY.md" target="_blank" rel="noopener noreferrer">Privacy Policy</a>
+        <a href="https://github.com/2738720/VaultShot/issues" target="_blank" rel="noopener noreferrer">Issues</a>
+      </div>
+    </div>
+  </footer>
+
+  <script src="app.js" defer></script>
+</body>
+</html>
