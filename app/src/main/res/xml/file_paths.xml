@@ -15,6 +15,9 @@
     <cache-path
         name="updates"
         path="updates/" />
+    <cache-path
+        name="shared_clean"
+        path="shared_clean/" />
     <files-path
         name="lockbox"
         path="lockbox/" />

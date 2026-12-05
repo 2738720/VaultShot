@@ -16,6 +16,8 @@
 local.properties
 .env
 debug.keystore
+*.jks
+*.keystore
 *.apk
 apk-export/
 app/src/main/assets/mobilenet_v3_small.tflite

@@ -22,11 +22,11 @@
     kotlinx.serialization.KSerializer serializer(...);
 }
 
--keep,includedescriptorclasses class com.example.ui.navigation.**$$serializer { *; }
--keepclassmembers class com.example.ui.navigation.** {
+-keep,includedescriptorclasses class com.vaultshot.app.ui.navigation.**$$serializer { *; }
+-keepclassmembers class com.vaultshot.app.ui.navigation.** {
     *** Companion;
 }
--keepclasseswithmembers class com.example.ui.navigation.** {
+-keepclasseswithmembers class com.vaultshot.app.ui.navigation.** {
     kotlinx.serialization.KSerializer serializer(...);
 }
 -keep @kotlinx.serialization.Serializable class ** { *; }
@@ -44,14 +44,14 @@
 -keep @androidx.room.Entity class * { *; }
 -keep @androidx.room.Dao class * { *; }
 -keep @androidx.room.Database class * { *; }
--keep class com.example.data.local.** { *; }
+-keep class com.vaultshot.app.data.local.** { *; }
 -dontwarn androidx.room.paging.**
 
 # =====================================================================
 # WorkManager & Home Screen AppWidgets
 # =====================================================================
--keep class com.example.domain.worker.** { *; }
--keep class com.example.widget.** { *; }
+-keep class com.vaultshot.app.domain.worker.** { *; }
+-keep class com.vaultshot.app.widget.** { *; }
 
 # =====================================================================
 # ML Kit (Text Recognition, Barcode Scanning, Object Detection, Image Labeling, Translate, Language ID)
