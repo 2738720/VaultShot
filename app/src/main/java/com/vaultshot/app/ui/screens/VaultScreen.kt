@@ -23,6 +23,7 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -70,7 +71,6 @@ import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.DocumentScanner
 import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.Edit
-import androidx.compose.material.icons.rounded.Face
 import androidx.compose.material.icons.rounded.GridView
 import androidx.compose.material.icons.rounded.IosShare
 import androidx.compose.material.icons.rounded.Link
@@ -79,6 +79,7 @@ import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.NotificationsActive
 import androidx.compose.material.icons.rounded.PhotoLibrary
 import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.rounded.RemoveCircleOutline
 import androidx.compose.material.icons.rounded.Schedule
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.SearchOff
@@ -379,6 +380,24 @@ fun VaultScreen(
         }
     }
 
+    LaunchedEffect(uiState.undoCategoryRemoval) {
+        val undo = uiState.undoCategoryRemoval ?: return@LaunchedEffect
+        val count = undo.removedIds.size
+        val result = kotlinx.coroutines.withTimeoutOrNull(4000L) {
+            snackbarHostState.showSnackbar(
+                message = "Removed $count item${if (count == 1) "" else "s"} from \"${undo.categoryName}\"",
+                actionLabel = "Undo",
+                duration = SnackbarDuration.Indefinite
+            )
+        }
+        if (result == SnackbarResult.ActionPerformed) {
+            viewModel.undoLastCategoryRemoval()
+        } else {
+            snackbarHostState.currentSnackbarData?.dismiss()
+            viewModel.clearUndoCategoryRemoval()
+        }
+    }
+
     LaunchedEffect(uiState.snackbarMessage) {
         uiState.snackbarMessage?.let { msg ->
             snackbarHostState.showSnackbar(msg)
@@ -426,9 +445,11 @@ fun VaultScreen(
                 MultiSelectTopActionBar(
                     selectedCount = uiState.selectedIds.size,
                     allSelectedFavorited = allSelectedFavorited,
+                    activeCategoryName = uiState.activeCategoryOrCollectionName,
                     isDeleting = uiState.isDeletingSelection,
                     isSharing = isPreparingShare,
                     onCancel = { viewModel.clearSelection() },
+                    onRemoveFromCategory = { viewModel.removeSelectedFromActiveCategory() },
                     onToggleFavorite = { viewModel.toggleFavoriteSelected() },
                     onShare = {
                         val selected = uiState.selectedItems
@@ -1132,47 +1153,6 @@ fun VaultScreen(
                         )
                     }
 
-                    // 1b. "People & Pets" chip opening the dedicated circular avatar sheet
-                    if (uiState.settings.peopleGroupingEnabled) {
-                        item(key = "filter_people_pets") {
-                            val clusterCount = substantialPersonClusters.size
-                            FilterChip(
-                                selected = showPeoplePetsSheet,
-                                onClick = {
-                                    showPeoplePetsSheet = true
-                                    viewModel.triggerPeopleClusteringIfIdle()
-                                },
-                                label = {
-                                    Text(
-                                        text = if (clusterCount > 0) {
-                                            "People & Pets ($clusterCount)"
-                                        } else {
-                                            stringResource(R.string.people_pets_title)
-                                        },
-                                        style = MaterialTheme.typography.labelMedium,
-                                        maxLines = 1
-                                    )
-                                },
-                                leadingIcon = {
-                                    Icon(
-                                        imageVector = Icons.Rounded.Face,
-                                        contentDescription = null,
-                                        modifier = Modifier.size(15.dp)
-                                    )
-                                },
-                                shape = RoundedCornerShape(999.dp),
-                                colors = FilterChipDefaults.filterChipColors(
-                                    containerColor = MaterialTheme.colorScheme.surfaceContainer,
-                                    selectedContainerColor = MaterialTheme.colorScheme.primaryContainer,
-                                    selectedLabelColor = MaterialTheme.colorScheme.onPrimaryContainer,
-                                    selectedLeadingIconColor = MaterialTheme.colorScheme.primary
-                                ),
-                                border = null,
-                                modifier = Modifier.testTag("filter_chip_people_pets")
-                            )
-                        }
-                    }
-
                     // 2. User-created custom collections (long-press for Rename/Delete context menu)
                     items(
                         items = uiState.customCollections,
@@ -1410,22 +1390,51 @@ fun VaultScreen(
                                 overflow = TextOverflow.Ellipsis
                             )
                         }
-                        IconButton(
-                            onClick = {
-                                editingCollection = activeCol
-                                assignSelectionAfterCreate = false
-                                showCollectionEditor = true
-                            },
-                            modifier = Modifier
-                                .size(40.dp)
-                                .testTag("active_collection_edit_button")
-                        ) {
-                            Icon(
-                                imageVector = Icons.Rounded.Edit,
-                                contentDescription = "Edit collection",
-                                tint = MaterialTheme.colorScheme.onSurface,
-                                modifier = Modifier.size(18.dp)
-                            )
+                        if (uiState.isMultiSelectMode) {
+                            FilledTonalButton(
+                                onClick = { viewModel.removeSelectedFromActiveCategory() },
+                                shape = RoundedCornerShape(999.dp),
+                                colors = ButtonDefaults.filledTonalButtonColors(
+                                    containerColor = MaterialTheme.colorScheme.errorContainer,
+                                    contentColor = MaterialTheme.colorScheme.onErrorContainer
+                                ),
+                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                                modifier = Modifier
+                                    .widthIn(max = 210.dp)
+                                    .defaultMinSize(minHeight = 36.dp)
+                                    .testTag("active_collection_remove_selected_button")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.RemoveCircleOutline,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text(
+                                    text = "Remove from ${activeCol.name}",
+                                    style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                        } else {
+                            IconButton(
+                                onClick = {
+                                    editingCollection = activeCol
+                                    assignSelectionAfterCreate = false
+                                    showCollectionEditor = true
+                                },
+                                modifier = Modifier
+                                    .size(40.dp)
+                                    .testTag("active_collection_edit_button")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Edit,
+                                    contentDescription = "Edit collection",
+                                    tint = MaterialTheme.colorScheme.onSurface,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            }
                         }
                         IconButton(
                             onClick = { viewModel.onCollectionSelected(null) },
@@ -2724,9 +2733,11 @@ fun VaultScreen(
 private fun MultiSelectTopActionBar(
     selectedCount: Int,
     allSelectedFavorited: Boolean,
+    activeCategoryName: String?,
     isDeleting: Boolean,
     isSharing: Boolean,
     onCancel: () -> Unit,
+    onRemoveFromCategory: () -> Unit,
     onToggleFavorite: () -> Unit,
     onShare: () -> Unit,
     onShareLink: () -> Unit,
@@ -2870,6 +2881,33 @@ private fun MultiSelectTopActionBar(
                         expanded = showMoreMenu,
                         onDismissRequest = { showMoreMenu = false }
                     ) {
+                        if (activeCategoryName != null) {
+                            DropdownMenuItem(
+                                text = {
+                                    Text(
+                                        text = "Remove from $activeCategoryName",
+                                        color = MaterialTheme.colorScheme.error,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                },
+                                leadingIcon = {
+                                    Icon(
+                                        imageVector = Icons.Rounded.RemoveCircleOutline,
+                                        contentDescription = null,
+                                        tint = MaterialTheme.colorScheme.error
+                                    )
+                                },
+                                onClick = {
+                                    showMoreMenu = false
+                                    onRemoveFromCategory()
+                                },
+                                modifier = Modifier.testTag("vault_multiselect_remove_from_category_button")
+                            )
+                            HorizontalDivider(
+                                color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f)
+                            )
+                        }
                         DropdownMenuItem(
                             text = { Text("Favorite") },
                             leadingIcon = {

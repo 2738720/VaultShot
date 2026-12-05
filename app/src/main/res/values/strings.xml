@@ -79,7 +79,7 @@
     <string name="people_add_photos_sheet_title">Add photos to group</string>
     <string name="people_add_photos_empty">All eligible Vault photos are already in this group.</string>
     <string name="people_detail_section_title">PEOPLE &amp; PETS</string>
-    <string name="people_detail_add_chip">+ Add</string>
+    <string name="people_detail_add_chip">Add</string>
     <string name="people_detail_remove_tag_desc">Remove %1$s from this photo</string>
     <string name="people_tag_photo_sheet_title">Tag in a People &amp; Pets group</string>
     <string name="people_tag_photo_sheet_subtitle">Choose an existing person or pet group for this photo.</string>

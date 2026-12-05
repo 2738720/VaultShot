@@ -16,6 +16,7 @@ import androidx.room.withTransaction
 import com.vaultshot.app.data.local.CollectionMediaCrossRef
 import com.vaultshot.app.data.local.CustomCollectionDao
 import com.vaultshot.app.data.local.CustomCollectionEntity
+import com.vaultshot.app.data.local.ExcludedCollectionMediaEntity
 import com.vaultshot.app.data.local.PersonClusterDao
 import com.vaultshot.app.data.local.PersonClusterEntity
 import com.vaultshot.app.data.local.PersonClusterWithCover
@@ -2117,7 +2118,16 @@ class ScreenshotRepository(
         if (screenshotId == EXTERNAL_VIEW_ITEM_ID) return@withContext
         if (currentlyInCollection) {
             collectionDao.removeMediaFromCollection(collectionId, screenshotId)
+            collectionDao.insertExclusions(
+                listOf(
+                    ExcludedCollectionMediaEntity(
+                        collectionId = collectionId,
+                        screenshotId = screenshotId
+                    )
+                )
+            )
         } else {
+            collectionDao.deleteExclusions(collectionId, listOf(screenshotId))
             collectionDao.addMediaToCollection(
                 CollectionMediaCrossRef(
                     collectionId = collectionId,
@@ -2131,31 +2141,66 @@ class ScreenshotRepository(
         collectionId: Long,
         screenshotIds: List<Long>
     ) = withContext(Dispatchers.IO) {
-        val refs = screenshotIds
-            .filter { it > 0L }
-            .distinct()
-            .map { id ->
-                CollectionMediaCrossRef(
-                    collectionId = collectionId,
-                    screenshotId = id
-                )
-            }
-        if (refs.isNotEmpty()) {
-            collectionDao.addMediaToCollections(refs)
+        val cleanIds = screenshotIds.filter { it > 0L }.distinct()
+        if (cleanIds.isEmpty()) return@withContext
+        cleanIds.chunked(500).forEach { chunk ->
+            collectionDao.deleteExclusions(collectionId, chunk)
+            collectionDao.addMediaToCollections(
+                chunk.map { id ->
+                    CollectionMediaCrossRef(
+                        collectionId = collectionId,
+                        screenshotId = id
+                    )
+                }
+            )
         }
     }
+
+    suspend fun removeMediaItemsFromCollection(
+        collectionId: Long,
+        screenshotIds: List<Long>
+    ) = withContext(Dispatchers.IO) {
+        val cleanIds = screenshotIds.filter { it > 0L }.distinct()
+        if (cleanIds.isEmpty()) return@withContext
+        val now = System.currentTimeMillis()
+        cleanIds.chunked(500).forEach { chunk ->
+            collectionDao.removeMediaBatchFromCollection(collectionId, chunk)
+            collectionDao.insertExclusions(
+                chunk.map { id ->
+                    ExcludedCollectionMediaEntity(
+                        collectionId = collectionId,
+                        screenshotId = id,
+                        excludedAtMillis = now
+                    )
+                }
+            )
+        }
+    }
+
+    suspend fun restoreCategoryLabelsByItem(previousCategoriesById: Map<Long, String>) =
+        withContext(Dispatchers.IO) {
+            if (previousCategoriesById.isEmpty()) return@withContext
+            val items = dao.getByIds(previousCategoriesById.keys.toList())
+            items.forEach { current ->
+                val prev = previousCategoriesById[current.id] ?: return@forEach
+                dao.update(current.copy(category = prev))
+            }
+            VaultShotWidgetUpdater.requestRefreshAll(context)
+        }
 
     private suspend fun applyCollectionAutoSortToExisting(collection: CustomCollectionEntity): Int {
         if (collection.keywordList.isEmpty()) return 0
         val activeItems = dao.getAllActiveOnce()
+        val excludedIds = collectionDao.getExcludedScreenshotIdsForCollectionOnce(collection.id).toHashSet()
         val matchingRefs = activeItems
             .filter { item ->
-                collection.matchesMedia(
-                    ocrText = item.ocrText,
-                    tags = item.tags,
-                    summary = item.aiSummary,
-                    userNote = item.userNote
-                )
+                item.id !in excludedIds &&
+                    collection.matchesMedia(
+                        ocrText = item.ocrText,
+                        tags = item.tags,
+                        summary = item.aiSummary,
+                        userNote = item.userNote
+                    )
             }
             .map { item ->
                 CollectionMediaCrossRef(
@@ -2175,14 +2220,16 @@ class ScreenshotRepository(
         collections: List<CustomCollectionEntity>
     ) {
         if (screenshotId <= 0L || collections.isEmpty()) return
+        val excludedColIds = collectionDao.getExcludedCollectionIdsForMediaOnce(screenshotId).toHashSet()
         val matchingRefs = collections
             .filter { col ->
-                col.matchesMedia(
-                    ocrText = entity.ocrText,
-                    tags = entity.tags,
-                    summary = entity.aiSummary,
-                    userNote = entity.userNote
-                )
+                col.id !in excludedColIds &&
+                    col.matchesMedia(
+                        ocrText = entity.ocrText,
+                        tags = entity.tags,
+                        summary = entity.aiSummary,
+                        userNote = entity.userNote
+                    )
             }
             .map { col ->
                 CollectionMediaCrossRef(

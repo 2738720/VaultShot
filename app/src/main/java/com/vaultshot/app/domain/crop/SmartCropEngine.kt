@@ -27,7 +27,7 @@ import kotlinx.serialization.json.doubleOrNull
 /**
  * Universal AI Smart Crop Engine:
  * - Primary Engine: Resizes image to max 1024px on long edge and queries the user's configured
- *   Vision AI for 1..3 spatial crop regions on a [0..1000] [ymin, xmin, ymax, xmax] grid.
+ *   Vision AI for 1..2 spatial crop regions using explicit `left`, `top`, `right`, `bottom` (0..100) percentages.
  * - Offline / No-Key Fallback: Uses ML Kit Subject Segmentation to isolate the foreground
  *   subject with 10% padding (with a safe full-frame fallback if no subject is isolated).
  */
@@ -37,7 +37,9 @@ object SmartCropEngine {
     private const val VISION_MAX_LONG_EDGE_PX = 1024
     private const val VISION_JPEG_QUALITY = 85
     private const val GRID_MAX = 1000
-    private const val MIN_GRID_SPAN = 100 // 10% minimum width/height on 0..1000 grid
+    private const val MIN_GRID_SPAN = 100 // 10% minimum width/height on 0..1000 grid for ML Kit fallback
+    private const val MIN_AI_CROP_FRACTION = 0.15f // 15% minimum width/height for AI crop percentages
+    private const val MAX_AI_CROP_OPTIONS = 2
     private const val SUBJECT_PAD_FRACTION = 0.10f
 
     private val json = Json {
@@ -50,17 +52,18 @@ object SmartCropEngine {
         Analyze the image—whether it is a camera photo, mobile screenshot, document, receipt, meme, social post, artwork, or product shot—and determine the exact crop region(s) the user most likely wants to keep.
 
         Your job:
-        - Remove distracting background clutter, phone status/navigation bars, browser/app UI chrome, empty dead space, letterbox bars, or accidental wide-angle edges.
-        - Keep the complete primary subject, key focal point, important captions, prices, QR/barcodes, or document content intact with clean, natural breathing room.
-        - Use a 0 to 1000 integer coordinate grid in [ymin, xmin, ymax, xmax] order, where (0, 0) is top-left and (1000, 1000) is bottom-right.
+        - Keep the entire main subject intact with comfortable breathing room (never slice off edges of an object, glass, text, or person).
+        - For screenshots, trim only status bars, bottom nav bars, and empty margins while keeping the full width of the content intact.
+        - Remove distracting background clutter, empty dead space, letterbox bars, or accidental wide-angle edges.
+        - Use explicit named percentage keys "left", "top", "right", "bottom" from 0 to 100, where (left: 0, top: 0) is top-left and (right: 100, bottom: 100) is bottom-right.
 
-        Return ONLY a strict JSON object with a "crops" array containing 1 to 3 options ordered best-first:
-        {"crops": [{"label": "Best Crop", "box": [ymin, xmin, ymax, xmax]}]}
+        Return ONLY a strict JSON object with a "crops" array containing 1 primary "Best Crop" plus optionally 1 alternative if clearly useful:
+        {"crops": [{"label": "Best Crop", "left": 10, "top": 12, "right": 90, "bottom": 88}]}
 
         Rules:
         - The first entry MUST be the primary recommended crop labeled "Best Crop".
-        - Optional 2nd and 3rd entries (only if genuinely distinct and useful) should use concise 1-3 word labels such as "Tight Subject", "Card Only", "Portrait 4:5", or "16:9 Wide".
-        - Every "box" MUST have 4 integers [ymin, xmin, ymax, xmax] in 0..1000 with (xmax - xmin) >= 100 and (ymax - ymin) >= 100.
+        - Optional 2nd entry (only if genuinely distinct and clearly useful) should use a concise 1-3 word label such as "Tight Subject", "Card Only", "Portrait 4:5", or "16:9 Wide".
+        - Every crop MUST include numeric percentage keys "left", "top", "right", "bottom" in 0..100 with left < right, top < bottom, (right - left) >= 15, and (bottom - top) >= 15.
         - Output ONLY raw valid JSON. No markdown fences, no commentary.
     """.trimIndent()
 
@@ -85,7 +88,7 @@ object SmartCropEngine {
                 val aiResult = cloudAiClient.completeMultimodalJson(
                     config = cloudAiConfig,
                     systemInstruction = VISION_SYSTEM_INSTRUCTION,
-                    prompt = "Analyze this ${bitmap.width}x${bitmap.height} image and return the strict JSON {\"crops\": [...]} crop options on the 0..1000 [ymin, xmin, ymax, xmax] grid.",
+                    prompt = "Analyze this ${bitmap.width}x${bitmap.height} image and return the strict JSON {\"crops\": [{\"label\": \"Best Crop\", \"left\": ..., \"top\": ..., \"right\": ..., \"bottom\": ...}]} crop options using 0..100 percentage coordinates.",
                     jpegBytes = jpegBytes,
                     maxOutputTokens = 512
                 )
@@ -138,7 +141,9 @@ object SmartCropEngine {
 
     /**
      * Parses Vision AI response JSON with a `crops` array (or bare array),
-     * clamping every `[ymin, xmin, ymax, xmax]` box to `0..1000` with >= 10% width and height.
+     * validating explicit `left`, `top`, `right`, `bottom` (0..100) percentages and converting
+     * them to normalized `0f..1f` [CropRect] coordinates with `left < right`, `top < bottom`,
+     * and >= 15% minimum width/height.
      */
     internal fun parseVisionCropsJson(rawJson: String): List<SmartCropOption> {
         val cleaned = stripCodeFences(rawJson)
@@ -158,38 +163,29 @@ object SmartCropEngine {
 
         val results = mutableListOf<SmartCropOption>()
         for (el in arr) {
-            if (results.size >= 3) break
+            if (results.size >= MAX_AI_CROP_OPTIONS) break
             val obj = el as? JsonObject ?: continue
-            val boxArr = (obj["box"] as? JsonArray)
-                ?: (obj["box_2d"] as? JsonArray)
-                ?: (obj["bbox"] as? JsonArray)
-                ?: (obj["rect"] as? JsonArray)
-                ?: continue
-            if (boxArr.size < 4) continue
 
-            val rawCoords = (0 until 4).mapNotNull { i ->
-                (boxArr[i] as? JsonPrimitive)?.doubleOrNull
+            val rawLeft = (obj["left"] as? JsonPrimitive)?.doubleOrNull
+            val rawTop = (obj["top"] as? JsonPrimitive)?.doubleOrNull
+            val rawRight = (obj["right"] as? JsonPrimitive)?.doubleOrNull
+            val rawBottom = (obj["bottom"] as? JsonPrimitive)?.doubleOrNull
+            if (rawLeft == null || rawTop == null || rawRight == null || rawBottom == null) {
+                continue
             }
-            if (rawCoords.size < 4) continue
 
-            // Defensive handling if a model accidentally emitted normalized 0..1 floats instead of 0..1000 ints
+            // Defensive handling if a model emitted normalized 0..1 floats instead of 0..100 percentages
+            val rawCoords = listOf(rawLeft, rawTop, rawRight, rawBottom)
             val looksNormalized01 = rawCoords.all { it in 0.0..1.0 } &&
                 rawCoords.any { it > 0.0 && it < 1.0 }
-            val scale = if (looksNormalized01) 1000.0 else 1.0
+            val scale = if (looksNormalized01) 100.0 else 1.0
 
-            val validatedBox = validateAndClampBox(
-                rawYMin = (rawCoords[0] * scale).roundToInt(),
-                rawXMin = (rawCoords[1] * scale).roundToInt(),
-                rawYMax = (rawCoords[2] * scale).roundToInt(),
-                rawXMax = (rawCoords[3] * scale).roundToInt()
+            val rect = validateAndClampPercentRect(
+                rawLeft = rawLeft * scale,
+                rawTop = rawTop * scale,
+                rawRight = rawRight * scale,
+                rawBottom = rawBottom * scale
             ) ?: continue
-
-            val rect = CropRect(
-                left = validatedBox[1] / 1000f,
-                top = validatedBox[0] / 1000f,
-                right = validatedBox[3] / 1000f,
-                bottom = validatedBox[2] / 1000f
-            )
 
             // Skip near-duplicate boxes
             if (results.any { it.rect.iou(rect) > 0.96f }) continue
@@ -203,11 +199,18 @@ object SmartCropEngine {
                 else -> "Option ${results.size + 1}"
             }
 
+            val box0To1000 = listOf(
+                (rect.top * GRID_MAX).roundToInt(),
+                (rect.left * GRID_MAX).roundToInt(),
+                (rect.bottom * GRID_MAX).roundToInt(),
+                (rect.right * GRID_MAX).roundToInt()
+            )
+
             results += SmartCropOption(
                 id = "ai_${results.size}",
                 label = label,
                 rect = rect,
-                box0To1000 = validatedBox
+                box0To1000 = box0To1000
             )
         }
 
@@ -215,6 +218,46 @@ object SmartCropEngine {
             throw SerializationException("Vision AI response contained no valid crop boxes.")
         }
         return results
+    }
+
+    /**
+     * Validates `left < right` and `top < bottom` on `0..100` percentage inputs, converts to
+     * `0f..1f` normalized [CropRect] coordinates, and enforces >= 15% width & height.
+     */
+    internal fun validateAndClampPercentRect(
+        rawLeft: Double,
+        rawTop: Double,
+        rawRight: Double,
+        rawBottom: Double
+    ): CropRect? {
+        if (!rawLeft.isFinite() || !rawTop.isFinite() || !rawRight.isFinite() || !rawBottom.isFinite()) {
+            return null
+        }
+        val leftPct = rawLeft.coerceIn(0.0, 100.0)
+        val rightPct = rawRight.coerceIn(0.0, 100.0)
+        val topPct = rawTop.coerceIn(0.0, 100.0)
+        val bottomPct = rawBottom.coerceIn(0.0, 100.0)
+
+        if (leftPct >= rightPct || topPct >= bottomPct) return null
+
+        var left = (leftPct / 100.0).toFloat()
+        var top = (topPct / 100.0).toFloat()
+        var right = (rightPct / 100.0).toFloat()
+        var bottom = (bottomPct / 100.0).toFloat()
+
+        if (right - left < MIN_AI_CROP_FRACTION) {
+            val mid = (left + right) * 0.5f
+            left = (mid - MIN_AI_CROP_FRACTION * 0.5f).coerceIn(0f, 1f - MIN_AI_CROP_FRACTION)
+            right = (left + MIN_AI_CROP_FRACTION).coerceAtMost(1f)
+        }
+        if (bottom - top < MIN_AI_CROP_FRACTION) {
+            val mid = (top + bottom) * 0.5f
+            top = (mid - MIN_AI_CROP_FRACTION * 0.5f).coerceIn(0f, 1f - MIN_AI_CROP_FRACTION)
+            bottom = (top + MIN_AI_CROP_FRACTION).coerceAtMost(1f)
+        }
+        if (left >= right || top >= bottom) return null
+
+        return CropRect(left = left, top = top, right = right, bottom = bottom)
     }
 
     /**

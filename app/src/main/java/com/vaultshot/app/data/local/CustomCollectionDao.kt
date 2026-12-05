@@ -44,4 +44,23 @@ interface CustomCollectionDao {
         "DELETE FROM collection_media_cross_ref WHERE collection_id = :collectionId AND screenshot_id = :screenshotId"
     )
     suspend fun removeMediaFromCollection(collectionId: Long, screenshotId: Long)
+
+    @Query(
+        "DELETE FROM collection_media_cross_ref WHERE collection_id = :collectionId AND screenshot_id IN (:screenshotIds)"
+    )
+    suspend fun removeMediaBatchFromCollection(collectionId: Long, screenshotIds: List<Long>)
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertExclusions(exclusions: List<ExcludedCollectionMediaEntity>)
+
+    @Query(
+        "DELETE FROM excluded_collection_media WHERE collection_id = :collectionId AND screenshot_id IN (:screenshotIds)"
+    )
+    suspend fun deleteExclusions(collectionId: Long, screenshotIds: List<Long>)
+
+    @Query("SELECT screenshot_id FROM excluded_collection_media WHERE collection_id = :collectionId")
+    suspend fun getExcludedScreenshotIdsForCollectionOnce(collectionId: Long): List<Long>
+
+    @Query("SELECT collection_id FROM excluded_collection_media WHERE screenshot_id = :screenshotId")
+    suspend fun getExcludedCollectionIdsForMediaOnce(screenshotId: Long): List<Long>
 }

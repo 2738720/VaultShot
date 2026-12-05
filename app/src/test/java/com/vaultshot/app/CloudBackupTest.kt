@@ -251,7 +251,8 @@ class CloudBackupTest {
             .addMigrations(
                 VaultShotDatabase.MIGRATION_16_17,
                 VaultShotDatabase.MIGRATION_17_18,
-                VaultShotDatabase.MIGRATION_18_19
+                VaultShotDatabase.MIGRATION_18_19,
+                VaultShotDatabase.MIGRATION_19_20
             )
             .allowMainThreadQueries()
             .build()

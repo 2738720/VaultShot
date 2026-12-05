@@ -338,7 +338,8 @@ class ExampleRobolectricTest {
         VaultShotDatabase.MIGRATION_15_16,
         VaultShotDatabase.MIGRATION_16_17,
         VaultShotDatabase.MIGRATION_17_18,
-        VaultShotDatabase.MIGRATION_18_19
+        VaultShotDatabase.MIGRATION_18_19,
+        VaultShotDatabase.MIGRATION_19_20
       )
       .allowMainThreadQueries()
       .build()
@@ -552,12 +553,14 @@ class ExampleRobolectricTest {
     val migratedDb = Room.databaseBuilder(context, VaultShotDatabase::class.java, dbName)
       .addMigrations(
         VaultShotDatabase.MIGRATION_17_18,
-        VaultShotDatabase.MIGRATION_18_19
+        VaultShotDatabase.MIGRATION_18_19,
+        VaultShotDatabase.MIGRATION_19_20
       )
       .allowMainThreadQueries()
       .build()
     try {
       val screenshotDao = migratedDb.screenshotDao()
+      val collectionDao = migratedDb.customCollectionDao()
       val preserved = screenshotDao.getById(91L)
       assertNotNull(preserved)
       assertEquals("Screenshot_OTP.png", preserved!!.displayName)
@@ -569,6 +572,27 @@ class ExampleRobolectricTest {
 
       screenshotDao.updateLockboxPromptDismissed(91L, true)
       assertEquals(true, screenshotDao.getById(91L)?.lockboxPromptDismissed)
+
+      val colId = collectionDao.insertCollection(
+        com.vaultshot.app.data.local.CustomCollectionEntity(
+          name = "hevy",
+          iconKey = "WORK",
+          colorHex = 0xFF38BDF8L,
+          autoSortKeywords = "otp"
+        )
+      )
+      collectionDao.insertExclusions(
+        listOf(
+          com.vaultshot.app.data.local.ExcludedCollectionMediaEntity(
+            collectionId = colId,
+            screenshotId = 91L
+          )
+        )
+      )
+      assertEquals(listOf(91L), collectionDao.getExcludedScreenshotIdsForCollectionOnce(colId))
+      assertEquals(listOf(colId), collectionDao.getExcludedCollectionIdsForMediaOnce(91L))
+      collectionDao.deleteExclusions(colId, listOf(91L))
+      assertTrue(collectionDao.getExcludedScreenshotIdsForCollectionOnce(colId).isEmpty())
     } finally {
       migratedDb.close()
       dbFile.delete()

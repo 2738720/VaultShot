@@ -41,23 +41,56 @@ class SmartCropAndAiEditorTest {
     }
 
     @Test
-    fun `parseVisionCropsJson parses 1 to 3 options strips fences and deduplicates`() {
+    fun `validateAndClampPercentRect converts 0_to_100 bounds, rejects inverted axes, and enforces 15 percent minimum`() {
+        val valid = SmartCropEngine.validateAndClampPercentRect(
+            rawLeft = -5.0,
+            rawTop = 12.0,
+            rawRight = 105.0,
+            rawBottom = 88.0
+        )
+        assertNotNull(valid)
+        assertEquals(0.0f, valid!!.left, 0.001f)
+        assertEquals(0.12f, valid.top, 0.001f)
+        assertEquals(1.0f, valid.right, 0.001f)
+        assertEquals(0.88f, valid.bottom, 0.001f)
+
+        // Tiny 2%x3% region gets expanded to at least 15%x15%
+        val minExpanded = SmartCropEngine.validateAndClampPercentRect(
+            rawLeft = 48.5,
+            rawTop = 49.0,
+            rawRight = 51.5,
+            rawBottom = 51.0
+        )
+        assertNotNull(minExpanded)
+        val rect = minExpanded!!
+        assertTrue(rect.width >= 0.149f)
+        assertTrue(rect.height >= 0.149f)
+        assertTrue(rect.left in 0f..1f && rect.right in 0f..1f)
+        assertTrue(rect.top in 0f..1f && rect.bottom in 0f..1f)
+
+        // Invalid left >= right or top >= bottom returns null
+        assertNull(SmartCropEngine.validateAndClampPercentRect(80.0, 10.0, 20.0, 90.0))
+        assertNull(SmartCropEngine.validateAndClampPercentRect(10.0, 80.0, 90.0, 20.0))
+        assertNull(SmartCropEngine.validateAndClampPercentRect(50.0, 50.0, 50.0, 80.0))
+    }
+
+    @Test
+    fun `parseVisionCropsJson parses named left top right bottom percentages strips fences and caps at 2`() {
         val raw = """
             ```json
             {
               "crops": [
-                {"label": "Best Crop", "box": [80, 50, 910, 950]},
-                {"label": "Duplicate", "box": [82, 52, 908, 948]},
-                {"label": "Tight Subject", "box": [180, 220, 790, 780]},
-                {"label": "16:9 Wide", "box": [200, 0, 762, 1000]},
-                {"label": "Extra Fourth", "box": [100, 100, 500, 500]}
+                {"label": "Best Crop", "left": 5, "top": 8, "right": 95, "bottom": 91},
+                {"label": "Duplicate", "left": 5.2, "top": 8.2, "right": 94.8, "bottom": 90.8},
+                {"label": "Tight Subject", "left": 22, "top": 18, "right": 78, "bottom": 79},
+                {"label": "Extra Third", "left": 10, "top": 10, "right": 50, "bottom": 50}
               ]
             }
             ```
         """.trimIndent()
 
         val options = SmartCropEngine.parseVisionCropsJson(raw)
-        assertEquals(3, options.size)
+        assertEquals(2, options.size)
         assertEquals("Best Crop", options[0].label)
         assertEquals(listOf(80, 50, 910, 950), options[0].box0To1000)
         assertEquals(0.05f, options[0].rect.left, 0.001f)
@@ -65,17 +98,20 @@ class SmartCropAndAiEditorTest {
         assertEquals(0.95f, options[0].rect.right, 0.001f)
         assertEquals(0.91f, options[0].rect.bottom, 0.001f)
         assertEquals("Tight Subject", options[1].label)
-        assertEquals("16:9 Wide", options[2].label)
     }
 
     @Test
     fun `parseVisionCropsJson handles accidental normalized 0_to_1 floats defensively`() {
         val raw = """
-            {"crops": [{"label": "Best Crop", "box": [0.1, 0.2, 0.85, 0.9]}]}
+            {"crops": [{"label": "Best Crop", "left": 0.2, "top": 0.1, "right": 0.9, "bottom": 0.85}]}
         """.trimIndent()
 
         val options = SmartCropEngine.parseVisionCropsJson(raw)
         assertEquals(1, options.size)
+        assertEquals(0.2f, options[0].rect.left, 0.001f)
+        assertEquals(0.1f, options[0].rect.top, 0.001f)
+        assertEquals(0.9f, options[0].rect.right, 0.001f)
+        assertEquals(0.85f, options[0].rect.bottom, 0.001f)
         assertEquals(listOf(100, 200, 850, 900), options[0].box0To1000)
     }
 

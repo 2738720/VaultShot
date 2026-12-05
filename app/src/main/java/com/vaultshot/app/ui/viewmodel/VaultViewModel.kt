@@ -58,6 +58,13 @@ data class OnThisDayMemory(
     val year: Int
 )
 
+data class UndoCategoryRemoval(
+    val categoryName: String,
+    val removedIds: List<Long>,
+    val collectionId: Long? = null,
+    val previousCategoriesByItemId: Map<Long, String> = emptyMap()
+)
+
 data class VaultUiState(
     val searchQuery: String = "",
     val selectedCategory: String? = null,
@@ -91,6 +98,7 @@ data class VaultUiState(
     val peopleClusterProgress: PeopleClusterProgress = PeopleClusterProgress(),
     val unscannedPeopleCount: Int = 0,
     val undoTrashIds: List<Long> = emptyList(),
+    val undoCategoryRemoval: UndoCategoryRemoval? = null,
     val snackbarMessage: String? = null
 ) {
     val isMultiSelectMode: Boolean
@@ -101,6 +109,9 @@ data class VaultUiState(
 
     val selectedCollection: CustomCollectionEntity?
         get() = selectedCollectionId?.let { id -> customCollections.firstOrNull { it.id == id } }
+
+    val activeCategoryOrCollectionName: String?
+        get() = selectedCollection?.name ?: selectedCategory
 
     val selectedItems: List<ScreenshotEntity>
         get() {
@@ -129,6 +140,7 @@ class VaultViewModel(
     private val isDeletingSelection = MutableStateFlow(false)
     private val isExporting = MutableStateFlow(false)
     private val undoTrashIds = MutableStateFlow<List<Long>>(emptyList())
+    private val undoCategoryRemoval = MutableStateFlow<UndoCategoryRemoval?>(null)
     private val snackbarMessage = MutableStateFlow<String?>(null)
     private val _shareLinkState = MutableStateFlow<ShareLinkUiState>(ShareLinkUiState.Idle)
     val shareLinkState: StateFlow<ShareLinkUiState> = _shareLinkState.asStateFlow()
@@ -257,16 +269,18 @@ class VaultViewModel(
         isPullRefreshing,
         brokenMediaIds,
         isAiExpandingSearch,
-        undoTrashIds
-    ) { refreshing, broken, expanding, undoIds ->
-        RefreshAndBrokenBundle(refreshing, broken, expanding, undoIds)
+        undoTrashIds,
+        undoCategoryRemoval
+    ) { refreshing, broken, expanding, undoIds, undoCatRemoval ->
+        RefreshAndBrokenBundle(refreshing, broken, expanding, undoIds, undoCatRemoval)
     }
 
     private data class RefreshAndBrokenBundle(
         val isPullRefreshing: Boolean,
         val brokenMediaIds: Set<Long>,
         val isAiExpandingSearch: Boolean,
-        val undoTrashIds: List<Long>
+        val undoTrashIds: List<Long>,
+        val undoCategoryRemoval: UndoCategoryRemoval?
     )
 
     private val actionFlagsFlow = combine(
@@ -284,7 +298,8 @@ class VaultViewModel(
             isPullRefreshing = bundle.isPullRefreshing,
             isAiExpandingSearch = bundle.isAiExpandingSearch,
             brokenMediaIds = bundle.brokenMediaIds,
-            undoTrashIds = bundle.undoTrashIds
+            undoTrashIds = bundle.undoTrashIds,
+            undoCategoryRemoval = bundle.undoCategoryRemoval
         )
     }
 
@@ -296,7 +311,8 @@ class VaultViewModel(
         val isPullRefreshing: Boolean,
         val isAiExpandingSearch: Boolean,
         val brokenMediaIds: Set<Long>,
-        val undoTrashIds: List<Long>
+        val undoTrashIds: List<Long>,
+        val undoCategoryRemoval: UndoCategoryRemoval?
     )
 
     private data class PeopleBundle(
@@ -542,6 +558,7 @@ class VaultViewModel(
             peopleClusterProgress = peopleBundle.progress,
             unscannedPeopleCount = peopleBundle.unscannedCount,
             undoTrashIds = flags.undoTrashIds,
+            undoCategoryRemoval = flags.undoCategoryRemoval,
             snackbarMessage = flags.snackbarMessage
         )
     }.stateIn(
@@ -878,6 +895,60 @@ class VaultViewModel(
             clearSelection()
             snackbarMessage.value = "Added ${ids.size} item${if (ids.size == 1) "" else "s"} to \"$colName\""
         }
+    }
+
+    fun removeSelectedFromActiveCategory() {
+        val state = uiState.value
+        val selected = state.selectedItems
+        val ids = state.selectedIds.distinct()
+        if (ids.isEmpty()) return
+
+        val activeCollection = state.selectedCollection
+        if (activeCollection != null) {
+            viewModelScope.launch {
+                repository.removeMediaItemsFromCollection(activeCollection.id, ids)
+                clearSelection()
+                undoCategoryRemoval.value = UndoCategoryRemoval(
+                    categoryName = activeCollection.name,
+                    removedIds = ids,
+                    collectionId = activeCollection.id
+                )
+            }
+            return
+        }
+
+        val activeDynamicCategory = state.selectedCategory
+        if (activeDynamicCategory != null) {
+            val previousCategories = selected.associate { it.id to it.category }
+            viewModelScope.launch {
+                repository.updateCategoryLabelBatch(ids, "OTHER")
+                clearSelection()
+                undoCategoryRemoval.value = UndoCategoryRemoval(
+                    categoryName = activeDynamicCategory,
+                    removedIds = ids,
+                    collectionId = null,
+                    previousCategoriesByItemId = previousCategories
+                )
+            }
+        }
+    }
+
+    fun undoLastCategoryRemoval() {
+        val undo = undoCategoryRemoval.value ?: return
+        undoCategoryRemoval.value = null
+        viewModelScope.launch {
+            if (undo.collectionId != null) {
+                repository.addMediaItemsToCollection(undo.collectionId, undo.removedIds)
+            } else if (undo.previousCategoriesByItemId.isNotEmpty()) {
+                repository.restoreCategoryLabelsByItem(undo.previousCategoriesByItemId)
+            }
+            snackbarMessage.value =
+                "Restored ${undo.removedIds.size} item${if (undo.removedIds.size == 1) "" else "s"} to \"${undo.categoryName}\""
+        }
+    }
+
+    fun clearUndoCategoryRemoval() {
+        undoCategoryRemoval.value = null
     }
 
     fun setExporting(exporting: Boolean) {

@@ -236,7 +236,7 @@ fun CleanupScreen(
                             CleanupSectionTab.SMART_JUNK ->
                                 "Expired codes, old passes & throwaway screenshots"
                             CleanupSectionTab.DUPLICATES ->
-                                "100% byte-identical copies (SHA-256 + file size)"
+                                "Exact duplicate copies"
                             CleanupSectionTab.SWIPE_CLEAN ->
                                 "Swipe Left to Trash • Swipe Right to Keep"
                         }
@@ -471,28 +471,30 @@ private fun CleanupSegmentedTabRow(
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(horizontal = 8.dp, vertical = 10.dp),
+                            .padding(horizontal = 6.dp, vertical = 10.dp),
                         horizontalArrangement = Arrangement.Center,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Text(
                             text = tab.label,
-                            style = MaterialTheme.typography.labelLarge.copy(
+                            style = MaterialTheme.typography.labelMedium.copy(
                                 fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium
                             ),
                             color = contentColor,
                             maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f, fill = false)
                         )
                         if (countBadge > 0) {
-                            Spacer(modifier = Modifier.width(5.dp))
+                            Spacer(modifier = Modifier.width(4.dp))
                             Surface(
-                                shape = RoundedCornerShape(999.dp),
+                                shape = RoundedCornerShape(50),
                                 color = if (selected) {
                                     MaterialTheme.colorScheme.primary
                                 } else {
                                     MaterialTheme.colorScheme.surfaceContainerHighest
-                                }
+                                },
+                                modifier = Modifier.widthIn(min = 22.dp)
                             ) {
                                 Text(
                                     text = if (countBadge > 99) "99+" else countBadge.toString(),
@@ -505,6 +507,9 @@ private fun CleanupSegmentedTabRow(
                                     } else {
                                         MaterialTheme.colorScheme.onSurfaceVariant
                                     },
+                                    maxLines = 1,
+                                    softWrap = false,
+                                    textAlign = TextAlign.Center,
                                     modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
                                 )
                             }
@@ -986,7 +991,7 @@ private fun ExactDuplicatesSection(
                         color = MaterialTheme.colorScheme.primary
                     )
                     Text(
-                        text = "Verifying 100% byte-identical SHA-256 hashes…",
+                        text = "Scanning for exact duplicate files…",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurface
                     )
@@ -1005,7 +1010,7 @@ private fun ExactDuplicatesSection(
                 CleanupEmptyStateCard(
                     icon = Icons.Rounded.FilterNone,
                     title = "No Exact Duplicates Found",
-                    subtitle = "Your vault has zero 100% byte-for-byte identical duplicate files right now."
+                    subtitle = "No exact duplicate files found in your vault."
                 )
             }
         } else {
@@ -1114,7 +1119,7 @@ private fun ExactDuplicatesSummaryCard(
                         color = MaterialTheme.colorScheme.onSurface
                     )
                     Text(
-                        text = "$setCount exact SHA-256 set${if (setCount == 1) "" else "s"} • Oldest original auto-kept",
+                        text = "$setCount duplicate set${if (setCount == 1) "" else "s"} • Oldest original auto-kept",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -1233,7 +1238,7 @@ private fun ExactDuplicateGroupCard(
                         color = MaterialTheme.colorScheme.tertiaryContainer
                     ) {
                         Text(
-                            text = "Exact SHA-256 Match",
+                            text = "Exact Match",
                             style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
                             color = MaterialTheme.colorScheme.onTertiaryContainer,
                             modifier = Modifier.padding(horizontal = 9.dp, vertical = 3.dp)
