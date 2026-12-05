@@ -1,9 +1,11 @@
 package com.vaultshot.app.ui.components
 
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -20,6 +22,7 @@ import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
@@ -29,7 +32,10 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.DeleteOutline
+import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.Face
+import androidx.compose.material.icons.rounded.Merge
 import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.People
 import androidx.compose.material.icons.rounded.Person
@@ -37,11 +43,13 @@ import androidx.compose.material.icons.rounded.Pets
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.RestartAlt
 import androidx.compose.material.icons.rounded.Stop
+import androidx.compose.material.icons.rounded.Visibility
 import androidx.compose.material.icons.rounded.VisibilityOff
 import androidx.compose.material.icons.rounded.WarningAmber
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.AssistChip
 import androidx.compose.material3.AssistChipDefaults
+import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
@@ -58,6 +66,7 @@ import androidx.compose.material3.InputChipDefaults
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
@@ -222,12 +231,21 @@ fun PeoplePetsHorizontalStrip(
     horizontalEdgeInset: Dp,
     onClusterClick: (Long) -> Unit,
     onSeeAllClick: () -> Unit,
+    onRenameCluster: (Long, String?) -> Unit = { _, _ -> },
+    onMergeClusters: (Long, Long, String) -> Unit = { _, _, _ -> },
+    onToggleClusterHidden: (Long, Boolean) -> Unit = { _, _ -> },
+    onDeleteCluster: (Long) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val topClusters = remember(clusters) {
         clusters.filter { it.isSubstantialGroup }.take(12)
     }
     if (topClusters.isEmpty()) return
+
+    var renamingCluster by remember { mutableStateOf<PersonClusterWithCover?>(null) }
+    var mergingCluster by remember { mutableStateOf<PersonClusterWithCover?>(null) }
+    var deletingCluster by remember { mutableStateOf<PersonClusterWithCover?>(null) }
+
     Column(
         modifier = modifier
             .fillMaxWidth()
@@ -316,59 +334,171 @@ fun PeoplePetsHorizontalStrip(
                     item = item,
                     avatarSize = 58.dp,
                     showCountSubtext = false,
-                    onClick = { onClusterClick(item.cluster.id) }
+                    onClick = { onClusterClick(item.cluster.id) },
+                    onRenameClick = { renamingCluster = item },
+                    onMergeClick = { mergingCluster = item },
+                    onToggleHiddenClick = {
+                        onToggleClusterHidden(item.cluster.id, !item.cluster.isHidden)
+                    },
+                    onDeleteClick = { deletingCluster = item }
                 )
             }
         }
     }
+
+    PersonClusterQuickManageDialogs(
+        allClusters = clusters,
+        renamingCluster = renamingCluster,
+        mergingCluster = mergingCluster,
+        deletingCluster = deletingCluster,
+        onConfirmRename = { id, newName ->
+            renamingCluster = null
+            onRenameCluster(id, newName)
+        },
+        onConfirmMerge = { targetId, sourceId, sourceLabel ->
+            mergingCluster = null
+            onMergeClusters(targetId, sourceId, sourceLabel)
+        },
+        onConfirmDelete = { id ->
+            deletingCluster = null
+            onDeleteCluster(id)
+        },
+        onDismissRename = { renamingCluster = null },
+        onDismissMerge = { mergingCluster = null },
+        onDismissDelete = { deletingCluster = null }
+    )
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun PersonAvatarTile(
     item: PersonClusterWithCover,
     avatarSize: Dp,
     showCountSubtext: Boolean,
     onClick: () -> Unit,
+    onRenameClick: () -> Unit = {},
+    onMergeClick: () -> Unit = {},
+    onToggleHiddenClick: () -> Unit = {},
+    onDeleteClick: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val assignedName = item.displayName
-    Column(
-        horizontalAlignment = Alignment.CenterHorizontally,
-        modifier = modifier
-            .width(avatarSize + 14.dp)
-            .clip(RoundedCornerShape(14.dp))
-            .clickable(onClick = onClick)
-            .padding(vertical = 4.dp, horizontal = 2.dp)
-            .testTag("person_cluster_avatar_${item.cluster.id}")
-    ) {
-        PersonClusterAvatar(
-            clusterWithCover = item,
-            size = avatarSize
-        )
-        Spacer(Modifier.height(6.dp))
-        Text(
-            text = assignedName ?: stringResource(R.string.people_add_name),
-            style = MaterialTheme.typography.labelMedium.copy(
-                fontWeight = if (assignedName != null) FontWeight.SemiBold else FontWeight.Medium
-            ),
-            color = if (assignedName != null) {
-                MaterialTheme.colorScheme.onSurface
-            } else {
-                MaterialTheme.colorScheme.primary
-            },
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-            textAlign = TextAlign.Center,
-            modifier = Modifier.fillMaxWidth()
-        )
-        if (showCountSubtext) {
-            val count = item.cluster.photoCount
+    var showContextMenu by remember { mutableStateOf(false) }
+
+    Box(modifier = modifier) {
+        Column(
+            horizontalAlignment = Alignment.CenterHorizontally,
+            modifier = Modifier
+                .width(avatarSize + 14.dp)
+                .clip(RoundedCornerShape(14.dp))
+                .combinedClickable(
+                    onClick = onClick,
+                    onLongClick = { showContextMenu = true }
+                )
+                .padding(vertical = 4.dp, horizontal = 2.dp)
+                .testTag("person_cluster_avatar_${item.cluster.id}")
+        ) {
+            PersonClusterAvatar(
+                clusterWithCover = item,
+                size = avatarSize
+            )
+            Spacer(Modifier.height(6.dp))
             Text(
-                text = if (count == 1) "1 photo" else "$count photos",
-                style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                text = assignedName ?: stringResource(R.string.people_add_name),
+                style = MaterialTheme.typography.labelMedium.copy(
+                    fontWeight = if (assignedName != null) FontWeight.SemiBold else FontWeight.Medium
+                ),
+                color = if (assignedName != null) {
+                    MaterialTheme.colorScheme.onSurface
+                } else {
+                    MaterialTheme.colorScheme.primary
+                },
                 maxLines = 1,
-                textAlign = TextAlign.Center
+                overflow = TextOverflow.Ellipsis,
+                textAlign = TextAlign.Center,
+                modifier = Modifier.fillMaxWidth()
+            )
+            if (showCountSubtext) {
+                val count = item.cluster.photoCount
+                Text(
+                    text = if (count == 1) "1 photo" else "$count photos",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    textAlign = TextAlign.Center
+                )
+            }
+        }
+
+        DropdownMenu(
+            expanded = showContextMenu,
+            onDismissRequest = { showContextMenu = false }
+        ) {
+            DropdownMenuItem(
+                text = { Text("Rename") },
+                leadingIcon = {
+                    Icon(
+                        imageVector = Icons.Rounded.Edit,
+                        contentDescription = null
+                    )
+                },
+                onClick = {
+                    showContextMenu = false
+                    onRenameClick()
+                },
+                modifier = Modifier.testTag("person_menu_rename_${item.cluster.id}")
+            )
+            DropdownMenuItem(
+                text = { Text("Merge with another group") },
+                leadingIcon = {
+                    Icon(
+                        imageVector = Icons.Rounded.Merge,
+                        contentDescription = null
+                    )
+                },
+                onClick = {
+                    showContextMenu = false
+                    onMergeClick()
+                },
+                modifier = Modifier.testTag("person_menu_merge_${item.cluster.id}")
+            )
+            DropdownMenuItem(
+                text = { Text(if (item.cluster.isHidden) "Unhide group" else "Hide group") },
+                leadingIcon = {
+                    Icon(
+                        imageVector = if (item.cluster.isHidden) {
+                            Icons.Rounded.Visibility
+                        } else {
+                            Icons.Rounded.VisibilityOff
+                        },
+                        contentDescription = null
+                    )
+                },
+                onClick = {
+                    showContextMenu = false
+                    onToggleHiddenClick()
+                },
+                modifier = Modifier.testTag("person_menu_hide_${item.cluster.id}")
+            )
+            DropdownMenuItem(
+                text = {
+                    Text(
+                        text = "Delete group",
+                        color = MaterialTheme.colorScheme.error
+                    )
+                },
+                leadingIcon = {
+                    Icon(
+                        imageVector = Icons.Rounded.DeleteOutline,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.error
+                    )
+                },
+                onClick = {
+                    showContextMenu = false
+                    onDeleteClick()
+                },
+                modifier = Modifier.testTag("person_menu_delete_${item.cluster.id}")
             )
         }
     }
@@ -388,12 +518,19 @@ fun PeoplePetsBottomSheet(
     onTriggerScan: () -> Unit,
     onStopScan: () -> Unit,
     onResetAndRescan: () -> Unit = {},
+    onRenameCluster: (Long, String?) -> Unit = { _, _ -> },
+    onMergeClusters: (Long, Long, String) -> Unit = { _, _, _ -> },
+    onToggleClusterHidden: (Long, Boolean) -> Unit = { _, _ -> },
+    onDeleteCluster: (Long) -> Unit = {},
     onDismiss: () -> Unit
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     var activeFilter by rememberSaveable { mutableStateOf(PeopleSheetFilter.ALL) }
     var showOverflowMenu by remember { mutableStateOf(false) }
     var showResetConfirmDialog by rememberSaveable { mutableStateOf(false) }
+    var renamingCluster by remember { mutableStateOf<PersonClusterWithCover?>(null) }
+    var mergingCluster by remember { mutableStateOf<PersonClusterWithCover?>(null) }
+    var deletingCluster by remember { mutableStateOf<PersonClusterWithCover?>(null) }
 
     val visibleClusters = remember(allClusters) {
         allClusters.filter { !it.cluster.isHidden && it.isSubstantialGroup }
@@ -781,7 +918,13 @@ fun PeoplePetsBottomSheet(
                                     item = item,
                                     avatarSize = 72.dp,
                                     showCountSubtext = true,
-                                    onClick = { onClusterClick(item.cluster.id) }
+                                    onClick = { onClusterClick(item.cluster.id) },
+                                    onRenameClick = { renamingCluster = item },
+                                    onMergeClick = { mergingCluster = item },
+                                    onToggleHiddenClick = {
+                                        onToggleClusterHidden(item.cluster.id, !item.cluster.isHidden)
+                                    },
+                                    onDeleteClick = { deletingCluster = item }
                                 )
                             }
                         }
@@ -790,6 +933,28 @@ fun PeoplePetsBottomSheet(
             }
         }
     }
+
+    PersonClusterQuickManageDialogs(
+        allClusters = allClusters,
+        renamingCluster = renamingCluster,
+        mergingCluster = mergingCluster,
+        deletingCluster = deletingCluster,
+        onConfirmRename = { id, newName ->
+            renamingCluster = null
+            onRenameCluster(id, newName)
+        },
+        onConfirmMerge = { targetId, sourceId, sourceLabel ->
+            mergingCluster = null
+            onMergeClusters(targetId, sourceId, sourceLabel)
+        },
+        onConfirmDelete = { id ->
+            deletingCluster = null
+            onDeleteCluster(id)
+        },
+        onDismissRename = { renamingCluster = null },
+        onDismissMerge = { mergingCluster = null },
+        onDismissDelete = { deletingCluster = null }
+    )
 
     if (showResetConfirmDialog) {
         AlertDialog(
@@ -820,6 +985,163 @@ fun PeoplePetsBottomSheet(
             },
             dismissButton = {
                 TextButton(onClick = { showResetConfirmDialog = false }) {
+                    Text("Cancel")
+                }
+            }
+        )
+    }
+}
+
+@Composable
+private fun PersonClusterQuickManageDialogs(
+    allClusters: List<PersonClusterWithCover>,
+    renamingCluster: PersonClusterWithCover?,
+    mergingCluster: PersonClusterWithCover?,
+    deletingCluster: PersonClusterWithCover?,
+    onConfirmRename: (Long, String?) -> Unit,
+    onConfirmMerge: (Long, Long, String) -> Unit,
+    onConfirmDelete: (Long) -> Unit,
+    onDismissRename: () -> Unit,
+    onDismissMerge: () -> Unit,
+    onDismissDelete: () -> Unit
+) {
+    renamingCluster?.let { target ->
+        var nameDraft by remember(target.cluster.id) {
+            mutableStateOf(target.cluster.name?.trim().orEmpty())
+        }
+        AlertDialog(
+            onDismissRequest = onDismissRename,
+            title = {
+                Text(if (target.cluster.isPet) "Name Pet" else "Name Person")
+            },
+            text = {
+                OutlinedTextField(
+                    value = nameDraft,
+                    onValueChange = { nameDraft = it },
+                    label = { Text("Name") },
+                    placeholder = { Text(if (target.cluster.isPet) "e.g., Milo" else "e.g., Alex") },
+                    singleLine = true,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("person_quick_rename_input")
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = { onConfirmRename(target.cluster.id, nameDraft.trim().ifBlank { null }) },
+                    modifier = Modifier.testTag("person_quick_rename_confirm_button")
+                ) {
+                    Text("Save")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = onDismissRename) {
+                    Text("Cancel")
+                }
+            }
+        )
+    }
+
+    mergingCluster?.let { target ->
+        val candidates = remember(allClusters, target.cluster.id) {
+            allClusters.filter {
+                it.cluster.id != target.cluster.id && !it.cluster.isHidden && it.isSubstantialGroup
+            }
+        }
+        val targetLabel = target.displayName
+            ?: if (target.cluster.isPet) "Unnamed pet" else "Unnamed person"
+        AlertDialog(
+            onDismissRequest = onDismissMerge,
+            title = { Text("Merge with $targetLabel") },
+            text = {
+                if (candidates.isEmpty()) {
+                    Text("No other People & Pets groups available to merge.")
+                } else {
+                    LazyColumn(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(max = 320.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        items(candidates, key = { it.cluster.id }) { candidate ->
+                            val candidateLabel = candidate.displayName
+                                ?: if (candidate.cluster.isPet) "Unnamed pet" else "Unnamed person"
+                            Surface(
+                                onClick = {
+                                    onConfirmMerge(target.cluster.id, candidate.cluster.id, candidateLabel)
+                                },
+                                shape = RoundedCornerShape(12.dp),
+                                color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("person_quick_merge_candidate_${candidate.cluster.id}")
+                            ) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(10.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                                ) {
+                                    PersonClusterAvatar(
+                                        clusterWithCover = candidate,
+                                        size = 44.dp
+                                    )
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = candidateLabel,
+                                            style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                        Text(
+                                            text = "${candidate.cluster.photoCount} photo${if (candidate.cluster.photoCount == 1) "" else "s"}",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                    }
+                                    Icon(
+                                        imageVector = Icons.Rounded.Merge,
+                                        contentDescription = "Merge",
+                                        tint = MaterialTheme.colorScheme.primary
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = onDismissMerge) {
+                    Text("Close")
+                }
+            }
+        )
+    }
+
+    deletingCluster?.let { target ->
+        val targetLabel = target.displayName
+            ?: if (target.cluster.isPet) "Unnamed pet" else "Unnamed person"
+        AlertDialog(
+            onDismissRequest = onDismissDelete,
+            title = { Text("Delete \"$targetLabel\" Group?") },
+            text = {
+                Text("This removes the face/pet grouping only. Your photos will remain untouched in VaultShot.")
+            },
+            confirmButton = {
+                Button(
+                    onClick = { onConfirmDelete(target.cluster.id) },
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = MaterialTheme.colorScheme.error,
+                        contentColor = MaterialTheme.colorScheme.onError
+                    ),
+                    modifier = Modifier.testTag("person_quick_delete_confirm_button")
+                ) {
+                    Text("Delete Group")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = onDismissDelete) {
                     Text("Cancel")
                 }
             }

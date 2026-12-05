@@ -103,10 +103,13 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.IconButtonDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.SearchBar
 import androidx.compose.material3.SearchBarDefaults
+import androidx.compose.material3.SnackbarDuration
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.SnackbarResult
 import androidx.compose.material3.SuggestionChip
 import androidx.compose.material3.SuggestionChipDefaults
 import androidx.compose.material3.Surface
@@ -240,6 +243,8 @@ fun VaultScreen(
     var showCollectionEditor by remember { mutableStateOf(false) }
     var editingCollection by remember { mutableStateOf<CustomCollectionEntity?>(null) }
     var assignSelectionAfterCreate by remember { mutableStateOf(false) }
+    var renamingCategoryLabel by remember { mutableStateOf<String?>(null) }
+    var deletingCategoryLabel by remember { mutableStateOf<String?>(null) }
     var pendingSaveFile by remember { mutableStateOf<File?>(null) }
     var showSwipeLockTipDialog by remember { mutableStateOf(false) }
     var pendingSwipeLockIds by remember { mutableStateOf<List<Long>>(emptyList()) }
@@ -351,6 +356,26 @@ fun VaultScreen(
             notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
         } else {
             viewModel.scanDeviceScreenshots()
+        }
+    }
+
+    LaunchedEffect(uiState.undoTrashIds) {
+        val trashedIds = uiState.undoTrashIds
+        if (trashedIds.isNotEmpty()) {
+            val count = trashedIds.size
+            val result = kotlinx.coroutines.withTimeoutOrNull(4000L) {
+                snackbarHostState.showSnackbar(
+                    message = "Moved $count item${if (count == 1) "" else "s"} to Trash",
+                    actionLabel = "Undo",
+                    duration = SnackbarDuration.Indefinite
+                )
+            }
+            if (result == SnackbarResult.ActionPerformed) {
+                viewModel.undoLastTrash()
+            } else {
+                snackbarHostState.currentSnackbarData?.dismiss()
+                viewModel.clearUndoTrash()
+            }
         }
     }
 
@@ -1148,7 +1173,7 @@ fun VaultScreen(
                         }
                     }
 
-                    // 2. User-created custom collections (long-press to edit)
+                    // 2. User-created custom collections (long-press for Rename/Delete context menu)
                     items(
                         items = uiState.customCollections,
                         key = { "col_${it.id}" }
@@ -1156,86 +1181,187 @@ fun VaultScreen(
                         val isSelected = uiState.selectedCollectionId == collection.id
                         val accent = CollectionVisuals.colorFor(collection.colorHex)
                         val count = uiState.collectionItemCounts[collection.id] ?: 0
-                        Surface(
-                            shape = RoundedCornerShape(999.dp),
-                            color = if (isSelected) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceContainer,
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(999.dp))
-                                .combinedClickable(
-                                    onClick = { viewModel.onCollectionSelected(collection.id) },
-                                    onLongClick = {
+                        var showCollectionMenu by remember { mutableStateOf(false) }
+                        Box {
+                            Surface(
+                                shape = RoundedCornerShape(999.dp),
+                                color = if (isSelected) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceContainer,
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(999.dp))
+                                    .combinedClickable(
+                                        onClick = { viewModel.onCollectionSelected(collection.id) },
+                                        onLongClick = { showCollectionMenu = true }
+                                    )
+                                    .testTag("collection_chip_${collection.id}")
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = CollectionVisuals.iconFor(collection.iconKey),
+                                        contentDescription = null,
+                                        tint = accent,
+                                        modifier = Modifier.size(15.dp)
+                                    )
+                                    Text(
+                                        text = collection.name,
+                                        style = MaterialTheme.typography.labelMedium.copy(
+                                            fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium
+                                        ),
+                                        color = MaterialTheme.colorScheme.onSurface,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    Text(
+                                        text = count.toString(),
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = if (isSelected) accent else MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                            }
+
+                            DropdownMenu(
+                                expanded = showCollectionMenu,
+                                onDismissRequest = { showCollectionMenu = false }
+                            ) {
+                                DropdownMenuItem(
+                                    text = { Text("Rename") },
+                                    leadingIcon = {
+                                        Icon(
+                                            imageVector = Icons.Rounded.Edit,
+                                            contentDescription = null
+                                        )
+                                    },
+                                    onClick = {
+                                        showCollectionMenu = false
                                         editingCollection = collection
                                         assignSelectionAfterCreate = false
                                         showCollectionEditor = true
-                                    }
+                                    },
+                                    modifier = Modifier.testTag("collection_menu_rename_${collection.id}")
                                 )
-                                .testTag("collection_chip_${collection.id}")
-                        ) {
-                            Row(
-                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(6.dp)
-                            ) {
-                                Icon(
-                                    imageVector = CollectionVisuals.iconFor(collection.iconKey),
-                                    contentDescription = null,
-                                    tint = accent,
-                                    modifier = Modifier.size(15.dp)
-                                )
-                                Text(
-                                    text = collection.name,
-                                    style = MaterialTheme.typography.labelMedium.copy(
-                                        fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium
-                                    ),
-                                    color = MaterialTheme.colorScheme.onSurface,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                                Text(
-                                    text = count.toString(),
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = if (isSelected) accent else MaterialTheme.colorScheme.onSurfaceVariant
+                                DropdownMenuItem(
+                                    text = {
+                                        Text(
+                                            text = "Delete",
+                                            color = MaterialTheme.colorScheme.error
+                                        )
+                                    },
+                                    leadingIcon = {
+                                        Icon(
+                                            imageVector = Icons.Rounded.DeleteOutline,
+                                            contentDescription = null,
+                                            tint = MaterialTheme.colorScheme.error
+                                        )
+                                    },
+                                    onClick = {
+                                        showCollectionMenu = false
+                                        viewModel.deleteCollection(collection.id)
+                                    },
+                                    modifier = Modifier.testTag("collection_menu_delete_${collection.id}")
                                 )
                             }
                         }
                     }
 
-                    // 3. Dynamic AI-generated categories (only categories with >= 1 photo)
+                    // 3. Dynamic / Custom categories (long-press for Rename/Delete context menu)
                     items(
                         items = uiState.availableCategories,
                         key = { "cat_${it.label.lowercase()}" }
                     ) { categoryChip ->
                         val selected = uiState.selectedCategory.equals(categoryChip.label, ignoreCase = true)
                         val catIcon = DynamicCategoryHelper.iconFor(categoryChip.label)
-                        FilterChip(
-                            selected = selected,
-                            onClick = { viewModel.onCategorySelected(categoryChip.label) },
-                            label = {
-                                Text(
-                                    text = "${categoryChip.label} (${categoryChip.count})",
-                                    style = MaterialTheme.typography.labelMedium,
-                                    maxLines = 1
+                        val slug = categoryChip.label.lowercase().replace(Regex("[^a-z0-9]+"), "_")
+                        var showCategoryMenu by remember { mutableStateOf(false) }
+
+                        Box {
+                            Surface(
+                                shape = RoundedCornerShape(999.dp),
+                                color = if (selected) {
+                                    MaterialTheme.colorScheme.primaryContainer
+                                } else {
+                                    MaterialTheme.colorScheme.surfaceContainer
+                                },
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(999.dp))
+                                    .combinedClickable(
+                                        onClick = { viewModel.onCategorySelected(categoryChip.label) },
+                                        onLongClick = { showCategoryMenu = true }
+                                    )
+                                    .testTag("filter_chip_$slug")
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = catIcon,
+                                        contentDescription = null,
+                                        tint = if (selected) {
+                                            MaterialTheme.colorScheme.primary
+                                        } else {
+                                            MaterialTheme.colorScheme.onSurfaceVariant
+                                        },
+                                        modifier = Modifier.size(15.dp)
+                                    )
+                                    Text(
+                                        text = "${categoryChip.label} (${categoryChip.count})",
+                                        style = MaterialTheme.typography.labelMedium.copy(
+                                            fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium
+                                        ),
+                                        color = if (selected) {
+                                            MaterialTheme.colorScheme.onPrimaryContainer
+                                        } else {
+                                            MaterialTheme.colorScheme.onSurface
+                                        },
+                                        maxLines = 1
+                                    )
+                                }
+                            }
+
+                            DropdownMenu(
+                                expanded = showCategoryMenu,
+                                onDismissRequest = { showCategoryMenu = false }
+                            ) {
+                                DropdownMenuItem(
+                                    text = { Text("Rename") },
+                                    leadingIcon = {
+                                        Icon(
+                                            imageVector = Icons.Rounded.Edit,
+                                            contentDescription = null
+                                        )
+                                    },
+                                    onClick = {
+                                        showCategoryMenu = false
+                                        renamingCategoryLabel = categoryChip.label
+                                    },
+                                    modifier = Modifier.testTag("category_menu_rename_$slug")
                                 )
-                            },
-                            leadingIcon = {
-                                Icon(
-                                    imageVector = catIcon,
-                                    contentDescription = null,
-                                    modifier = Modifier.size(15.dp)
+                                DropdownMenuItem(
+                                    text = {
+                                        Text(
+                                            text = "Delete",
+                                            color = MaterialTheme.colorScheme.error
+                                        )
+                                    },
+                                    leadingIcon = {
+                                        Icon(
+                                            imageVector = Icons.Rounded.DeleteOutline,
+                                            contentDescription = null,
+                                            tint = MaterialTheme.colorScheme.error
+                                        )
+                                    },
+                                    onClick = {
+                                        showCategoryMenu = false
+                                        deletingCategoryLabel = categoryChip.label
+                                    },
+                                    modifier = Modifier.testTag("category_menu_delete_$slug")
                                 )
-                            },
-                            shape = RoundedCornerShape(999.dp),
-                            colors = FilterChipDefaults.filterChipColors(
-                                containerColor = MaterialTheme.colorScheme.surfaceContainer,
-                                selectedContainerColor = MaterialTheme.colorScheme.primaryContainer,
-                                selectedLabelColor = MaterialTheme.colorScheme.onPrimaryContainer,
-                                selectedLeadingIconColor = MaterialTheme.colorScheme.primary
-                            ),
-                            border = null,
-                            modifier = Modifier.testTag(
-                                "filter_chip_${categoryChip.label.lowercase().replace(Regex("[^a-z0-9]+"), "_")}"
-                            )
-                        )
+                            }
+                        }
                     }
                 }
             }
@@ -1682,6 +1808,18 @@ fun VaultScreen(
                                                 onSeeAllClick = {
                                                     showPeoplePetsSheet = true
                                                     viewModel.triggerPeopleClusteringIfIdle()
+                                                },
+                                                onRenameCluster = { id, newName ->
+                                                    viewModel.renamePersonCluster(id, newName)
+                                                },
+                                                onMergeClusters = { targetId, sourceId, label ->
+                                                    viewModel.mergePersonClusters(targetId, sourceId, label)
+                                                },
+                                                onToggleClusterHidden = { id, hidden ->
+                                                    viewModel.setPersonClusterHidden(id, hidden)
+                                                },
+                                                onDeleteCluster = { id ->
+                                                    viewModel.deletePersonCluster(id)
                                                 }
                                             )
                                         }
@@ -1801,6 +1939,18 @@ fun VaultScreen(
                                                 onSeeAllClick = {
                                                     showPeoplePetsSheet = true
                                                     viewModel.triggerPeopleClusteringIfIdle()
+                                                },
+                                                onRenameCluster = { id, newName ->
+                                                    viewModel.renamePersonCluster(id, newName)
+                                                },
+                                                onMergeClusters = { targetId, sourceId, label ->
+                                                    viewModel.mergePersonClusters(targetId, sourceId, label)
+                                                },
+                                                onToggleClusterHidden = { id, hidden ->
+                                                    viewModel.setPersonClusterHidden(id, hidden)
+                                                },
+                                                onDeleteCluster = { id ->
+                                                    viewModel.deletePersonCluster(id)
                                                 }
                                             )
                                         }
@@ -1922,6 +2072,18 @@ fun VaultScreen(
                                                 onSeeAllClick = {
                                                     showPeoplePetsSheet = true
                                                     viewModel.triggerPeopleClusteringIfIdle()
+                                                },
+                                                onRenameCluster = { id, newName ->
+                                                    viewModel.renamePersonCluster(id, newName)
+                                                },
+                                                onMergeClusters = { targetId, sourceId, label ->
+                                                    viewModel.mergePersonClusters(targetId, sourceId, label)
+                                                },
+                                                onToggleClusterHidden = { id, hidden ->
+                                                    viewModel.setPersonClusterHidden(id, hidden)
+                                                },
+                                                onDeleteCluster = { id ->
+                                                    viewModel.deletePersonCluster(id)
                                                 }
                                             )
                                         }
@@ -2041,6 +2203,18 @@ fun VaultScreen(
                                                 onSeeAllClick = {
                                                     showPeoplePetsSheet = true
                                                     viewModel.triggerPeopleClusteringIfIdle()
+                                                },
+                                                onRenameCluster = { id, newName ->
+                                                    viewModel.renamePersonCluster(id, newName)
+                                                },
+                                                onMergeClusters = { targetId, sourceId, label ->
+                                                    viewModel.mergePersonClusters(targetId, sourceId, label)
+                                                },
+                                                onToggleClusterHidden = { id, hidden ->
+                                                    viewModel.setPersonClusterHidden(id, hidden)
+                                                },
+                                                onDeleteCluster = { id ->
+                                                    viewModel.deletePersonCluster(id)
                                                 }
                                             )
                                         }
@@ -2160,7 +2334,82 @@ fun VaultScreen(
             onTriggerScan = { viewModel.triggerPeopleClustering() },
             onStopScan = { viewModel.stopPeopleClustering() },
             onResetAndRescan = { viewModel.resetAndRescanPeople() },
+            onRenameCluster = { id, newName -> viewModel.renamePersonCluster(id, newName) },
+            onMergeClusters = { targetId, sourceId, label ->
+                viewModel.mergePersonClusters(targetId, sourceId, label)
+            },
+            onToggleClusterHidden = { id, hidden -> viewModel.setPersonClusterHidden(id, hidden) },
+            onDeleteCluster = { id -> viewModel.deletePersonCluster(id) },
             onDismiss = { showPeoplePetsSheet = false }
+        )
+    }
+
+    renamingCategoryLabel?.let { oldLabel ->
+        var newLabelDraft by remember(oldLabel) { mutableStateOf(oldLabel) }
+        AlertDialog(
+            onDismissRequest = { renamingCategoryLabel = null },
+            title = { Text("Rename Category") },
+            text = {
+                OutlinedTextField(
+                    value = newLabelDraft,
+                    onValueChange = { newLabelDraft = it },
+                    label = { Text("Category name") },
+                    singleLine = true,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("rename_category_input")
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        val trimmed = newLabelDraft.trim()
+                        if (trimmed.isNotEmpty()) {
+                            viewModel.renameCustomCategory(oldLabel, trimmed)
+                        }
+                        renamingCategoryLabel = null
+                    },
+                    enabled = newLabelDraft.trim().isNotEmpty(),
+                    modifier = Modifier.testTag("confirm_rename_category_button")
+                ) {
+                    Text("Save")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { renamingCategoryLabel = null }) {
+                    Text("Cancel")
+                }
+            }
+        )
+    }
+
+    deletingCategoryLabel?.let { targetLabel ->
+        AlertDialog(
+            onDismissRequest = { deletingCategoryLabel = null },
+            title = { Text("Delete \"$targetLabel\" Category?") },
+            text = {
+                Text("This removes the \"$targetLabel\" category tag from items in this category. Your photos will remain untouched in VaultShot.")
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        viewModel.deleteCustomCategory(targetLabel)
+                        deletingCategoryLabel = null
+                    },
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = MaterialTheme.colorScheme.error,
+                        contentColor = MaterialTheme.colorScheme.onError
+                    ),
+                    modifier = Modifier.testTag("confirm_delete_category_button")
+                ) {
+                    Text("Delete Category")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { deletingCategoryLabel = null }) {
+                    Text("Cancel")
+                }
+            }
         )
     }
 

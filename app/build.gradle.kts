@@ -21,8 +21,8 @@ android {
     targetSdk = 36
     val cliVersionCode = (project.findProperty("appVersionCode") as? String)?.toIntOrNull()
     val cliVersionName = (project.findProperty("appVersionName") as? String)?.takeIf { it.isNotBlank() }
-    versionCode = cliVersionCode ?: 9
-    versionName = cliVersionName ?: "2.4.0"
+    versionCode = cliVersionCode ?: 10
+    versionName = cliVersionName ?: "2.5.0"
 
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
   }

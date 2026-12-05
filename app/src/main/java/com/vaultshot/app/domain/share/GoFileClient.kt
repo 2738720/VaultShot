@@ -22,9 +22,10 @@ import okhttp3.RequestBody
 import okio.BufferedSink
 
 /**
- * Client for `https://tmpfile.link/api/upload` (up to 100 MB, 7 days expiry).
+ * 1-step guest upload client for GoFile (`POST https://upload.gofile.io/uploadfile`).
+ * Parses `data.downloadPage` from the JSON response (`{"status":"ok","data":{"downloadPage":"https://gofile.io/d/..."}}`).
  */
-class TmpFileLinkClient(
+class GoFileClient(
     private val context: Context,
     private val httpClient: OkHttpClient = defaultOkHttpClient()
 ) {
@@ -80,7 +81,7 @@ class TmpFileLinkClient(
 
         onProgress(
             ShareUploadProgress(
-                stage = "Uploading to Extended Link (tmpfile.link)…",
+                stage = "Uploading to Extended Link (gofile.io)…",
                 fraction = 0.20f,
                 currentItem = 1,
                 totalItems = itemCount
@@ -88,7 +89,17 @@ class TmpFileLinkClient(
         )
 
         val totalBytes = payload.sizeBytes.coerceAtLeast(1L)
-        val mediaType = payload.mimeType.toMediaTypeOrNull() ?: "application/octet-stream".toMediaTypeOrNull()
+        val resolvedMimeType = MediaUploadSource.resolveActualMimeType(
+            explicitMime = payload.mimeType,
+            fileName = payload.displayName,
+            fallbackMime = "image/jpeg",
+            openInputStream = payload.openInputStream
+        )
+        val uploadFileName = MediaUploadSource.ensureExtensionMatchesMime(
+            fileName = payload.displayName,
+            mimeType = resolvedMimeType
+        )
+        val mediaType = resolvedMimeType.toMediaTypeOrNull() ?: "image/jpeg".toMediaTypeOrNull()
         val fileBody = object : RequestBody() {
             override fun contentType() = mediaType
             override fun contentLength() = payload.sizeBytes
@@ -106,7 +117,7 @@ class TmpFileLinkClient(
                         val frac = (0.20f + 0.74f * (sent.toFloat() / totalBytes.toFloat())).coerceIn(0.20f, 0.94f)
                         onProgress(
                             ShareUploadProgress(
-                                stage = "Uploading to Extended Link (tmpfile.link)…",
+                                stage = "Uploading to Extended Link (gofile.io)…",
                                 fraction = frac,
                                 currentItem = itemCount,
                                 totalItems = itemCount
@@ -119,23 +130,24 @@ class TmpFileLinkClient(
 
         val multipartBody = MultipartBody.Builder()
             .setType(MultipartBody.FORM)
-            .addFormDataPart("file", payload.displayName, fileBody)
+            .addFormDataPart("file", uploadFileName, fileBody)
             .build()
 
         val request = Request.Builder()
             .url(UPLOAD_URL)
             .header("Accept", "application/json")
+            .header("User-Agent", BROWSER_USER_AGENT)
             .post(multipartBody)
             .build()
 
-        val downloadLink = httpClient.newCall(request).execute().use { response ->
+        val downloadPage = httpClient.newCall(request).execute().use { response ->
             val raw = response.body?.string().orEmpty()
             if (!response.isSuccessful) {
                 val msg = extractErrorMessage(raw) ?: "HTTP ${response.code}"
-                throw IOException("tmpfile.link upload failed (HTTP ${response.code}): $msg")
+                throw IOException("gofile.io upload failed (HTTP ${response.code}): $msg")
             }
-            parseDownloadLinkFromResponse(raw)
-                ?: throw IOException("tmpfile.link did not return downloadLink in response")
+            parseDownloadPageFromResponse(raw)
+                ?: throw IOException("gofile.io did not return data.downloadPage in response")
         }
 
         onProgress(
@@ -148,8 +160,8 @@ class TmpFileLinkClient(
         )
 
         ShareLinkResult(
-            url = downloadLink,
-            backend = ResolvedShareBackend.TMPFILE_LINK,
+            url = downloadPage,
+            backend = ResolvedShareBackend.GOFILE_IO,
             itemCount = itemCount,
             expiryLabel = "Expires in 7 days",
             isEncrypted = false,
@@ -157,12 +169,16 @@ class TmpFileLinkClient(
         )
     }
 
-    internal fun parseDownloadLinkFromResponse(raw: String): String? {
+    internal fun parseDownloadPageFromResponse(raw: String): String? {
         val trimmed = raw.trim()
         if (trimmed.isEmpty()) return null
         val root = runCatching { json.parseToJsonElement(trimmed).jsonObject }.getOrNull() ?: return null
-        root.stringField("downloadLink", "downloadLinkEncoded", "url")?.let { return it }
-        (root["data"] as? JsonObject)?.stringField("downloadLink", "downloadLinkEncoded", "url")?.let { return it }
+        val status = root.stringField("status")
+        if (status != null && !status.equals("ok", ignoreCase = true)) {
+            return null
+        }
+        (root["data"] as? JsonObject)?.stringField("downloadPage", "downloadLink", "url")?.let { return it }
+        root.stringField("downloadPage", "downloadLink", "url")?.let { return it }
         return null
     }
 
@@ -170,7 +186,7 @@ class TmpFileLinkClient(
         if (raw.isBlank()) return null
         return runCatching {
             val obj = json.parseToJsonElement(raw).jsonObject
-            obj.stringField("error", "message", "detail")
+            obj.stringField("error", "message", "detail", "status")
         }.getOrNull() ?: raw.trim().take(160)
     }
 
@@ -184,10 +200,13 @@ class TmpFileLinkClient(
     }
 
     companion object {
-        const val UPLOAD_URL = "https://tmpfile.link/api/upload"
+        const val UPLOAD_URL = "https://upload.gofile.io/uploadfile"
+        const val BROWSER_USER_AGENT =
+            "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Mobile Safari/537.36"
         private const val STREAM_BUFFER_BYTES = 32 * 1024
 
         fun defaultOkHttpClient(): OkHttpClient = OkHttpClient.Builder()
+            .retryOnConnectionFailure(true)
             .connectTimeout(30, TimeUnit.SECONDS)
             .readTimeout(120, TimeUnit.SECONDS)
             .writeTimeout(180, TimeUnit.SECONDS)

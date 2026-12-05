@@ -45,7 +45,7 @@ data class BackgroundScanSnapshot(
  * (both user-triggered manual scans and scheduled periodic background scans).
  *
  * Strictly uses fast on-device ML Kit (OCR, Image Labeling, Barcode/QR), 64-bit dHash, and
- * lightweight local regex/heuristics. Never loads or runs LiteRT-LM during bulk indexing.
+ * lightweight local regex/heuristics. Never invokes Cloud AI during bulk scanning.
  */
 class MediaIndexWorker(
     appContext: Context,
@@ -105,7 +105,6 @@ class MediaIndexWorker(
                     }
                 }
             )
-            repo.applyExpiredHandlingPolicy()
             if (app.container.preferences.settingsFlow.first().peopleGroupingEnabled) {
                 PeopleClusterWorker.enqueueImmediate(applicationContext)
             }

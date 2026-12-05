@@ -89,7 +89,9 @@ data class ScreenshotEntity(
     @ColumnInfo(name = "backed_up_at")
     val backedUpAt: Long? = null,
     @ColumnInfo(name = "cleanup_dismissed")
-    val cleanupDismissed: Boolean = false
+    val cleanupDismissed: Boolean = false,
+    @ColumnInfo(name = "lockbox_prompt_dismissed")
+    val lockboxPromptDismissed: Boolean = false
 ) {
     val categoryEnum: ScreenshotCategory
         get() = ScreenshotCategory.fromStored(category)

@@ -805,7 +805,7 @@ private fun modeIcon(mode: SharingMode): ImageVector = when (mode) {
 private fun backendIcon(backend: ResolvedShareBackend): ImageVector = when (backend) {
     ResolvedShareBackend.SEND_VIS_EE -> Icons.Rounded.Shield
     ResolvedShareBackend.STORAGE_TO -> Icons.Rounded.PhotoLibrary
-    ResolvedShareBackend.TMPFILE_LINK -> Icons.Rounded.Schedule
+    ResolvedShareBackend.GOFILE_IO -> Icons.Rounded.Schedule
     ResolvedShareBackend.LITTERBOX -> Icons.Rounded.CloudUpload
 }
 

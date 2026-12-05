@@ -208,17 +208,15 @@ class CloudAiClient {
 
         val systemInstruction = """
             You are VaultShot's visual media indexer and OCR engine. For each numbered item below, inspect its image (if provided) and draft OCR hint, then return ONLY a valid JSON object with an "items" array containing one object per item:
-            {"items": [{"index": 0, "summary": "Short 1-2 sentence plain-English description of what is in the image", "tags": ["tag1", "tag2", "tag3"], "category": "Screenshots", "ocrText": "Clean accurate transcription of all readable text visible in the image (or empty string if none)", "searchKeywords": "25 to 35 lowercase comma-separated searchable terms covering concrete visible subjects, poses, actions, clothing, fitness/gym context, synonyms, broad categories, dominant colors, lighting, indoor/outdoor, dark mode, screenshot/photo, and context", "deadlineDate": null, "deadlineLabel": null}]}
+            {"items": [{"index": 0, "summary": "Short 1-2 sentence plain-English description of what is in the image", "tags": ["tag1", "tag2", "tag3"], "category": "Screenshots", "ocrText": "Clean accurate transcription of all readable text visible in the image (or empty string if none)", "searchKeywords": "12 to 18 lowercase comma-separated high-signal searchable terms"}]}
             Rules:
             - Root MUST be a valid JSON object with a single key "items" whose value is an array.
             - "index" MUST match the item number (0..${items.lastIndex}).
             - "summary" MUST be concise, natural, and factual (max 180 chars).
             - "tags" MUST have 3 to 6 short lowercase searchable keywords (objects, brands, topics, colors, places).
-            - "category" MUST be a concise, natural 1-2 word Title Case category that genuinely fits the photo (e.g. "Screenshots", "Pets", "Code & Tech", "Documents", "People", "Gaming", "Food", "Travel", "Receipts", "Tickets", "Notes", "Memes", "Nature", "Shopping", "Art", "Vehicles", "Music", "Fitness"). Avoid generic words like "Other" or "General" when a specific category fits.
-            - "ocrText": Accurately transcribe all visible text from the image (fixing garbled draft OCR, preserving line breaks for receipts, messages, code, or documents). Return "" if the image has no meaningful text.
-            - "searchKeywords": A single comma-separated string of 25 to 35 lowercase searchable terms for hidden full-text search (not shown in UI). Be concrete and specific rather than overly generic. Explicitly describe visible poses and actions (e.g. "flexing", "mirror selfie", "running", "lifting", "smiling", "sitting", "cooking", "driving"), clothing and attire (e.g. "shirtless", "tank top", "hoodie", "gym shorts", "suit", "dress", "sneakers", "glasses"), fitness/gym/physique context whenever relevant (e.g. "flexing", "muscles", "biceps", "abs", "gym", "mirror selfie", "workout", "physique", "bodybuilding", "training", "dumbbells"), plus specific objects/subjects, synonyms, broad categories, dominant colors, lighting ("natural light", "low light", "neon", "backlit"), indoor/outdoor setting, UI theme ("dark mode", "light mode"), media type ("screenshot", "photo", "portrait", "closeup", "document"), and mood/context. Avoid duplicate terms and vague filler words.
-            - "deadlineDate": Optional ISO date string "YYYY-MM-DD" (or null if none) specifically for time-sensitive items: concert/event tickets, flights/boarding passes, coupons/vouchers, bill due dates, warranties, appointments, reservations, and return deadlines. For tickets, concerts, flights, and events, ALWAYS extract the event/travel date as "YYYY-MM-DD" (e.g. "2026-12-18"). Return null for general photos, chat timestamps, or plain shopping product pages with no deadline.
-            - "deadlineLabel": Short 2-3 word label (e.g. "Concert ticket", "Event date", "Flight date", "Coupon expires", "Bill due", "Warranty expires", "Return deadline", "Appointment") when deadlineDate is non-null, otherwise null.
+            - "category" MUST be a concise 1-2 word Title Case category. Prefer one of these when it fits: "Screenshots", "Pets", "Code & Tech", "Documents", "People", "Gaming", "Food", "Travel", "Receipts", "Tickets", "Notes", "Memes", "Nature", "Shopping", "Art", "Vehicles", "Music", "Fitness". Only invent a new category if none fit; avoid "Other" or "General".
+            - "ocrText": Accurately transcribe all visible text (fixing garbled draft OCR and preserving line breaks as \n for receipts, messages, code, or documents). Properly escape all quotes and backslashes for valid JSON. Return "" if there is no meaningful text.
+            - "searchKeywords": A single comma-separated string of 12 to 18 concrete, lowercase terms for hidden full-text search. Focus on details not already obvious from the summary: visible actions/poses, clothing/attire, specific objects, synonyms, dominant colors, lighting ("natural light", "low light", "neon"), indoor/outdoor setting, UI theme ("dark mode", "light mode"), and media type ("screenshot", "photo", "portrait", "closeup", "document"). Avoid duplicates and vague filler.
             - Output ONLY the raw JSON object. No markdown fences, no commentary.
         """.trimIndent()
 
@@ -258,15 +256,13 @@ class CloudAiClient {
             return@withContext Result.failure(IllegalStateException("Cloud AI is not configured."))
         }
         val systemInstruction = """
-            You are VaultShot's visual assistant and OCR engine. Inspect the image and draft OCR text, then return ONLY a JSON object:
-            {"summary": "Clear 1-2 sentence summary highlighting key facts, amounts, dates, or visual content", "tags": ["tag1", "tag2", "tag3", "tag4"], "category": "Documents", "ocrText": "Clean accurate transcription of all readable text visible in the image (or empty string if none)", "searchKeywords": "25 to 35 lowercase comma-separated searchable terms covering concrete visible subjects, poses, actions, clothing, fitness/gym context, synonyms, broad categories, dominant colors, lighting, indoor/outdoor, dark mode, screenshot/photo, and context", "deadlineDate": null, "deadlineLabel": null}
+            You are VaultShot's visual assistant and OCR engine. Inspect the image and draft OCR text, then return ONLY a valid JSON object:
+            {"summary": "Clear 1-2 sentence summary highlighting key facts, amounts, dates, or visual content", "tags": ["tag1", "tag2", "tag3", "tag4"], "category": "Documents", "ocrText": "Clean accurate transcription of all readable text visible in the image (or empty string if none)", "searchKeywords": "12 to 18 lowercase comma-separated high-signal searchable terms"}
             Rules:
-            - "category": concise natural 1-2 word Title Case category fitting the actual content (e.g. "Screenshots", "Pets", "Code & Tech", "Documents", "People", "Gaming", "Food", "Travel", "Receipts", "Tickets", "Notes", "Memes", "Nature", "Shopping", "Fitness").
-            - "ocrText": Accurate transcription of visible text in the image with clean formatting and line breaks; return "" if there is no readable text.
-            - "searchKeywords": A single comma-separated string of 25 to 35 lowercase searchable terms for hidden full-text search (not shown in UI). Be concrete and specific rather than overly generic. Explicitly describe visible poses and actions (e.g. "flexing", "mirror selfie", "running", "lifting", "smiling", "sitting"), clothing and attire (e.g. "shirtless", "tank top", "hoodie", "gym shorts", "suit", "dress", "sneakers"), fitness/gym/physique context whenever relevant (e.g. "flexing", "muscles", "biceps", "abs", "gym", "mirror selfie", "workout", "physique", "bodybuilding"), plus specific subjects, synonyms, broad categories, dominant colors, lighting, indoor/outdoor setting, dark mode/light mode when applicable, screenshot/photo media type, and mood/context. Avoid duplicate terms and vague filler words.
-            - "deadlineDate": Optional ISO date string "YYYY-MM-DD" (or null if none) for time-sensitive items: concert/event tickets, flights/boarding passes, coupons/vouchers, bill due dates, warranties, appointments, reservations, and return deadlines (e.g. "2026-12-18"). Return null for general photos, chat timestamps, or plain shopping product pages with no deadline.
-            - "deadlineLabel": short 2-3 word label (e.g. "Concert ticket", "Flight date", "Coupon expires", "Bill due", "Warranty expires", "Return deadline") or null.
-            Output ONLY valid JSON.
+            - "category": concise 1-2 word Title Case category. Prefer one of these when it fits: "Screenshots", "Pets", "Code & Tech", "Documents", "People", "Gaming", "Food", "Travel", "Receipts", "Tickets", "Notes", "Memes", "Nature", "Shopping", "Art", "Vehicles", "Music", "Fitness". Only invent a new category if none fit; avoid "Other" or "General".
+            - "ocrText": Accurately transcribe all visible text (preserving line breaks as \n and properly escaping quotes/backslashes for valid JSON); return "" if there is no readable text.
+            - "searchKeywords": A single comma-separated string of 12 to 18 concrete, lowercase terms for hidden full-text search. Focus on details not already obvious from the summary: visible actions/poses, clothing/attire, specific objects, synonyms, dominant colors, lighting ("natural light", "low light", "neon"), indoor/outdoor setting, UI theme ("dark mode", "light mode"), and media type ("screenshot", "photo", "portrait", "closeup", "document"). Avoid duplicates and vague filler.
+            Output ONLY the raw JSON object. No markdown fences, no commentary.
         """.trimIndent()
 
         val parts = mutableListOf<MultimodalPart>()
@@ -402,6 +398,33 @@ class CloudAiClient {
                 maxOutputTokens = 768,
                 jsonMode = false
             ).trim()
+        }
+    }
+
+    suspend fun completeMultimodalJson(
+        config: CloudAiConfig,
+        systemInstruction: String,
+        prompt: String,
+        jpegBytes: ByteArray,
+        maxOutputTokens: Int = 512
+    ): Result<String> = withContext(Dispatchers.IO) {
+        if (!config.isConfigured) {
+            return@withContext Result.failure(IllegalStateException("Cloud AI is not configured."))
+        }
+        val parts = listOf(
+            MultimodalPart.Text(prompt),
+            MultimodalPart.JpegImage(jpegBytes)
+        )
+        runCatching {
+            val raw = sendRequest(
+                config = config,
+                model = config.effectiveAskModel,
+                systemInstruction = systemInstruction,
+                parts = parts,
+                maxOutputTokens = maxOutputTokens,
+                jsonMode = true
+            )
+            stripCodeFences(raw).trim()
         }
     }
 
@@ -995,8 +1018,8 @@ class CloudAiClient {
                         body.trim().take(240).ifBlank { "Request failed" }
                     }
                 }
-                val formattedError = "HTTP ${response.code}: $exactDetail"
-                Log.w(TAG, "$providerName ($model) $formattedError")
+                val formattedError = "HTTP ${response.code}:$exactDetail"
+                Log.w(TAG, "$providerName ($model)$formattedError")
                 if (response.code == 429) {
                     val retryAfterSec = parseRetryAfterSeconds(
                         retryAfterHeader = response.header("Retry-After"),
@@ -1065,7 +1088,7 @@ class CloudAiClient {
                 .orEmpty()
             when {
                 message.isNotBlank() && reason.isNotBlank() && !message.contains(reason, ignoreCase = true) ->
-                    "$reason — $message"
+                    "$reason —$message"
                 message.isNotBlank() -> message
                 reason.isNotBlank() -> reason
                 status.isNotBlank() -> status

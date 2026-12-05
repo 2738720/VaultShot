@@ -4,13 +4,11 @@ import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
 import com.vaultshot.app.MainActivity
-import com.vaultshot.app.domain.worker.ReminderScheduler
 import java.util.UUID
 
 enum class WidgetDeepLinkTarget {
     OPEN_SEARCH,
     OPEN_LOCKBOX,
-    OPEN_EXPIRING,
     OPEN_DETAIL,
     OPEN_SHARE_SAFE,
     OPEN_SMART_CROP,
@@ -25,12 +23,11 @@ data class WidgetDeepLinkRequest(
 
 object WidgetDeepLinks {
 
-    const val EXTRA_WIDGET_ACTION = "com.vaultshot.app.vaultshot.EXTRA_WIDGET_ACTION"
-    const val EXTRA_WIDGET_ITEM_ID = "com.vaultshot.app.vaultshot.EXTRA_WIDGET_ITEM_ID"
+    const val EXTRA_WIDGET_ACTION = "com.vaultshot.app.EXTRA_WIDGET_ACTION"
+    const val EXTRA_WIDGET_ITEM_ID = "com.vaultshot.app.EXTRA_WIDGET_ITEM_ID"
 
     private const val ACTION_OPEN_SEARCH = "open_search"
     private const val ACTION_OPEN_LOCKBOX = "open_lockbox"
-    private const val ACTION_OPEN_EXPIRING = "open_expiring"
     private const val ACTION_OPEN_DETAIL = "open_detail"
     private const val ACTION_OPEN_SHARE_SAFE = "open_share_safe"
     private const val ACTION_OPEN_SMART_CROP = "open_smart_crop"
@@ -45,7 +42,6 @@ object WidgetDeepLinks {
             val target = when (action) {
                 ACTION_OPEN_SEARCH -> WidgetDeepLinkTarget.OPEN_SEARCH
                 ACTION_OPEN_LOCKBOX -> WidgetDeepLinkTarget.OPEN_LOCKBOX
-                ACTION_OPEN_EXPIRING -> WidgetDeepLinkTarget.OPEN_EXPIRING
                 ACTION_OPEN_DETAIL -> WidgetDeepLinkTarget.OPEN_DETAIL
                 ACTION_OPEN_SHARE_SAFE -> WidgetDeepLinkTarget.OPEN_SHARE_SAFE
                 ACTION_OPEN_SMART_CROP -> WidgetDeepLinkTarget.OPEN_SMART_CROP
@@ -56,16 +52,6 @@ object WidgetDeepLinks {
                 return WidgetDeepLinkRequest(target = target, screenshotId = itemId)
             }
         }
-
-        // Preserve existing reminder notification deep-link support
-        val reminderId = intent.getLongExtra(ReminderScheduler.EXTRA_SCREENSHOT_ID, -1L)
-            .takeIf { it > 0L }
-        if (reminderId != null) {
-            return WidgetDeepLinkRequest(
-                target = WidgetDeepLinkTarget.OPEN_DETAIL,
-                screenshotId = reminderId
-            )
-        }
         return null
     }
 
@@ -74,9 +60,6 @@ object WidgetDeepLinks {
 
     fun openLockboxPendingIntent(context: Context, requestCode: Int = 1002): PendingIntent =
         buildActivityPendingIntent(context, requestCode, ACTION_OPEN_LOCKBOX, null)
-
-    fun openExpiringPendingIntent(context: Context, requestCode: Int = 1003): PendingIntent =
-        buildActivityPendingIntent(context, requestCode, ACTION_OPEN_EXPIRING, null)
 
     fun openDetailPendingIntent(
         context: Context,
@@ -121,7 +104,7 @@ object WidgetDeepLinks {
         screenshotId: Long?
     ): PendingIntent {
         val intent = Intent(context, MainActivity::class.java).apply {
-            this.action = "com.vaultshot.app.vaultshot.WIDGET_$action"
+            this.action = "com.vaultshot.app.WIDGET_$action"
             putExtra(EXTRA_WIDGET_ACTION, action)
             if (screenshotId != null && screenshotId > 0L) {
                 putExtra(EXTRA_WIDGET_ITEM_ID, screenshotId)

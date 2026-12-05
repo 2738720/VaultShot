@@ -15,6 +15,14 @@ import java.io.FileOutputStream
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
+data class SavedCroppedCopy(
+    val uri: Uri,
+    val displayName: String,
+    val width: Int,
+    val height: Int,
+    val fileSizeBytes: Long
+)
+
 /**
  * Renders cropped bitmaps and handles Copy to Clipboard, Share via FileProvider,
  * and Save Copy to the device gallery without altering the original file.
@@ -55,7 +63,7 @@ object SmartCropExporter {
                 outFile
             )
         } finally {
-            if (cropped !== source) {
+            if (cropped !== source && !cropped.isRecycled) {
                 cropped.recycle()
             }
         }
@@ -86,12 +94,13 @@ object SmartCropExporter {
         source: Bitmap,
         rect: CropRect,
         originalDisplayName: String
-    ): Uri? = withContext(Dispatchers.IO) {
+    ): SavedCroppedCopy? = withContext(Dispatchers.IO) {
         val cropped = cropBitmap(source, rect)
         try {
             val baseName = originalDisplayName
                 .substringBeforeLast('.')
                 .replace(Regex("[^A-Za-z0-9._-]"), "_")
+                .take(44)
                 .ifBlank { "VaultShot" }
             val fileName = "${baseName}_crop_${System.currentTimeMillis()}.jpg"
 
@@ -113,7 +122,8 @@ object SmartCropExporter {
             val insertedUri = context.contentResolver.insert(collection, values) ?: return@withContext null
             try {
                 context.contentResolver.openOutputStream(insertedUri)?.use { output ->
-                    cropped.compress(Bitmap.CompressFormat.JPEG, 95, output)
+                    val ok = cropped.compress(Bitmap.CompressFormat.JPEG, 95, output)
+                    if (!ok) throw IllegalStateException("Unable to encode cropped copy")
                 } ?: throw IllegalStateException("Unable to write cropped copy")
 
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
@@ -122,13 +132,24 @@ object SmartCropExporter {
                     }
                     context.contentResolver.update(insertedUri, doneValues, null, null)
                 }
-                insertedUri
+
+                val sizeBytes = runCatching {
+                    context.contentResolver.openAssetFileDescriptor(insertedUri, "r")?.use { it.length } ?: 0L
+                }.getOrDefault(0L)
+
+                SavedCroppedCopy(
+                    uri = insertedUri,
+                    displayName = fileName,
+                    width = cropped.width,
+                    height = cropped.height,
+                    fileSizeBytes = sizeBytes
+                )
             } catch (_: Exception) {
                 runCatching { context.contentResolver.delete(insertedUri, null, null) }
                 null
             }
         } finally {
-            if (cropped !== source) {
+            if (cropped !== source && !cropped.isRecycled) {
                 cropped.recycle()
             }
         }

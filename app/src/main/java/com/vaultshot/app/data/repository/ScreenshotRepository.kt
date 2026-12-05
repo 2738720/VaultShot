@@ -30,7 +30,6 @@ import com.vaultshot.app.data.preferences.BackgroundIndexFrequency
 import com.vaultshot.app.data.preferences.CloudBackupFrequency
 import com.vaultshot.app.data.preferences.CloudBackupProviderType
 import com.vaultshot.app.data.preferences.CloudBackupQuality
-import com.vaultshot.app.data.preferences.ExpiredHandlingMode
 import com.vaultshot.app.data.preferences.OtherAiProviderPreset
 import com.vaultshot.app.data.preferences.VaultGridLayout
 import com.vaultshot.app.data.preferences.VaultPreferences
@@ -48,7 +47,6 @@ import com.vaultshot.app.domain.cleanup.ItemLifespan
 import com.vaultshot.app.domain.cleanup.LifespanClassifier
 import com.vaultshot.app.domain.cleanup.MediaCleanupManager
 import com.vaultshot.app.domain.cleanup.PerceptualHasher
-import com.vaultshot.app.domain.cleanup.SelfDestructPreset
 import com.vaultshot.app.domain.cleanup.SmartCleanupDetector
 import com.vaultshot.app.domain.cleanup.SmartCleanupResult
 import com.vaultshot.app.domain.live.BarcodePassScanner
@@ -74,7 +72,6 @@ import com.vaultshot.app.domain.worker.CloudBackupWorkStatus
 import com.vaultshot.app.domain.worker.MediaIndexWorker
 import com.vaultshot.app.domain.worker.PeopleClusterProgress
 import com.vaultshot.app.domain.worker.PeopleClusterWorker
-import com.vaultshot.app.domain.worker.ReminderScheduler
 import com.vaultshot.app.widget.VaultShotWidgetUpdater
 import java.io.File
 import java.io.FileOutputStream
@@ -153,8 +150,6 @@ class ScreenshotRepository(
     val unindexedAiCount: Flow<Int> = combine(activeScreenshots, settings) { items, currentSettings ->
         items.count { !it.aiIndexed && currentSettings.isEligibleForAiIndexing(it) }
     }
-    val expiringScreenshots: Flow<List<ScreenshotEntity>> = dao.observeExpiringScreenshots()
-    val cleanupCandidates: Flow<List<ScreenshotEntity>> = dao.observeCleanupCandidates()
     val customCollections: Flow<List<CustomCollectionEntity>> = collectionDao.observeAllCollections()
     val collectionCrossRefs: Flow<List<CollectionMediaCrossRef>> = collectionDao.observeAllCrossRefs()
     val personClusters: Flow<List<PersonClusterEntity>> = personClusterDao.observeVisibleClusters()
@@ -269,7 +264,9 @@ class ScreenshotRepository(
                 return@withLock MediaSyncResult()
             }
 
-            // Always prune deleted/ghost non-Lockbox entries first so removed photos vanish immediately
+            // Sync trashed MediaStore items (QUERY_ARG_MATCH_TRASHED = MATCH_ONLY) first
+            // so items trashed in MediaStore are marked is_trashed=1 in Room rather than pruned as ghosts
+            syncTrashedMediaStoreItemsLocked(currentSettings)
             val prunedCount = pruneDeletedGhostItemsLocked()
             purgeExpiredTrashLocked()
 
@@ -296,7 +293,6 @@ class ScreenshotRepository(
             }
 
             val now = System.currentTimeMillis()
-            val defaultLead = currentSettings.defaultReminderLeadHours
             val entities = newItems.map { item ->
                 val cleanTitle = item.displayName
                     .substringBeforeLast('.')
@@ -322,7 +318,7 @@ class ScreenshotRepository(
                     expirationDateMillis = null,
                     expirationLabel = null,
                     reminderEnabled = false,
-                    reminderLeadHours = defaultLead,
+                    reminderLeadHours = 24,
                     isArchived = false,
                     analyzedByLlm = false,
                     width = item.width,
@@ -395,7 +391,6 @@ class ScreenshotRepository(
 
         val keyframeExtractor = VideoKeyframeExtractor(context)
         ghostRefs.forEach { ref ->
-            ReminderScheduler.cancelReminder(context, ref.id)
             keyframeExtractor.deleteCachedThumbnail(ref.thumbnailUri)
         }
         // Delete in chunks to stay safely below SQLite's bind-variable limit;
@@ -409,6 +404,141 @@ class ScreenshotRepository(
     }
 
     /**
+     * Queries MediaStore with [MediaStore.QUERY_ARG_MATCH_TRASHED] = [MediaStore.MATCH_ONLY]
+     * and synchronizes system-trashed photos/videos with Room metadata so the Trash screen
+     * always displays trashed items reliably.
+     */
+    suspend fun syncTrashedMediaStoreItems() = withContext(Dispatchers.IO) {
+        instantSyncMutex.withLock {
+            val currentSettings = preferences.settingsFlow.first()
+            syncTrashedMediaStoreItemsLocked(currentSettings)
+        }
+    }
+
+    private suspend fun syncTrashedMediaStoreItemsLocked(currentSettings: VaultSettingsState) {
+        if (!mediaScanner.hasImagePermission() && !mediaScanner.hasVideoPermission()) return
+        val trashedMediaStoreItems = mediaScanner.queryTrashedMediaStoreItems()
+        val trashedByUri = trashedMediaStoreItems.associateBy { it.contentUri }
+        val activeSnapshot = mediaScanner.queryActiveMediaStoreSnapshot()
+
+        // 1. Reconcile existing Room trashed items against MediaStore
+        val currentRoomTrashed = dao.getTrashedOnce()
+        val toRestoreIds = mutableListOf<Long>()
+        val toDeleteMissingIds = mutableListOf<Long>()
+
+        for (roomItem in currentRoomTrashed) {
+            val parsed = runCatching { Uri.parse(roomItem.contentUri) }.getOrNull()
+            val isMediaStoreUri = parsed != null &&
+                parsed.scheme.equals("content", ignoreCase = true) &&
+                parsed.authority == MediaStore.AUTHORITY
+            if (isMediaStoreUri) {
+                if (roomItem.contentUri in trashedByUri) {
+                    // Still in MediaStore Trash
+                    continue
+                }
+                val isActiveNow = activeSnapshot.isMediaStoreUriPresent(
+                    uriString = roomItem.contentUri,
+                    isVideoHint = roomItem.isVideo
+                )
+                when (isActiveNow) {
+                    true -> toRestoreIds.add(roomItem.id)
+                    false -> toDeleteMissingIds.add(roomItem.id)
+                    null -> Unit
+                }
+            } else if (!mediaScanner.isMediaUriAccessible(roomItem.contentUri, roomItem.isVideo, includeTrashed = true)) {
+                toDeleteMissingIds.add(roomItem.id)
+            }
+        }
+
+        if (toRestoreIds.isNotEmpty()) {
+            dao.restoreFromTrash(toRestoreIds)
+        }
+        if (toDeleteMissingIds.isNotEmpty()) {
+            toDeleteMissingIds.chunked(400).forEach { chunk ->
+                dao.deleteByIds(chunk)
+            }
+        }
+
+        // 2. Ensure every MediaStore MATCH_ONLY trashed item exists in Room with isTrashed = true
+        if (trashedMediaStoreItems.isEmpty()) return
+
+        val allowedBucketIds = if (currentSettings.useMonitoredFolders) {
+            currentSettings.monitoredBucketIds
+        } else {
+            null
+        }
+        val now = System.currentTimeMillis()
+        val newTrashedEntities = mutableListOf<ScreenshotEntity>()
+        val newlyTrashedExistingIds = mutableListOf<Pair<Long, Long>>()
+
+        for (item in trashedMediaStoreItems) {
+            val existing = dao.getByContentUri(item.contentUri)
+            if (existing != null) {
+                if (!existing.isLocked && !existing.isTrashed) {
+                    newlyTrashedExistingIds.add(existing.id to item.trashedAtMillis)
+                }
+            } else {
+                val matchesScope = when {
+                    allowedBucketIds != null -> item.bucketId == null || item.bucketId in allowedBucketIds
+                    currentSettings.indexAllPhotos -> !item.isVideo || currentSettings.indexVideos
+                    else -> {
+                        if (item.isVideo) {
+                            currentSettings.indexVideos
+                        } else {
+                            currentSettings.indexScreenshots
+                        }
+                    }
+                }
+                if (matchesScope) {
+                    val cleanTitle = item.displayName
+                        .substringBeforeLast('.')
+                        .replace('_', ' ')
+                        .replace('-', ' ')
+                        .trim()
+                    val looksLikeScreenshot = item.displayName.contains("screenshot", ignoreCase = true) ||
+                        item.displayName.contains("screen_", ignoreCase = true)
+                    val initialCategory = when {
+                        item.isVideo -> "Videos"
+                        looksLikeScreenshot -> "Screenshots"
+                        else -> ""
+                    }
+                    newTrashedEntities.add(
+                        ScreenshotEntity(
+                            contentUri = item.contentUri,
+                            displayName = item.displayName,
+                            capturedAtMillis = item.capturedAtMillis,
+                            indexedAtMillis = now,
+                            ocrText = "",
+                            aiSummary = cleanTitle.ifBlank { if (item.isVideo) "Video" else "Photo" },
+                            category = initialCategory,
+                            tags = if (item.isVideo) "video" else "",
+                            width = item.width,
+                            height = item.height,
+                            mediaType = if (item.isVideo) {
+                                ScreenshotEntity.MEDIA_TYPE_VIDEO
+                            } else {
+                                ScreenshotEntity.MEDIA_TYPE_IMAGE
+                            },
+                            durationMillis = item.durationMillis,
+                            fileSizeBytes = item.fileSizeBytes,
+                            bucketId = item.bucketId,
+                            isTrashed = true,
+                            trashedAt = item.trashedAtMillis
+                        )
+                    )
+                }
+            }
+        }
+
+        for ((id, trashedAt) in newlyTrashedExistingIds) {
+            dao.markTrashed(listOf(id), trashedAt)
+        }
+        if (newTrashedEntities.isNotEmpty()) {
+            dao.insertAllIgnore(newTrashedEntities)
+        }
+    }
+
+    /**
      * Lightweight fallback triggered if a gallery thumbnail fails with FileNotFoundException:
      * verifies the underlying non-Lockbox URI on IO and prunes the Room/FTS entry if missing.
      */
@@ -416,7 +546,12 @@ class ScreenshotRepository(
         val entity = dao.getById(id) ?: return@withContext false
         if (entity.isLocked) return@withContext false
 
-        if (mediaScanner.isMediaUriAccessible(entity.contentUri, entity.isVideo)) {
+        if (mediaScanner.isMediaUriAccessible(
+                uriString = entity.contentUri,
+                isVideoHint = entity.isVideo,
+                includeTrashed = entity.isTrashed
+            )
+        ) {
             // If only a cached video thumbnail disappeared, clear stale thumbnailUri so Coil uses contentUri
             val thumb = entity.thumbnailUri
             if (!thumb.isNullOrBlank() && !mediaScanner.isMediaUriAccessible(thumb, false)) {
@@ -425,120 +560,11 @@ class ScreenshotRepository(
             return@withContext false
         }
 
-        ReminderScheduler.cancelReminder(context, id)
         VideoKeyframeExtractor(context).deleteCachedThumbnail(entity.thumbnailUri)
         dao.deleteById(id)
         reconcilePersonClusters()
         VaultShotWidgetUpdater.requestRefreshAll(context)
         true
-    }
-
-    /**
-     * One-time migration on app launch that purges stale false-positive deadlines left over
-     * from the legacy on-device OCR date scanner.
-     */
-    suspend fun purgeLegacyOnDeviceExpiringItemsIfNeeded() = withContext(Dispatchers.IO) {
-        val currentSettings = preferences.settingsFlow.first()
-        if (currentSettings.purgedLegacyHeuristicDeadlines) return@withContext
-        val allActive = dao.getAllActiveOnce()
-        allActive.forEach { item ->
-            if (!item.aiIndexed && !item.analyzedByLlm && item.reminderEnabled) {
-                ReminderScheduler.cancelReminder(context, item.id)
-            }
-        }
-        dao.purgeLegacyOnDeviceDeadlines()
-        preferences.setPurgedLegacyHeuristicDeadlines(true)
-        VaultShotWidgetUpdater.requestRefreshAll(context)
-    }
-
-    /**
-     * Startup cleanup pass that removes inaccurate heuristic deadlines
-     * (e.g., Amazon product pages or random timestamps) from items that haven't been
-     * verified by Cloud AI and don't have a user-enabled reminder.
-     */
-    suspend fun pruneFalseHeuristicDeadlines() = withContext(Dispatchers.IO) {
-        val allActive = dao.getAllActiveOnce()
-        allActive.forEach { item ->
-            if (item.expirationDateMillis != null && !item.aiIndexed && !item.reminderEnabled) {
-                val combined = "${item.displayName}\n${item.ocrText}".trim()
-                val lower = combined.lowercase(java.util.Locale.US)
-                val (validExpiry, validLabel) = heuristicAnalyzer.extractExpiration(
-                    originalText = combined,
-                    lower = lower,
-                    category = item.categoryEnum,
-                    capturedAtMillis = item.capturedAtMillis
-                )
-                if (validExpiry == null) {
-                    dao.updateExpiration(item.id, null, null)
-                } else if (validExpiry != item.expirationDateMillis || validLabel != item.expirationLabel) {
-                    dao.updateExpiration(item.id, validExpiry, validLabel)
-                }
-            }
-        }
-    }
-
-    /**
-     * Backfills missing deadlines via the local regex fallback for already-indexed
-     * time-sensitive items (Tickets, Events, Receipts, Coupons, Bills, Warranties)
-     * and clears premature 24h/short-term self-destruct timers on items with upcoming deadlines.
-     */
-    suspend fun healDeadlinesAndSelfDestructTimers() = withContext(Dispatchers.IO) {
-        val allActive = dao.getAllActiveOnce()
-        val nowMillis = System.currentTimeMillis()
-        var anyUpdated = false
-
-        allActive.forEach { item ->
-            var effectiveExpiryMillis = item.expirationDateMillis
-            var effectiveExpiryLabel = item.expirationLabel
-            var needsUpdate = false
-
-            if (effectiveExpiryMillis == null) {
-                val (fallbackMillis, fallbackLabel) = heuristicAnalyzer.extractDeadlineFallbackForCategory(
-                    extractedText = item.ocrText,
-                    summary = item.aiSummary,
-                    rawCategory = item.category,
-                    tags = item.tagList,
-                    capturedAtMillis = item.capturedAtMillis
-                )
-                if (fallbackMillis != null) {
-                    effectiveExpiryMillis = fallbackMillis
-                    effectiveExpiryLabel = fallbackLabel
-                    needsUpdate = true
-                }
-            }
-
-            var effectiveLifespanType = item.lifespanType
-            var effectiveSelfDestructAt = item.selfDestructAtMillis
-            val expiryMillis = effectiveExpiryMillis
-            val currentSelfDestructAt = effectiveSelfDestructAt
-            val hasFutureDeadline = expiryMillis != null && expiryMillis > nowMillis
-            val hasPrematureTimer = hasFutureDeadline && (
-                item.lifespanEnum == ItemLifespan.TEMPORARY_24H ||
-                    (currentSelfDestructAt != null && currentSelfDestructAt < expiryMillis)
-                )
-
-            if (hasPrematureTimer) {
-                effectiveLifespanType = ItemLifespan.PERMANENT.name
-                effectiveSelfDestructAt = null
-                needsUpdate = true
-            }
-
-            if (needsUpdate) {
-                dao.update(
-                    item.copy(
-                        expirationDateMillis = effectiveExpiryMillis,
-                        expirationLabel = effectiveExpiryLabel,
-                        lifespanType = effectiveLifespanType,
-                        selfDestructAtMillis = effectiveSelfDestructAt
-                    )
-                )
-                anyUpdated = true
-            }
-        }
-
-        if (anyUpdated) {
-            VaultShotWidgetUpdater.requestRefreshAll(context)
-        }
     }
 
     /**
@@ -700,7 +726,6 @@ class ScreenshotRepository(
             addAll(analysis.tags)
             addAll(visualLabelList.take(4))
         }.distinct().take(10)
-        val defaultLead = preferences.settingsFlow.first().defaultReminderLeadHours
         val sensitive = SensitiveContentClassifier.evaluate(
             ocrText = combinedOcr,
             displayName = displayName,
@@ -719,7 +744,7 @@ class ScreenshotRepository(
             expirationDateMillis = analysis.expirationDateMillis,
             expirationLabel = analysis.expirationLabel,
             reminderEnabled = false,
-            reminderLeadHours = defaultLead,
+            reminderLeadHours = 24,
             isArchived = false,
             analyzedByLlm = false,
             width = width.coerceAtLeast(1),
@@ -798,7 +823,6 @@ class ScreenshotRepository(
             addAll(analysis.tags)
             addAll(visualLabelList.take(4))
         }.distinct().take(10)
-        val defaultLead = preferences.settingsFlow.first().defaultReminderLeadHours
         val sensitive = SensitiveContentClassifier.evaluate(
             ocrText = combinedOcr,
             displayName = displayName,
@@ -817,7 +841,7 @@ class ScreenshotRepository(
             expirationDateMillis = analysis.expirationDateMillis,
             expirationLabel = analysis.expirationLabel,
             reminderEnabled = false,
-            reminderLeadHours = defaultLead,
+            reminderLeadHours = 24,
             isArchived = false,
             analyzedByLlm = false,
             width = keyframe?.width ?: 1080,
@@ -948,22 +972,18 @@ class ScreenshotRepository(
 
     /**
      * Copies incoming shared URI(s) into app-private persistent storage (shared_media/),
-     * runs fast on-device ML Kit OCR + Image Labeling + Barcode/QR + dHash + heuristics
-     * (never LiteRT-LM), applies the user's chosen category, optional note, and self-destruct
-     * timer, and saves them directly into Room.
+     * runs fast on-device ML Kit OCR + Image Labeling + Barcode/QR + dHash + heuristics,
+     * applies the user's chosen category and optional note, and saves them directly into Room.
      */
     suspend fun saveSharedMediaToVault(
         uris: List<Uri>,
         category: ScreenshotCategory = ScreenshotCategory.OTHER,
         customNote: String,
-        selfDestructPreset: SelfDestructPreset,
         categoryLabel: String? = null,
         collectionIds: Set<Long> = emptySet()
     ): List<Long> = withContext(Dispatchers.IO) {
         if (uris.isEmpty()) return@withContext emptyList()
         val sharedDir = sharedMediaDirectory()
-        val currentSettings = preferences.settingsFlow.first()
-        val defaultLead = currentSettings.defaultReminderLeadHours
         val keyframeExtractor = VideoKeyframeExtractor(context)
         val activeCollections = collectionDao.getAllCollectionsOnce()
         val savedIds = mutableListOf<Long>()
@@ -997,7 +1017,6 @@ class ScreenshotRepository(
             val displayName = rawName?.takeIf { it.isNotBlank() } ?: uniqueFileName
             val now = System.currentTimeMillis()
             val fileSize = destFile.length()
-            val selfDestructAtMillis = selfDestructPreset.durationMillis?.let { now + it }
             val trimmedNote = customNote.trim()
 
             if (isVideo) {
@@ -1063,7 +1082,7 @@ class ScreenshotRepository(
                     expirationDateMillis = analysis.expirationDateMillis,
                     expirationLabel = analysis.expirationLabel,
                     reminderEnabled = false,
-                    reminderLeadHours = defaultLead,
+                    reminderLeadHours = 24,
                     isArchived = false,
                     analyzedByLlm = false,
                     width = keyframe?.width ?: 1080,
@@ -1072,8 +1091,8 @@ class ScreenshotRepository(
                     durationMillis = resolvedDuration,
                     thumbnailUri = keyframe?.thumbnailUri,
                     isSensitive = sensitive,
-                    lifespanType = selfDestructPreset.lifespan.name,
-                    selfDestructAtMillis = selfDestructAtMillis,
+                    lifespanType = ItemLifespan.PERMANENT.name,
+                    selfDestructAtMillis = null,
                     fileSizeBytes = fileSize,
                     visualLabels = visualLabelList.joinToString(", "),
                     perceptualHash = perceptualHash,
@@ -1165,7 +1184,7 @@ class ScreenshotRepository(
                     expirationDateMillis = analysis.expirationDateMillis,
                     expirationLabel = analysis.expirationLabel,
                     reminderEnabled = false,
-                    reminderLeadHours = defaultLead,
+                    reminderLeadHours = 24,
                     isArchived = false,
                     analyzedByLlm = false,
                     width = width,
@@ -1174,8 +1193,8 @@ class ScreenshotRepository(
                     durationMillis = null,
                     thumbnailUri = null,
                     isSensitive = sensitive,
-                    lifespanType = selfDestructPreset.lifespan.name,
-                    selfDestructAtMillis = selfDestructAtMillis,
+                    lifespanType = ItemLifespan.PERMANENT.name,
+                    selfDestructAtMillis = null,
                     fileSizeBytes = fileSize,
                     visualLabels = visualLabelList.joinToString(", "),
                     perceptualHash = perceptualHash,
@@ -1580,7 +1599,7 @@ class ScreenshotRepository(
      * Fast-only bulk media indexing pipeline called by [MediaIndexWorker].
      *
      * Runs strictly fast on-device ML Kit (Text Recognition OCR, Image Labeling, Barcode/QR),
-     * 64-bit dHash, and lightweight local regex/heuristics. NEVER loads or invokes LiteRT-LM.
+     * 64-bit dHash, and lightweight local regex/heuristics. Never invokes Cloud AI during bulk scanning.
      */
     suspend fun scanAndIndexDeviceMediaFast(
         isCancelled: () -> Boolean = { false },
@@ -1643,7 +1662,6 @@ class ScreenshotRepository(
                 return@withContext 0
             }
 
-            val defaultLead = currentSettings.defaultReminderLeadHours
             val activeCollections = collectionDao.getAllCollectionsOnce()
 
             newItems.forEachIndexed { index, item ->
@@ -1702,7 +1720,7 @@ class ScreenshotRepository(
                         }
                     }
 
-                    // Fast-only local heuristics — never calls LiteRT-LM during bulk scanning
+                    // Fast-only local heuristics — never calls Cloud AI during bulk scanning
                     val analysis = heuristicAnalyzer.analyze(
                         ocrText = heuristicInput,
                         displayName = item.displayName,
@@ -1764,7 +1782,7 @@ class ScreenshotRepository(
                         expirationDateMillis = analysis.expirationDateMillis,
                         expirationLabel = analysis.expirationLabel,
                         reminderEnabled = false,
-                        reminderLeadHours = defaultLead,
+                        reminderLeadHours = 24,
                         isArchived = false,
                         analyzedByLlm = false,
                         width = keyframe?.width ?: item.width,
@@ -1828,7 +1846,7 @@ class ScreenshotRepository(
                         }
                     }
 
-                    // Fast-only local heuristics — never calls LiteRT-LM during bulk scanning
+                    // Fast-only local heuristics — never calls Cloud AI during bulk scanning
                     val analysis = heuristicAnalyzer.analyze(
                         ocrText = combinedOcr,
                         displayName = item.displayName,
@@ -1888,7 +1906,7 @@ class ScreenshotRepository(
                         expirationDateMillis = analysis.expirationDateMillis,
                         expirationLabel = analysis.expirationLabel,
                         reminderEnabled = false,
-                        reminderLeadHours = defaultLead,
+                        reminderLeadHours = 24,
                         isArchived = false,
                         analyzedByLlm = false,
                         width = item.width,
@@ -2185,6 +2203,11 @@ class ScreenshotRepository(
             .joinToString(", ")
     }
 
+    suspend fun currentCloudAiConfig(): CloudAiConfig =
+        preferences.settingsFlow.first().toCloudAiConfig()
+
+    fun getCloudAiClient(): CloudAiClient = cloudAiClient
+
     suspend fun testCloudAiConnection(config: CloudAiConfig): Result<String> {
         return cloudAiClient.testConnection(config)
     }
@@ -2243,18 +2266,11 @@ class ScreenshotRepository(
      */
     suspend fun reindexAllPhotosWithAi() = withContext(Dispatchers.IO) {
         CloudAiIndexManager.cancel(context)
-        val allActive = dao.getAllActiveOnce()
-        allActive.forEach { item ->
-            if (item.reminderEnabled) {
-                ReminderScheduler.cancelReminder(context, item.id)
-            }
-        }
         dao.resetAllAiIndexing()
         videoMomentDao.deleteAllNonLockedMoments()
         runCatching { dao.rebuildFts() }
         expandedQueryCache.clear()
         preferences.setSmartAiIndexingEnabled(true)
-        preferences.setPurgedLegacyHeuristicDeadlines(true)
         CloudAiIndexManager.start(context)
         VaultShotWidgetUpdater.requestRefreshAll(context)
     }
@@ -2752,41 +2768,6 @@ class ScreenshotRepository(
         }.getOrDefault(emptyList())
     }
 
-    suspend fun setSelfDestructPreset(id: Long, preset: SelfDestructPreset) = withContext(Dispatchers.IO) {
-        val current = dao.getById(id) ?: return@withContext
-        val targetMillis = preset.durationMillis?.let { System.currentTimeMillis() + it }
-        dao.update(
-            current.copy(
-                lifespanType = preset.lifespan.name,
-                selfDestructAtMillis = targetMillis
-            )
-        )
-    }
-
-    suspend fun markAsPermanent(id: Long) = withContext(Dispatchers.IO) {
-        val current = dao.getById(id) ?: return@withContext
-        dao.update(
-            current.copy(
-                lifespanType = ItemLifespan.PERMANENT.name,
-                selfDestructAtMillis = null
-            )
-        )
-    }
-
-    suspend fun restoreLifespan(
-        id: Long,
-        lifespanType: String,
-        selfDestructAtMillis: Long?
-    ) = withContext(Dispatchers.IO) {
-        val current = dao.getById(id) ?: return@withContext
-        dao.update(
-            current.copy(
-                lifespanType = lifespanType,
-                selfDestructAtMillis = selfDestructAtMillis
-            )
-        )
-    }
-
     suspend fun backfillMissingFileSizes(items: List<ScreenshotEntity>) = withContext(Dispatchers.IO) {
         items.filter { it.fileSizeBytes <= 0L }.forEach { item ->
             val size = cleanupManager.resolveFileSizeBytes(item)
@@ -2866,24 +2847,75 @@ class ScreenshotRepository(
         VaultShotWidgetUpdater.requestRefreshAll(context)
     }
 
-    suspend fun prepareBatchTrash(items: List<ScreenshotEntity>): BatchDeletePreparation {
-        return cleanupManager.prepareBatchTrash(items)
+    fun canManageMedia(): Boolean = cleanupManager.canManageMedia()
+
+    fun createManageMediaIntent(): android.content.Intent = cleanupManager.createManageMediaIntent()
+
+    suspend fun dismissManageMediaBanner() {
+        preferences.setDismissedManageMediaBanner(true)
     }
+
+    suspend fun dismissLockboxPrompt(id: Long) = withContext(Dispatchers.IO) {
+        if (id <= 0L) return@withContext
+        dao.updateLockboxPromptDismissed(id, true)
+    }
+
+    suspend fun renameCustomCategory(oldLabel: String, newLabel: String) = withContext(Dispatchers.IO) {
+        val cleanOld = oldLabel.trim()
+        val cleanNew = com.vaultshot.app.data.model.DynamicCategoryHelper.normalizeDisplayCategory(newLabel)
+            ?: return@withContext
+        if (cleanOld.isEmpty() || cleanOld.equals(cleanNew, ignoreCase = true)) return@withContext
+        dao.renameCategoryAcrossItems(cleanOld, cleanNew)
+        runCatching { dao.rebuildFts() }
+        VaultShotWidgetUpdater.requestRefreshAll(context)
+    }
+
+    suspend fun deleteCustomCategory(label: String) = withContext(Dispatchers.IO) {
+        val clean = label.trim()
+        if (clean.isEmpty()) return@withContext
+        dao.clearCategoryAcrossItems(clean, ScreenshotCategory.OTHER.name)
+        runCatching { dao.rebuildFts() }
+        VaultShotWidgetUpdater.requestRefreshAll(context)
+    }
+
+    suspend fun markSwipeCleanItemReviewed(id: Long, reviewed: Boolean = true) {
+        preferences.markSwipeCleanItemReviewed(id, reviewed)
+    }
+
+    suspend fun resetSwipeCleanReviewedIds() {
+        preferences.resetSwipeCleanReviewedIds()
+    }
+
+    suspend fun prepareBatchTrash(items: List<ScreenshotEntity>): BatchDeletePreparation =
+        withContext(Dispatchers.IO) {
+            instantSyncMutex.withLock {
+                val prep = cleanupManager.prepareBatchTrash(items)
+                if (prep.legacyDeletedIds.isNotEmpty()) {
+                    val now = System.currentTimeMillis()
+                    dao.markTrashed(prep.legacyDeletedIds, now)
+                }
+                prep
+            }
+        }
 
     suspend fun finalizeBatchTrash(ids: List<Long>) = withContext(Dispatchers.IO) {
         if (ids.isEmpty()) return@withContext
         val now = System.currentTimeMillis()
-        ids.forEach { id ->
-            ReminderScheduler.cancelReminder(context, id)
-        }
         dao.markTrashed(ids, now)
         reconcilePersonClusters()
         VaultShotWidgetUpdater.requestRefreshAll(context)
     }
 
-    suspend fun prepareBatchRestoreFromTrash(items: List<ScreenshotEntity>): BatchDeletePreparation {
-        return cleanupManager.prepareBatchRestoreFromTrash(items)
-    }
+    suspend fun prepareBatchRestoreFromTrash(items: List<ScreenshotEntity>): BatchDeletePreparation =
+        withContext(Dispatchers.IO) {
+            instantSyncMutex.withLock {
+                val prep = cleanupManager.prepareBatchRestoreFromTrash(items)
+                if (prep.legacyDeletedIds.isNotEmpty()) {
+                    dao.restoreFromTrash(prep.legacyDeletedIds)
+                }
+                prep
+            }
+        }
 
     suspend fun finalizeBatchRestoreFromTrash(ids: List<Long>) = withContext(Dispatchers.IO) {
         if (ids.isEmpty()) return@withContext
@@ -2923,7 +2955,6 @@ class ScreenshotRepository(
         val keyframeExtractor = VideoKeyframeExtractor(context)
         ids.forEach { id ->
             val entity = dao.getById(id)
-            ReminderScheduler.cancelReminder(context, id)
             keyframeExtractor.deleteCachedThumbnail(entity?.thumbnailUri)
             lockboxStorage.deleteLockboxFile(entity?.lockboxPath)
             deleteSharedMediaFileIfOwned(entity?.contentUri)
@@ -2933,30 +2964,8 @@ class ScreenshotRepository(
         VaultShotWidgetUpdater.requestRefreshAll(context)
     }
 
-
-
-    suspend fun setReminder(id: Long, enabled: Boolean, leadHours: Int? = null) =
-        withContext(Dispatchers.IO) {
-            val current = dao.getById(id) ?: return@withContext
-            val hours = leadHours ?: current.reminderLeadHours
-            val updated = current.copy(
-                reminderEnabled = enabled && current.expirationDateMillis != null,
-                reminderLeadHours = hours
-            )
-            dao.update(updated)
-            if (updated.reminderEnabled) {
-                ReminderScheduler.scheduleReminder(context, updated, hours)
-            } else {
-                ReminderScheduler.cancelReminder(context, id)
-            }
-            VaultShotWidgetUpdater.requestRefreshAll(context)
-        }
-
     suspend fun setArchived(id: Long, archived: Boolean) = withContext(Dispatchers.IO) {
         val current = dao.getById(id) ?: return@withContext
-        if (archived) {
-            ReminderScheduler.cancelReminder(context, id)
-        }
         dao.update(current.copy(isArchived = archived, reminderEnabled = if (archived) false else current.reminderEnabled))
         VaultShotWidgetUpdater.requestRefreshAll(context)
     }
@@ -2965,9 +2974,6 @@ class ScreenshotRepository(
         if (ids.isEmpty()) return@withContext
         val items = dao.getByIds(ids)
         items.forEach { current ->
-            if (archived) {
-                ReminderScheduler.cancelReminder(context, current.id)
-            }
             dao.update(
                 current.copy(
                     isArchived = archived,
@@ -2980,7 +2986,6 @@ class ScreenshotRepository(
 
     suspend fun deleteScreenshot(id: Long) = withContext(Dispatchers.IO) {
         val current = dao.getById(id)
-        ReminderScheduler.cancelReminder(context, id)
         VideoKeyframeExtractor(context).deleteCachedThumbnail(current?.thumbnailUri)
         lockboxStorage.deleteLockboxFile(current?.lockboxPath)
         deleteSharedMediaFileIfOwned(current?.contentUri)
@@ -3006,7 +3011,6 @@ class ScreenshotRepository(
                 displayName = current.displayName,
                 itemId = current.id
             )
-            ReminderScheduler.cancelReminder(context, current.id)
             val affectedClusters = personClusterDao.getClusterIdsForMediaOnce(current.id)
             personClusterDao.deleteCrossRefsForMedia(current.id)
             dao.update(
@@ -3051,7 +3055,6 @@ class ScreenshotRepository(
                     displayName = current.displayName,
                     itemId = current.id
                 )
-                ReminderScheduler.cancelReminder(context, current.id)
                 affectedClusters.addAll(personClusterDao.getClusterIdsForMediaOnce(current.id))
                 personClusterDao.deleteCrossRefsForMedia(current.id)
                 dao.update(
@@ -3118,36 +3121,6 @@ class ScreenshotRepository(
         VaultShotWidgetUpdater.requestRefreshAll(context)
         Result.success(Unit)
     }
-
-    suspend fun applyExpiredHandlingPolicy() = withContext(Dispatchers.IO) {
-        val mode = preferences.settingsFlow.first().expiredHandlingMode
-        val now = System.currentTimeMillis()
-        when (mode) {
-            ExpiredHandlingMode.KEEP -> Unit
-            ExpiredHandlingMode.AUTO_ARCHIVE -> {
-                dao.archiveExpired(now)
-                VaultShotWidgetUpdater.requestRefreshAll(context)
-            }
-            ExpiredHandlingMode.AUTO_DELETE -> {
-                dao.deleteExpired(now)
-                reconcilePersonClusters()
-                VaultShotWidgetUpdater.requestRefreshAll(context)
-            }
-        }
-    }
-
-    suspend fun archiveAllExpired() = withContext(Dispatchers.IO) {
-        dao.archiveExpired(System.currentTimeMillis())
-        VaultShotWidgetUpdater.requestRefreshAll(context)
-    }
-
-    suspend fun deleteAllExpired() = withContext(Dispatchers.IO) {
-        dao.deleteExpired(System.currentTimeMillis())
-        reconcilePersonClusters()
-        VaultShotWidgetUpdater.requestRefreshAll(context)
-    }
-
-
 
     suspend fun updateIndexScreenshots(enabled: Boolean) {
         preferences.setIndexScreenshots(enabled)
@@ -3239,17 +3212,6 @@ class ScreenshotRepository(
     suspend fun updatePauseOnLowBattery(pauseOnLowBattery: Boolean) {
         preferences.setPauseOnLowBattery(pauseOnLowBattery)
         reschedulePeriodicWork()
-    }
-
-    suspend fun updateExpiredHandlingMode(mode: ExpiredHandlingMode) {
-        preferences.setExpiredHandlingMode(mode)
-        if (mode != ExpiredHandlingMode.KEEP) {
-            applyExpiredHandlingPolicy()
-        }
-    }
-
-    suspend fun updateDefaultReminderLeadHours(hours: Int) {
-        preferences.setDefaultReminderLeadHours(hours)
     }
 
     suspend fun updateDarkMode(enabled: Boolean) {

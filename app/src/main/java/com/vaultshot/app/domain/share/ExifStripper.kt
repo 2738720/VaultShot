@@ -236,12 +236,13 @@ object ExifStripper {
             resolvedName = uri.path?.let { File(it).name }.orEmpty()
         }
 
-        val safeName = MediaUploadSource.sanitizeFilename(resolvedName, "jpg")
         val resolverMime = if (uri.scheme == "content") {
             runCatching { resolver.getType(uri) }.getOrNull()
         } else {
             null
         }
+        val fallbackExt = MediaUploadSource.extensionForMimeType(resolverMime) ?: "jpg"
+        val safeName = MediaUploadSource.sanitizeFilename(resolvedName, fallbackExt)
         val mime = resolveMimeType(
             explicitMime = resolverMime,
             filename = safeName,
@@ -284,11 +285,19 @@ object ExifStripper {
                 return null
             }
 
+            val actualMime = MediaUploadSource.resolveActualMimeType(
+                explicitMime = mime,
+                fileName = safeName,
+                fallbackMime = "image/jpeg",
+                openInputStream = { FileInputStream(destFile) }
+            )
+            val normalizedName = MediaUploadSource.ensureExtensionMatchesMime(safeName, actualMime)
+
             if (stripSensitiveAttributes(destFile)) {
                 CleanCopyResult(
                     file = destFile,
-                    mimeType = mime,
-                    displayName = safeName,
+                    mimeType = actualMime,
+                    displayName = normalizedName,
                     isSanitizedCopy = true
                 )
             } else {
@@ -469,12 +478,13 @@ object ExifStripper {
         filename: String,
         fallback: String
     ): String {
-        val cleanExplicit = explicitMime?.trim()?.takeIf { it.isNotBlank() && !it.endsWith("/*") }
-        if (cleanExplicit != null) return cleanExplicit
-        val ext = filename.substringAfterLast('.', "").lowercase(Locale.US)
-        if (ext.isNotBlank()) {
-            MimeTypeMap.getSingleton().getMimeTypeFromExtension(ext)?.let { return it }
+        if (explicitMime.isNullOrBlank() && !filename.contains('.') && fallback.isBlank()) {
+            return ""
         }
-        return fallback
+        return MediaUploadSource.resolveActualMimeType(
+            explicitMime = explicitMime,
+            fileName = filename,
+            fallbackMime = fallback
+        )
     }
 }

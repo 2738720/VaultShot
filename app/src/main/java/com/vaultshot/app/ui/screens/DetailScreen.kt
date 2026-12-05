@@ -1,14 +1,11 @@
 package com.vaultshot.app.ui.screens
 
-import android.Manifest
 import android.app.Activity
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
-import android.content.pm.PackageManager
 import android.net.Uri
-import android.os.Build
 import android.provider.CalendarContract
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -60,6 +57,7 @@ import androidx.compose.material.icons.outlined.Lock
 import androidx.compose.material.icons.outlined.MoreHoriz
 import androidx.compose.material.icons.rounded.Archive
 import androidx.compose.material.icons.rounded.AutoAwesome
+import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.Crop
 import androidx.compose.material.icons.rounded.DeleteOutline
@@ -93,8 +91,10 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.SnackbarDuration
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.SnackbarResult
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -128,7 +128,6 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import coil.compose.AsyncImage
 import coil.request.ImageRequest
@@ -186,8 +185,6 @@ fun DetailScreen(
     var showCategoryDialog by remember { mutableStateOf(false) }
     var showSummaryDialog by remember { mutableStateOf(false) }
     var showDeleteConfirm by remember { mutableStateOf(false) }
-    var showSensitiveAutoPrompt by remember { mutableStateOf(false) }
-    var promptedSensitiveIds by remember { mutableStateOf(emptySet<Long>()) }
     var showPassModal by remember { mutableStateOf(false) }
     var showAssignCollectionsSheet by remember { mutableStateOf(false) }
     var showTagPersonSheet by remember { mutableStateOf(false) }
@@ -212,7 +209,6 @@ fun DetailScreen(
         showCategoryDialog = false
         showSummaryDialog = false
         showDeleteConfirm = false
-        showSensitiveAutoPrompt = false
         showPassModal = false
         showAssignCollectionsSheet = false
         showTagPersonSheet = false
@@ -273,7 +269,6 @@ fun DetailScreen(
             chromeVisible = false
             sheetMode = DetailSheetMode.NONE
             showOverflowMenu = false
-            showSensitiveAutoPrompt = false
             shareLinkTargetItem = null
             viewModel.resetShareLinkState()
         }
@@ -285,14 +280,6 @@ fun DetailScreen(
 
     BackHandler(enabled = uiState.isSwipeLocked) {
         triggerSwipeUnlock()
-    }
-
-    val notificationPermissionLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.RequestPermission()
-    ) { granted ->
-        if (granted) {
-            viewModel.toggleReminder(enabled = true)
-        }
     }
 
     val publicDeleteLauncher = rememberLauncherForActivityResult(
@@ -334,23 +321,22 @@ fun DetailScreen(
         }
     }
 
-    LaunchedEffect(
-        uiState.screenshot?.id,
-        uiState.screenshot?.isLocked,
-        uiState.isSensitiveDetected,
-        uiState.lockboxAutoPromptEnabled,
-        uiState.isSwipeLocked
-    ) {
-        val item = uiState.screenshot
-        if (item != null &&
-            !uiState.isSwipeLocked &&
-            !item.isLocked &&
-            uiState.isSensitiveDetected &&
-            uiState.lockboxAutoPromptEnabled &&
-            item.id !in promptedSensitiveIds
-        ) {
-            promptedSensitiveIds = promptedSensitiveIds + item.id
-            showSensitiveAutoPrompt = true
+    LaunchedEffect(uiState.undoTrashIds) {
+        val trashedIds = uiState.undoTrashIds
+        if (trashedIds.isNotEmpty()) {
+            val result = kotlinx.coroutines.withTimeoutOrNull(4000L) {
+                snackbarHostState.showSnackbar(
+                    message = "Moved to Trash",
+                    actionLabel = "Undo",
+                    duration = SnackbarDuration.Indefinite
+                )
+            }
+            if (result == SnackbarResult.ActionPerformed) {
+                viewModel.undoLastTrash()
+            } else {
+                snackbarHostState.currentSnackbarData?.dismiss()
+                viewModel.clearUndoTrash()
+            }
         }
     }
 
@@ -479,20 +465,6 @@ fun DetailScreen(
             QuickActionType.COPY_CODE -> copyToClipboard("Code", action.value)
             QuickActionType.COPY_PARKING_SPOT -> copyToClipboard("Parking spot", action.value)
         }
-    }
-
-    fun onReminderSwitchChanged(checked: Boolean) {
-        if (checked && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            val granted = ContextCompat.checkSelfPermission(
-                context,
-                Manifest.permission.POST_NOTIFICATIONS
-            ) == PackageManager.PERMISSION_GRANTED
-            if (!granted) {
-                notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
-                return
-            }
-        }
-        viewModel.toggleReminder(enabled = checked)
     }
 
     BoxWithConstraints(
@@ -990,7 +962,15 @@ fun DetailScreen(
                                     },
                                     onClick = {
                                         showOverflowMenu = false
-                                        showDeleteConfirm = true
+                                        if (screenshot.isLocked || screenshot.isTrashed) {
+                                            showDeleteConfirm = true
+                                        } else {
+                                            viewModel.requestDelete { intentSender ->
+                                                trashConfirmationLauncher.launch(
+                                                    IntentSenderRequest.Builder(intentSender).build()
+                                                )
+                                            }
+                                        }
                                     },
                                     modifier = Modifier.testTag("detail_delete_button")
                                 )
@@ -1047,6 +1027,66 @@ fun DetailScreen(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalAlignment = Alignment.CenterHorizontally
             ) {
+                val showInlineLockboxPill = !screenshot.isLocked &&
+                    !screenshot.isTrashed &&
+                    uiState.isSensitiveDetected &&
+                    !screenshot.lockboxPromptDismissed &&
+                    uiState.lockboxAutoPromptEnabled &&
+                    screenshot.id != ScreenshotRepository.EXTERNAL_VIEW_ITEM_ID
+
+                if (showInlineLockboxPill) {
+                    Surface(
+                        shape = RoundedCornerShape(999.dp),
+                        color = Color(0xEA121A29),
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.55f)),
+                        shadowElevation = 4.dp,
+                        modifier = Modifier
+                            .padding(bottom = 10.dp)
+                            .testTag("detail_inline_lockbox_pill")
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier.padding(start = 14.dp, end = 4.dp, top = 4.dp, bottom = 4.dp)
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(999.dp))
+                                    .clickable(enabled = !uiState.isLockboxBusy) { triggerMoveToLockbox() }
+                                    .padding(vertical = 4.dp, horizontal = 4.dp)
+                                    .testTag("detail_inline_lockbox_action")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Lock,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                                Text(
+                                    text = "Move to Lockbox",
+                                    style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                                    color = Color.White
+                                )
+                            }
+                            Spacer(modifier = Modifier.width(4.dp))
+                            IconButton(
+                                onClick = { viewModel.dismissLockboxPrompt() },
+                                modifier = Modifier
+                                    .size(32.dp)
+                                    .testTag("detail_inline_lockbox_dismiss_button")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Close,
+                                    contentDescription = "Dismiss Lockbox suggestion",
+                                    tint = Color.White.copy(alpha = 0.72f),
+                                    modifier = Modifier.size(15.dp)
+                                )
+                            }
+                        }
+                    }
+                }
+
                 val detectedPass = uiState.barcodePass
                 if (!screenshot.isVideo && detectedPass != null) {
                     Surface(
@@ -1189,8 +1229,6 @@ fun DetailScreen(
                 onGenerateWithAi = { viewModel.generateAiSummary() },
                 onEditSummary = { showSummaryDialog = true },
                 onUpdateUserNote = { note -> viewModel.updateUserNote(note) },
-                onSetSelfDestruct = { preset -> viewModel.setSelfDestructPreset(preset) },
-                onToggleReminder = { enabled -> onReminderSwitchChanged(enabled) },
                 onQuickAction = { action -> handleQuickAction(action) },
                 onExtractAndCopyText = {
                     viewModel.extractAndCopyText { extractedText ->
@@ -1396,23 +1434,19 @@ fun DetailScreen(
         )
     }
 
-    // Delete / Move to Trash Confirmation Dialog
+    // Permanent Delete Confirmation Dialog (only shown for Lockbox or already-trashed items)
     if (showDeleteConfirm) {
-        val permanent = screenshot.isLocked || screenshot.isTrashed
         AlertDialog(
             onDismissRequest = { showDeleteConfirm = false },
             title = {
-                Text(if (permanent) "Delete Permanently?" else "Move to Trash?")
+                Text("Delete Permanently?")
             },
             text = {
                 Text(
-                    when {
-                        screenshot.isLocked ->
-                            "This permanently deletes the private Lockbox copy and cannot be undone."
-                        screenshot.isTrashed ->
-                            "This permanently deletes this item from your device and VaultShot. This cannot be undone."
-                        else ->
-                            "This item will move to Trash and stay recoverable for 30 days before permanent deletion."
+                    if (screenshot.isLocked) {
+                        "This permanently deletes the private Lockbox copy and cannot be undone."
+                    } else {
+                        "This permanently deletes this item from your device and VaultShot. This cannot be undone."
                     }
                 )
             },
@@ -1432,48 +1466,12 @@ fun DetailScreen(
                     ),
                     modifier = Modifier.testTag("confirm_detail_delete_button")
                 ) {
-                    Text(if (permanent) "Delete Permanently" else "Move to Trash")
+                    Text("Delete Permanently")
                 }
             },
             dismissButton = {
                 TextButton(onClick = { showDeleteConfirm = false }) {
                     Text("Cancel")
-                }
-            }
-        )
-    }
-
-    // Sensitive Item Lockbox Prompt
-    if (showSensitiveAutoPrompt) {
-        AlertDialog(
-            onDismissRequest = { showSensitiveAutoPrompt = false },
-            icon = {
-                Icon(
-                    imageVector = Icons.Rounded.Lock,
-                    contentDescription = null,
-                    tint = MaterialTheme.colorScheme.primary
-                )
-            },
-            title = { Text("Move Sensitive Item to Lockbox?") },
-            text = {
-                Text(
-                    "${uiState.sensitiveReason ?: "Sensitive info was detected in this image."} Moving it to the biometric Lockbox stores a private copy inside the app, hides it from Vault & search, and lets you remove the public gallery copy."
-                )
-            },
-            confirmButton = {
-                Button(
-                    onClick = {
-                        showSensitiveAutoPrompt = false
-                        triggerMoveToLockbox()
-                    },
-                    modifier = Modifier.testTag("confirm_move_to_lockbox_dialog_button")
-                ) {
-                    Text("Move to Lockbox")
-                }
-            },
-            dismissButton = {
-                TextButton(onClick = { showSensitiveAutoPrompt = false }) {
-                    Text("Keep in Vault")
                 }
             }
         )

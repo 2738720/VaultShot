@@ -17,6 +17,10 @@
     <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" />
     <!-- Used strictly when the user chooses to install a downloaded GitHub Release APK update -->
     <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
+    <!-- Used for silent system-level MediaStore Trash and Restore without per-photo OS dialogs -->
+    <uses-permission
+        android:name="android.permission.MANAGE_MEDIA"
+        tools:ignore="ProtectedPermissions" />
 
     <application
         android:name=".VaultShotApplication"
@@ -145,18 +149,6 @@
             <meta-data
                 android:name="android.appwidget.provider"
                 android:resource="@xml/widget_search_info" />
-        </receiver>
-
-        <receiver
-            android:name=".widget.ExpiringNextWidgetProvider"
-            android:exported="true"
-            android:label="@string/widget_expiring_label">
-            <intent-filter>
-                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
-            </intent-filter>
-            <meta-data
-                android:name="android.appwidget.provider"
-                android:resource="@xml/widget_expiring_info" />
         </receiver>
 
         <receiver

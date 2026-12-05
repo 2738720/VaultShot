@@ -559,10 +559,10 @@ fun StudioCanvasView(
                     .padding(top = 6.dp)
             ) {
                 Text(
-                    text = "ORIGINAL",
+                    text = "BEFORE · ORIGINAL",
                     style = MaterialTheme.typography.labelSmall.copy(
                         fontWeight = FontWeight.Bold,
-                        letterSpacing = 1.2.sp
+                        letterSpacing = 1.1.sp
                     ),
                     color = Color.White,
                     modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp)

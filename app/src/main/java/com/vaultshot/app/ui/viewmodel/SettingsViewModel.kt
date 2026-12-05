@@ -7,7 +7,6 @@ import androidx.work.WorkInfo
 import com.vaultshot.app.data.local.ScreenshotEntity
 import com.vaultshot.app.data.preferences.AiProviderMode
 import com.vaultshot.app.data.preferences.BackgroundIndexFrequency
-import com.vaultshot.app.data.preferences.ExpiredHandlingMode
 import com.vaultshot.app.data.preferences.OtherAiProviderPreset
 import com.vaultshot.app.data.preferences.TranslationEngineMode
 import com.vaultshot.app.data.preferences.VaultSettingsState
@@ -44,6 +43,7 @@ data class SettingsUiState(
     val smartCleanupReclaimableBytes: Long = 0L,
     val hasMediaPermission: Boolean = false,
     val hasVideoPermission: Boolean = false,
+    val canManageMedia: Boolean = false,
     val installedTranslateLanguagesCount: Int = 0,
     val isCheckingForUpdates: Boolean = false,
     val snackbarMessage: String? = null
@@ -209,6 +209,7 @@ class SettingsViewModel(
             smartCleanupReclaimableBytes = smartCleanup.totalReclaimableBytes,
             hasMediaPermission = repository.hasPermissionForEnabledSources(settings),
             hasVideoPermission = repository.hasVideoPermission(),
+            canManageMedia = repository.canManageMedia(),
             installedTranslateLanguagesCount = translatePackCount,
             isCheckingForUpdates = checkingUpdates,
             snackbarMessage = message
@@ -222,6 +223,8 @@ class SettingsViewModel(
     fun refreshPermissionState() {
         permissionRefreshTrigger.value++
     }
+
+    fun createManageMediaIntent(): android.content.Intent = repository.createManageMediaIntent()
 
     fun refreshInstalledTranslateLanguages() {
         viewModelScope.launch {
@@ -408,19 +411,6 @@ class SettingsViewModel(
     fun setPauseOnLowBattery(enabled: Boolean) {
         viewModelScope.launch {
             repository.updatePauseOnLowBattery(enabled)
-        }
-    }
-
-    fun setExpiredHandlingMode(mode: ExpiredHandlingMode) {
-        viewModelScope.launch {
-            repository.updateExpiredHandlingMode(mode)
-            snackbarMessage.value = "Expired policy set to ${mode.label}"
-        }
-    }
-
-    fun setDefaultReminderLeadHours(hours: Int) {
-        viewModelScope.launch {
-            repository.updateDefaultReminderLeadHours(hours)
         }
     }
 

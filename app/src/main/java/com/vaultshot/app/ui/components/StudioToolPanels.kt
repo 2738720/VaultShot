@@ -115,6 +115,8 @@ fun TuneToolPanel(
     tune: TuneAdjustments,
     selectedParam: TuneParam,
     isProcessingAi: Boolean,
+    aiEditSummary: String?,
+    aiEngineLabel: String?,
     onSelectParam: (TuneParam) -> Unit,
     onSliderChange: (TuneParam, Float) -> Unit,
     onSliderFinished: () -> Unit,
@@ -186,6 +188,42 @@ fun TuneToolPanel(
                     ) {
                         Text("Reset", color = StudioAccent, fontSize = 12.sp)
                     }
+                }
+            }
+        }
+
+        if (!aiEditSummary.isNullOrBlank()) {
+            Surface(
+                shape = RoundedCornerShape(10.dp),
+                color = Color(0xFF152238),
+                border = BorderStroke(1.dp, StudioAccent.copy(alpha = 0.35f)),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("studio_ai_edit_summary")
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.AutoAwesome,
+                        contentDescription = null,
+                        tint = StudioAccent,
+                        modifier = Modifier.size(14.dp)
+                    )
+                    Text(
+                        text = if (!aiEngineLabel.isNullOrBlank()) {
+                            "$aiEngineLabel: $aiEditSummary"
+                        } else {
+                            aiEditSummary
+                        },
+                        style = MaterialTheme.typography.labelSmall,
+                        color = Color(0xFFE2E8F0),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f)
+                    )
                 }
             }
         }

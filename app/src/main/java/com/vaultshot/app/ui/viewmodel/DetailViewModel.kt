@@ -17,7 +17,6 @@ import com.vaultshot.app.data.repository.ScreenshotRepository
 import com.vaultshot.app.domain.ai.AskImageMessage
 import com.vaultshot.app.domain.ai.CloudAiConfig
 import com.vaultshot.app.domain.ai.QuickActionExtractor
-import com.vaultshot.app.domain.cleanup.SelfDestructPreset
 import com.vaultshot.app.domain.live.BarcodePassScanner
 import com.vaultshot.app.domain.live.DetectedBarcodePass
 import com.vaultshot.app.domain.lockbox.SensitiveContentClassifier
@@ -66,6 +65,7 @@ data class DetailUiState(
     val isSwipeLocked: Boolean = false,
     val initialSeekScreenshotId: Long = -1L,
     val initialTimestampMs: Long = -1L,
+    val undoTrashIds: List<Long> = emptyList(),
     val snackbarMessage: String? = null,
     val shouldNavigateBack: Boolean = false
 ) {
@@ -92,6 +92,7 @@ class DetailViewModel(
     private val askMessagesByItemId = MutableStateFlow<Map<Long, List<AskImageMessage>>>(emptyMap())
     private val isAskingAi = MutableStateFlow(false)
     private val snackbarMessage = MutableStateFlow<String?>(null)
+    private val undoTrashIds = MutableStateFlow<List<Long>>(emptyList())
     private val shouldNavigateBack = MutableStateFlow(false)
     private val _shareLinkState = MutableStateFlow<ShareLinkUiState>(ShareLinkUiState.Idle)
     val shareLinkState: StateFlow<ShareLinkUiState> = _shareLinkState.asStateFlow()
@@ -274,7 +275,8 @@ class DetailViewModel(
         collectionsStateFlow,
         snackbarMessage,
         shouldNavigateBack,
-        swipeLockedIds
+        swipeLockedIds,
+        undoTrashIds
     ) { values ->
         @Suppress("UNCHECKED_CAST")
         val items = values[0] as List<ScreenshotEntity>
@@ -291,6 +293,8 @@ class DetailViewModel(
         val navBack = values[9] as Boolean
         @Suppress("UNCHECKED_CAST")
         val lockedIds = values[10] as List<Long>
+        @Suppress("UNCHECKED_CAST")
+        val undoIds = values[11] as List<Long>
 
         val entity = items.firstOrNull { it.id == currentId } ?: directEntity ?: items.firstOrNull()
         val resolvedId = entity?.id ?: currentId
@@ -331,6 +335,7 @@ class DetailViewModel(
             isSwipeLocked = lockedIds.isNotEmpty(),
             initialSeekScreenshotId = initialScreenshotId,
             initialTimestampMs = initialTimestampMs,
+            undoTrashIds = undoIds,
             snackbarMessage = message,
             shouldNavigateBack = navBack
         )
@@ -386,8 +391,7 @@ class DetailViewModel(
                 val savedIds = repository.saveSharedMediaToVault(
                     uris = listOf(android.net.Uri.parse(current.contentUri)),
                     category = ScreenshotCategory.OTHER,
-                    customNote = "",
-                    selfDestructPreset = SelfDestructPreset.NEVER
+                    customNote = ""
                 )
                 val newId = savedIds.firstOrNull()
                 if (newId != null && newId > 0L) {
@@ -618,30 +622,6 @@ class DetailViewModel(
         }
     }
 
-    fun toggleReminder(enabled: Boolean, leadHours: Int? = null) {
-        val current = uiState.value.screenshot ?: return
-        viewModelScope.launch {
-            repository.setReminder(current.id, enabled, leadHours)
-            val hours = leadHours ?: current.reminderLeadHours
-            snackbarMessage.value = if (enabled) {
-                "Offline reminder scheduled (${hours}h before)"
-            } else {
-                "Reminder cancelled"
-            }
-        }
-    }
-
-    fun setSelfDestructPreset(preset: SelfDestructPreset) {
-        val targetId = uiState.value.screenshot?.id ?: return
-        viewModelScope.launch {
-            repository.setSelfDestructPreset(targetId, preset)
-            snackbarMessage.value = when (preset) {
-                SelfDestructPreset.NEVER -> "Marked as Permanent (no self-destruct)"
-                else -> "Self-destruct timer set to ${preset.label}"
-            }
-        }
-    }
-
     /**
      * Explicit 1-tap on-demand AI summary generation using the user's configured Cloud AI key.
      */
@@ -765,6 +745,14 @@ class DetailViewModel(
         }
     }
 
+    fun dismissLockboxPrompt() {
+        val targetId = uiState.value.screenshot?.id ?: return
+        if (targetId == ScreenshotRepository.EXTERNAL_VIEW_ITEM_ID) return
+        viewModelScope.launch {
+            repository.dismissLockboxPrompt(targetId)
+        }
+    }
+
     fun requestDelete(onLaunchIntentSender: (IntentSender) -> Unit) {
         val current = uiState.value.screenshot ?: return
         if (current.id == ScreenshotRepository.EXTERNAL_VIEW_ITEM_ID) return
@@ -777,9 +765,12 @@ class DetailViewModel(
                 val prep = repository.prepareBatchTrash(listOf(current))
                 val immediateIds = (prep.legacyDeletedIds + prep.alreadyMissingIds).distinct()
                 if (immediateIds.isNotEmpty()) {
-                    advanceOrExitAfterRemoval(current.id)
+                    val remaining = uiState.value.mediaItems.filterNot { it.id == current.id }
+                    if (remaining.isNotEmpty()) {
+                        advanceOrExitAfterRemoval(current.id)
+                    }
                     repository.finalizeBatchTrash(immediateIds)
-                    snackbarMessage.value = "Moved to Trash"
+                    undoTrashIds.value = immediateIds
                 } else if (prep.intentSender != null && prep.pendingConfirmationIds.isNotEmpty()) {
                     pendingTrashIds = prep.pendingConfirmationIds
                     onLaunchIntentSender(prep.intentSender)
@@ -795,11 +786,55 @@ class DetailViewModel(
         pendingTrashIds = emptyList()
         viewModelScope.launch {
             if (confirmed && ids.isNotEmpty()) {
-                ids.forEach { advanceOrExitAfterRemoval(it) }
+                val remaining = uiState.value.mediaItems.filterNot { it.id in ids }
+                if (remaining.isNotEmpty()) {
+                    ids.forEach { advanceOrExitAfterRemoval(it) }
+                }
                 repository.finalizeBatchTrash(ids)
-                snackbarMessage.value = "Moved to Trash"
+                undoTrashIds.value = ids
             } else if (!confirmed) {
                 snackbarMessage.value = "Move to Trash cancelled"
+            }
+        }
+    }
+
+    fun undoLastTrash() {
+        val ids = undoTrashIds.value
+        if (ids.isEmpty()) return
+        undoTrashIds.value = emptyList()
+        viewModelScope.launch {
+            try {
+                val entities = repository.getScreenshotsByIds(ids)
+                if (entities.isNotEmpty()) {
+                    val prep = repository.prepareBatchRestoreFromTrash(entities)
+                    val immediateIds = (prep.legacyDeletedIds + prep.alreadyMissingIds).distinct()
+                    if (immediateIds.isNotEmpty()) {
+                        repository.finalizeBatchRestoreFromTrash(immediateIds)
+                    } else {
+                        repository.finalizeBatchRestoreFromTrash(ids)
+                    }
+                } else {
+                    repository.finalizeBatchRestoreFromTrash(ids)
+                }
+                val firstRestored = ids.first()
+                val restoredBrowse = (listOf(firstRestored) + uiState.value.mediaItems.map { it.id }).distinct()
+                repository.setDetailBrowseIds(restoredBrowse)
+                activeItemId.value = firstRestored
+                shouldNavigateBack.value = false
+                snackbarMessage.value = "Restored from Trash"
+            } catch (e: Exception) {
+                snackbarMessage.value = "Could not undo trash: ${e.message ?: "error"}"
+            }
+        }
+    }
+
+    fun clearUndoTrash() {
+        val hadUndo = undoTrashIds.value.isNotEmpty()
+        undoTrashIds.value = emptyList()
+        if (hadUndo) {
+            val currentEntity = uiState.value.screenshot
+            if (currentEntity == null || (currentEntity.isTrashed && uiState.value.mediaItems.all { it.isTrashed })) {
+                shouldNavigateBack.value = true
             }
         }
     }

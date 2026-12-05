@@ -24,13 +24,13 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.CleaningServices
 import androidx.compose.material.icons.outlined.Lock
 import androidx.compose.material.icons.outlined.PhotoLibrary
-import androidx.compose.material.icons.outlined.Schedule
 import androidx.compose.material.icons.outlined.Settings
+import androidx.compose.material.icons.rounded.CleaningServices
 import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.PhotoLibrary
-import androidx.compose.material.icons.rounded.Schedule
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material3.Badge
 import androidx.compose.material3.BadgedBox
@@ -78,11 +78,10 @@ import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import androidx.navigation.toRoute
 import com.vaultshot.app.AppContainer
-import com.vaultshot.app.ui.screens.CleanupQueueScreen
+import com.vaultshot.app.domain.cleanup.SmartCleanupResult
+import com.vaultshot.app.ui.screens.CleanupScreen
 import com.vaultshot.app.ui.screens.CompareScreen
 import com.vaultshot.app.ui.screens.DetailScreen
-import com.vaultshot.app.ui.screens.DuplicatesScreen
-import com.vaultshot.app.ui.screens.ExpiringScreen
 import com.vaultshot.app.ui.screens.LockboxScreen
 import com.vaultshot.app.ui.screens.RedactionEditorScreen
 import com.vaultshot.app.ui.screens.SettingsScreen
@@ -90,11 +89,10 @@ import com.vaultshot.app.ui.screens.SmartCropScreen
 import com.vaultshot.app.ui.screens.SmartTranslateScreen
 import com.vaultshot.app.ui.screens.TranslationLanguagesScreen
 import com.vaultshot.app.ui.screens.VaultScreen
-import com.vaultshot.app.ui.viewmodel.CleanupQueueViewModel
+import com.vaultshot.app.ui.viewmodel.CleanupSectionTab
+import com.vaultshot.app.ui.viewmodel.CleanupViewModel
 import com.vaultshot.app.ui.viewmodel.CompareViewModel
 import com.vaultshot.app.ui.viewmodel.DetailViewModel
-import com.vaultshot.app.ui.viewmodel.DuplicatesViewModel
-import com.vaultshot.app.ui.viewmodel.ExpiringViewModel
 import com.vaultshot.app.ui.viewmodel.LockboxViewModel
 import com.vaultshot.app.ui.viewmodel.RedactionViewModel
 import com.vaultshot.app.ui.viewmodel.SettingsViewModel
@@ -109,7 +107,6 @@ import com.vaultshot.app.ui.screens.MediaPickerScreen
 import com.vaultshot.app.ui.screens.MonitoredFoldersScreen
 import com.vaultshot.app.ui.screens.PersonClusterDetailScreen
 import com.vaultshot.app.ui.screens.PhotoStudioScreen
-import com.vaultshot.app.ui.screens.SmartCleanupScreen
 import com.vaultshot.app.ui.screens.SpaceSaverScreen
 import com.vaultshot.app.ui.screens.TrashScreen
 import com.vaultshot.app.ui.screens.VideoStudioScreen
@@ -118,7 +115,6 @@ import com.vaultshot.app.ui.viewmodel.CloudBackupViewModel
 import com.vaultshot.app.ui.viewmodel.MonitoredFoldersViewModel
 import com.vaultshot.app.ui.viewmodel.PersonClusterDetailViewModel
 import com.vaultshot.app.ui.viewmodel.PhotoStudioViewModel
-import com.vaultshot.app.ui.viewmodel.SmartCleanupViewModel
 import com.vaultshot.app.ui.viewmodel.SmartCropViewModel
 import com.vaultshot.app.ui.viewmodel.SmartTranslateViewModel
 import com.vaultshot.app.ui.viewmodel.SpaceSaverViewModel
@@ -141,7 +137,7 @@ val LocalBottomNavContentPadding = compositionLocalOf<Dp> { 0.dp }
 data object VaultRoute
 
 @Serializable
-data object ExpiringRoute
+data object CleanupRoute
 
 @Serializable
 data object LockboxRoute
@@ -221,11 +217,11 @@ private val TOP_LEVEL_DESTINATIONS = listOf(
         testTag = "nav_tab_vault"
     ),
     TopLevelDestination(
-        label = "Expiring",
-        route = ExpiringRoute,
-        selectedIcon = Icons.Rounded.Schedule,
-        unselectedIcon = Icons.Outlined.Schedule,
-        testTag = "nav_tab_expiring"
+        label = "Cleanup",
+        route = CleanupRoute,
+        selectedIcon = Icons.Rounded.CleaningServices,
+        unselectedIcon = Icons.Outlined.CleaningServices,
+        testTag = "nav_tab_cleanup"
     ),
     TopLevelDestination(
         label = "Lockbox",
@@ -264,10 +260,9 @@ fun VaultShotApp(
     var activeShareRequest by remember { mutableStateOf<IncomingSystemIntent.ShareToVault?>(null) }
     var isSavingSharedMedia by remember { mutableStateOf(false) }
 
-    // Derive the Expiring tab badge directly from the exact same filtered Flow that renders ExpiringScreen.
-    val expiringItems by container.repository.expiringScreenshots
-        .collectAsStateWithLifecycle(initialValue = emptyList())
-    val upcomingCount = expiringItems.size
+    val smartCleanupResult by container.repository.smartCleanupResult
+        .collectAsStateWithLifecycle(initialValue = SmartCleanupResult())
+    val cleanupBadgeCount = smartCleanupResult.totalCount
 
     val shareCustomCollections by container.repository.customCollections
         .collectAsStateWithLifecycle(initialValue = emptyList())
@@ -285,7 +280,7 @@ fun VaultShotApp(
 
     val showChrome = currentDestination == null ||
         currentDestination.hasRoute<VaultRoute>() ||
-        currentDestination.hasRoute<ExpiringRoute>() ||
+        currentDestination.hasRoute<CleanupRoute>() ||
         currentDestination.hasRoute<LockboxRoute>() ||
         currentDestination.hasRoute<SettingsRoute>()
 
@@ -324,10 +319,6 @@ fun VaultShotApp(
 
             WidgetDeepLinkTarget.OPEN_LOCKBOX -> {
                 navigateTopLevel(LockboxRoute)
-            }
-
-            WidgetDeepLinkTarget.OPEN_EXPIRING -> {
-                navigateTopLevel(ExpiringRoute)
             }
 
             WidgetDeepLinkTarget.OPEN_DETAIL -> {
@@ -470,7 +461,7 @@ fun VaultShotApp(
                                     NavItemIcon(
                                         dest = dest,
                                         selected = selected,
-                                        upcomingCount = upcomingCount
+                                        badgeCount = cleanupBadgeCount
                                     )
                                 },
                                 label = { Text(dest.label) },
@@ -489,7 +480,7 @@ fun VaultShotApp(
                                 CompactVaultBottomBar(
                                     destinations = TOP_LEVEL_DESTINATIONS,
                                     currentDestination = currentDestination,
-                                    upcomingCount = upcomingCount,
+                                    badgeCount = cleanupBadgeCount,
                                     floating = false,
                                     onNavigate = { navigateTopLevel(it) }
                                 )
@@ -581,54 +572,82 @@ fun VaultShotApp(
                         )
                     }
 
-                    composable<ExpiringRoute> {
-                        val vm: ExpiringViewModel = viewModel(
-                            factory = ExpiringViewModel.Factory(container.repository)
+                    composable<CleanupRoute> {
+                        val vm: CleanupViewModel = viewModel(
+                            factory = CleanupViewModel.Factory(
+                                repository = container.repository,
+                                initialTab = CleanupSectionTab.SMART_JUNK
+                            )
                         )
-                        ExpiringScreen(
+                        CleanupScreen(
                             viewModel = vm,
-                            onScreenshotClick = { id ->
-                                val orderedIds = (vm.uiState.value.upcomingItems + vm.uiState.value.expiredItems)
-                                    .map { it.id }
+                            onNavigateBack = null,
+                            onOpenTrash = {
+                                navController.navigate(TrashRoute)
+                            },
+                            onItemClick = { itemId, orderedIds ->
                                 container.repository.setDetailBrowseIds(orderedIds)
-                                navController.navigate(DetailRoute(id))
-                            },
-                            onOpenCleanupQueue = {
-                                navController.navigate(CleanupQueueRoute)
-                            },
-                            onOpenDuplicates = {
-                                navController.navigate(DuplicatesRoute)
+                                navController.navigate(DetailRoute(itemId))
                             }
                         )
                     }
 
                     composable<CleanupQueueRoute> {
-                        val vm: CleanupQueueViewModel = viewModel(
-                            factory = CleanupQueueViewModel.Factory(container.repository)
+                        val vm: CleanupViewModel = viewModel(
+                            key = "cleanup_queue_subroute",
+                            factory = CleanupViewModel.Factory(
+                                repository = container.repository,
+                                initialTab = CleanupSectionTab.SWIPE_CLEAN
+                            )
                         )
-                        CleanupQueueScreen(
+                        CleanupScreen(
                             viewModel = vm,
-                            onNavigateBack = { navController.popBackStack() }
+                            onNavigateBack = { navController.popBackStack() },
+                            onOpenTrash = {
+                                navController.navigate(TrashRoute)
+                            },
+                            onItemClick = { itemId, orderedIds ->
+                                container.repository.setDetailBrowseIds(orderedIds)
+                                navController.navigate(DetailRoute(itemId))
+                            }
                         )
                     }
 
                     composable<DuplicatesRoute> {
-                        val vm: DuplicatesViewModel = viewModel(
-                            factory = DuplicatesViewModel.Factory(container.repository)
+                        val vm: CleanupViewModel = viewModel(
+                            key = "cleanup_duplicates_subroute",
+                            factory = CleanupViewModel.Factory(
+                                repository = container.repository,
+                                initialTab = CleanupSectionTab.DUPLICATES
+                            )
                         )
-                        DuplicatesScreen(
+                        CleanupScreen(
                             viewModel = vm,
-                            onNavigateBack = { navController.popBackStack() }
+                            onNavigateBack = { navController.popBackStack() },
+                            onOpenTrash = {
+                                navController.navigate(TrashRoute)
+                            },
+                            onItemClick = { itemId, orderedIds ->
+                                container.repository.setDetailBrowseIds(orderedIds)
+                                navController.navigate(DetailRoute(itemId))
+                            }
                         )
                     }
 
                     composable<SmartCleanupRoute> {
-                        val vm: SmartCleanupViewModel = viewModel(
-                            factory = SmartCleanupViewModel.Factory(container.repository)
+                        val vm: CleanupViewModel = viewModel(
+                            key = "cleanup_smart_subroute",
+                            factory = CleanupViewModel.Factory(
+                                repository = container.repository,
+                                initialTab = CleanupSectionTab.SMART_JUNK
+                            )
                         )
-                        SmartCleanupScreen(
+                        CleanupScreen(
                             viewModel = vm,
                             onNavigateBack = { navController.popBackStack() },
+                            onOpenTrash = {
+                                navController.navigate(TrashRoute)
+                            },
                             onItemClick = { itemId, orderedIds ->
                                 container.repository.setDetailBrowseIds(orderedIds)
                                 navController.navigate(DetailRoute(itemId))
@@ -860,8 +879,7 @@ fun VaultShotApp(
                             factory = SmartCropViewModel.Factory(
                                 appContext = appContext,
                                 screenshotId = route.screenshotId,
-                                repository = container.repository,
-                                ocrEngine = container.ocrEngine
+                                repository = container.repository
                             )
                         )
                         SmartCropScreen(
@@ -940,7 +958,7 @@ fun VaultShotApp(
                         CompactVaultBottomBar(
                             destinations = TOP_LEVEL_DESTINATIONS,
                             currentDestination = currentDestination,
-                            upcomingCount = upcomingCount,
+                            badgeCount = cleanupBadgeCount,
                             floating = true,
                             onNavigate = { navigateTopLevel(it) },
                             modifier = Modifier
@@ -962,7 +980,7 @@ fun VaultShotApp(
                 isSaving = isSavingSharedMedia,
                 customCollections = shareCustomCollections,
                 availableDynamicCategories = shareDynamicCategories,
-                onSave = { categoryLabel, collectionIds, note, selfDestruct ->
+                onSave = { categoryLabel, collectionIds, note ->
                     if (!isSavingSharedMedia) {
                         isSavingSharedMedia = true
                         coroutineScope.launch {
@@ -970,7 +988,6 @@ fun VaultShotApp(
                                 val savedIds = container.repository.saveSharedMediaToVault(
                                     uris = shareRequest.uris,
                                     customNote = note,
-                                    selfDestructPreset = selfDestruct,
                                     categoryLabel = categoryLabel,
                                     collectionIds = collectionIds
                                 )
@@ -1026,7 +1043,7 @@ fun VaultShotApp(
 private fun CompactVaultBottomBar(
     destinations: List<TopLevelDestination>,
     currentDestination: NavDestination?,
-    upcomingCount: Int,
+    badgeCount: Int,
     floating: Boolean,
     onNavigate: (Any) -> Unit,
     modifier: Modifier = Modifier
@@ -1123,7 +1140,7 @@ private fun CompactVaultBottomBar(
                             NavItemIcon(
                                 dest = dest,
                                 selected = selected,
-                                upcomingCount = upcomingCount,
+                                badgeCount = badgeCount,
                                 tint = iconTint
                             )
                         }
@@ -1148,19 +1165,19 @@ private fun CompactVaultBottomBar(
 private fun NavItemIcon(
     dest: TopLevelDestination,
     selected: Boolean,
-    upcomingCount: Int,
+    badgeCount: Int,
     tint: Color = Color.Unspecified
 ) {
     val icon = if (selected) dest.selectedIcon else dest.unselectedIcon
     val iconModifier = Modifier.size(20.dp)
-    if (dest.route == ExpiringRoute && upcomingCount > 0) {
+    if (dest.route == CleanupRoute && badgeCount > 0) {
         BadgedBox(
             badge = {
                 Badge(
                     containerColor = MaterialTheme.colorScheme.tertiary,
                     contentColor = MaterialTheme.colorScheme.onTertiary
                 ) {
-                    Text(if (upcomingCount > 9) "9+" else upcomingCount.toString())
+                    Text(if (badgeCount > 99) "99+" else badgeCount.toString())
                 }
             }
         ) {

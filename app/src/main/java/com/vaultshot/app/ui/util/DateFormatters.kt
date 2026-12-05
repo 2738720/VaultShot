@@ -127,12 +127,6 @@ object DateFormatters {
         }
     }
 
-    fun isExpiringSoon(expirationMillis: Long?, nowMillis: Long = System.currentTimeMillis()): Boolean {
-        if (expirationMillis == null) return false
-        val thirtyDaysMs = 30L * DAY_MS
-        return expirationMillis <= nowMillis + thirtyDaysMs
-    }
-
     fun formatDuration(durationMillis: Long): String {
         val totalSeconds = (durationMillis.coerceAtLeast(0L) / 1000L)
         val hours = totalSeconds / 3600L
@@ -154,23 +148,6 @@ object DateFormatters {
             mb >= 10.0 -> String.format(Locale.US, "%.1f MB", mb)
             mb >= 0.1 -> String.format(Locale.US, "%.1f MB", mb)
             else -> String.format(Locale.US, "%.2f MB", mb)
-        }
-    }
-
-    fun formatSelfDestructCountdown(
-        targetMillis: Long?,
-        nowMillis: Long = System.currentTimeMillis()
-    ): String {
-        if (targetMillis == null) return "Kept permanently"
-        val diff = targetMillis - nowMillis
-        if (diff <= 0L) return "Ready for cleanup"
-        val hours = ceil(diff.toDouble() / (60.0 * 60.0 * 1000.0)).toLong()
-        return when {
-            hours < 24L -> "Clears in ${hours}h"
-            else -> {
-                val days = ceil(diff.toDouble() / DAY_MS.toDouble()).toLong()
-                "Clears in ${days}d"
-            }
         }
     }
 }

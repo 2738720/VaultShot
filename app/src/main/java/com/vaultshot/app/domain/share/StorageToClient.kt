@@ -91,7 +91,17 @@ class StorageToClient(
         )
 
         val totalBytes = payload.sizeBytes.coerceAtLeast(1L)
-        val mediaType = payload.mimeType.toMediaTypeOrNull() ?: "application/octet-stream".toMediaTypeOrNull()
+        val resolvedMimeType = MediaUploadSource.resolveActualMimeType(
+            explicitMime = payload.mimeType,
+            fileName = payload.displayName,
+            fallbackMime = "image/jpeg",
+            openInputStream = payload.openInputStream
+        )
+        val uploadFileName = MediaUploadSource.ensureExtensionMatchesMime(
+            fileName = payload.displayName,
+            mimeType = resolvedMimeType
+        )
+        val mediaType = resolvedMimeType.toMediaTypeOrNull() ?: "image/jpeg".toMediaTypeOrNull()
         val fileBody = object : RequestBody() {
             override fun contentType() = mediaType
             override fun contentLength() = payload.sizeBytes
@@ -122,7 +132,7 @@ class StorageToClient(
 
         val multipartBody = MultipartBody.Builder()
             .setType(MultipartBody.FORM)
-            .addFormDataPart("file", payload.displayName, fileBody)
+            .addFormDataPart("file", uploadFileName, fileBody)
             .build()
 
         val request = Request.Builder()

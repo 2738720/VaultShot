@@ -29,143 +29,12 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
 /**
- * Pure on-device image rendering & histogram AI Auto-Enhance processor.
- * Runs all heavy operations on Dispatchers.Default and strictly recycles intermediate Bitmaps.
+ * Image rendering processor for Pro Photo Studio & AiPhotoEditor.
+ * Runs heavy operations on Dispatchers.Default and recycles intermediate Bitmaps.
  */
 object PhotoStudioProcessor {
 
-    /**
-     * Analyzes the image's 256-bin luminance histogram, RGB gray-world balance,
-     * and saturation distribution to compute optimal one-tap slider settings.
-     */
-    suspend fun computeAutoEnhance(source: Bitmap): TuneAdjustments = withContext(Dispatchers.Default) {
-        val sampleMax = 256
-        val scale = min(1f, sampleMax.toFloat() / max(source.width, source.height).coerceAtLeast(1))
-        val sw = (source.width * scale).roundToInt().coerceAtLeast(1)
-        val sh = (source.height * scale).roundToInt().coerceAtLeast(1)
-        val sample = if (scale < 0.99f) {
-            Bitmap.createScaledBitmap(source, sw, sh, true)
-        } else {
-            source
-        }
-
-        try {
-            val count = sw * sh
-            val pixels = IntArray(count)
-            sample.getPixels(pixels, 0, sw, 0, 0, sw, sh)
-
-            val hist = IntArray(256)
-            var sumLuma = 0.0
-            var sumR = 0.0
-            var sumG = 0.0
-            var sumB = 0.0
-            var sumSat = 0.0
-            var darkPixels = 0
-            var brightPixels = 0
-
-            for (px in pixels) {
-                val r = (px shr 16) and 0xFF
-                val g = (px shr 8) and 0xFF
-                val b = px and 0xFF
-                val luma = ((0.299 * r) + (0.587 * g) + (0.114 * b)).toInt().coerceIn(0, 255)
-                hist[luma]++
-                sumLuma += luma
-                sumR += r
-                sumG += g
-                sumB += b
-
-                val maxC = max(r, max(g, b))
-                val minC = min(r, min(g, b))
-                if (maxC > 0) {
-                    sumSat += (maxC - minC).toDouble() / maxC.toDouble()
-                }
-                if (luma < 56) darkPixels++
-                if (luma > 215) brightPixels++
-            }
-
-            // Compute 2nd and 98th percentile luminance for dynamic range
-            val p2Target = (count * 0.02).toInt()
-            val p98Target = (count * 0.98).toInt()
-            var acc = 0
-            var p2 = 0
-            var p98 = 255
-            for (i in 0..255) {
-                acc += hist[i]
-                if (acc >= p2Target) {
-                    p2 = i
-                    break
-                }
-            }
-            acc = 0
-            for (i in 0..255) {
-                acc += hist[i]
-                if (acc >= p98Target) {
-                    p98 = i
-                    break
-                }
-            }
-
-            val meanLuma = (sumLuma / count).toFloat() / 255f
-            val dynamicRange = ((p98 - p2).coerceAtLeast(1)) / 255f
-            val avgR = (sumR / count).toFloat()
-            val avgG = (sumG / count).toFloat()
-            val avgB = (sumB / count).toFloat()
-            val avgSat = (sumSat / count).toFloat()
-            val darkFraction = darkPixels.toFloat() / count
-            val brightFraction = brightPixels.toFloat() / count
-
-            // Exposure: gently center mean luminance toward ~0.50
-            val exposure = ((0.50f - meanLuma) * 0.85f).coerceIn(-0.35f, 0.40f)
-
-            // Contrast: stretch compressed histograms without crushing high-contrast photos
-            val contrast = when {
-                dynamicRange < 0.55f -> ((0.82f - dynamicRange) * 0.85f).coerceIn(0.12f, 0.42f)
-                dynamicRange < 0.78f -> ((0.88f - dynamicRange) * 0.55f).coerceIn(0.05f, 0.25f)
-                else -> 0.06f
-            }
-
-            // Shadows & Highlights recovery
-            val shadows = if (darkFraction > 0.22f) {
-                ((darkFraction - 0.16f) * 1.15f).coerceIn(0.08f, 0.42f)
-            } else {
-                0.05f
-            }
-            val highlights = if (brightFraction > 0.16f) {
-                -((brightFraction - 0.10f) * 1.10f).coerceIn(0.08f, 0.40f)
-            } else {
-                -0.04f
-            }
-
-            // Gray-world white balance correction (damped to keep natural mood)
-            val grayAvg = ((avgR + avgG + avgB) / 3f).coerceAtLeast(1f)
-            val warmCast = (avgR - avgB) / (grayAvg * 2f)
-            val warmth = (-warmCast * 0.55f).coerceIn(-0.28f, 0.28f)
-            val greenCast = (avgG - (avgR + avgB) * 0.5f) / (grayAvg * 2f)
-            val tint = (-greenCast * 0.45f).coerceIn(-0.20f, 0.20f)
-
-            // Vibrance & Saturation: boost dull photos gently, don't oversaturate vivid ones
-            val vibrance = ((0.38f - avgSat) * 0.95f).coerceIn(0.04f, 0.34f)
-            val saturation = if (avgSat < 0.22f) 0.10f else 0.04f
-            val sharpness = 0.22f
-
-            TuneAdjustments(
-                exposure = round2(exposure),
-                contrast = round2(contrast),
-                highlights = round2(highlights),
-                shadows = round2(shadows),
-                saturation = round2(saturation),
-                vibrance = round2(vibrance),
-                warmth = round2(warmth),
-                tint = round2(tint),
-                sharpness = sharpness,
-                vignette = 0f
-            )
-        } finally {
-            if (sample !== source && !sample.isRecycled) {
-                sample.recycle()
-            }
-        }
-    }
+    const val CONTRAST_SCALE = 0.75f
 
     /**
      * Renders the complete edit stack (BG Cutout -> Geometry -> Filter + Tune -> Markup).
@@ -403,7 +272,11 @@ object PhotoStudioProcessor {
         tune: TuneAdjustments,
         filter: StudioFilterPreset
     ): ColorMatrix? {
-        if (tune.isIdentity && filter == StudioFilterPreset.ORIGINAL) return null
+        val hasColorMatrixTune = abs(tune.exposure) > 0.005f ||
+            abs(tune.saturation) > 0.005f ||
+            abs(tune.warmth) > 0.005f ||
+            abs(tune.tint) > 0.005f
+        if (!hasColorMatrixTune && filter == StudioFilterPreset.ORIGINAL) return null
         val cm = ColorMatrix()
 
         // 1. Filter preset base matrix
@@ -470,13 +343,9 @@ object PhotoStudioProcessor {
             }
         }
 
-        // 2. User Tune adjustments
+        // 2. User Tune adjustments (contrast is applied via smooth S-curve in pixel pass)
         if (abs(tune.exposure) > 0.005f) {
             cm.postConcat(createExposureMatrix(tune.exposure))
-        }
-        if (abs(tune.contrast) > 0.005f) {
-            val factor = 1f + tune.contrast * 0.75f
-            cm.postConcat(createContrastMatrix(factor))
         }
         if (abs(tune.saturation) > 0.005f) {
             val satFactor = (1f + tune.saturation).coerceIn(0f, 2.2f)
@@ -550,15 +419,35 @@ object PhotoStudioProcessor {
         val shadows = tune.shadows
         val highlights = tune.highlights
         val vibrance = tune.vibrance
+        val hasContrast = abs(tune.contrast) > 0.005f
+        val sCurveLut: FloatArray? = if (hasContrast) {
+            val alpha = (tune.contrast * CONTRAST_SCALE * 1.6f).coerceIn(-0.6f, 0.85f)
+            FloatArray(256) { idx ->
+                val x = idx / 255f
+                val smooth = x * x * (3f - 2f * x)
+                (x + alpha * (smooth - x)).coerceIn(0f, 1f)
+            }
+        } else {
+            null
+        }
 
-        if (abs(shadows) > 0.01f || abs(highlights) > 0.01f || abs(vibrance) > 0.01f || docScanBoost) {
+        if (hasContrast || abs(shadows) > 0.01f || abs(highlights) > 0.01f || abs(vibrance) > 0.01f || docScanBoost) {
             for (i in pixels.indices) {
                 val px = pixels[i]
                 val a = (px ushr 24) and 0xFF
                 if (a == 0) continue
-                var r = ((px shr 16) and 0xFF) / 255f
-                var g = ((px shr 8) and 0xFF) / 255f
-                var b = (px and 0xFF) / 255f
+                var r: Float
+                var g: Float
+                var b: Float
+                if (sCurveLut != null) {
+                    r = sCurveLut[(px shr 16) and 0xFF]
+                    g = sCurveLut[(px shr 8) and 0xFF]
+                    b = sCurveLut[px and 0xFF]
+                } else {
+                    r = ((px shr 16) and 0xFF) / 255f
+                    g = ((px shr 8) and 0xFF) / 255f
+                    b = (px and 0xFF) / 255f
+                }
 
                 val luma = 0.299f * r + 0.587f * g + 0.114f * b
 

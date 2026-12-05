@@ -111,9 +111,16 @@ object MediaUploadSource {
         if (stripExif && !entity.isVideo) {
             val cleaned = ExifStripper.stripEntityToTempFile(context, entity)
             if (cleaned != null) {
+                val actualMime = resolveActualMimeType(
+                    explicitMime = cleaned.mimeType,
+                    fileName = cleaned.displayName,
+                    fallbackMime = "image/jpeg",
+                    openInputStream = { BufferedInputStream(FileInputStream(cleaned.file), 64) }
+                )
+                val normalizedName = ensureExtensionMatchesMime(cleaned.displayName, actualMime)
                 return ResolvedUploadFile(
-                    displayName = cleaned.displayName,
-                    mimeType = cleaned.mimeType,
+                    displayName = normalizedName,
+                    mimeType = actualMime,
                     sizeBytes = cleaned.file.length(),
                     openInputStream = { BufferedInputStream(FileInputStream(cleaned.file), BUFFER_SIZE) },
                     cleanup = { cleaned.file.delete() }
@@ -124,16 +131,27 @@ object MediaUploadSource {
         val fallbackExt = if (entity.isVideo) "mp4" else "jpg"
         val fallbackMime = if (entity.isVideo) "video/mp4" else "image/jpeg"
 
-        if (uri.scheme == "file") {
-            val file = File(uri.path ?: throw IOException("Invalid Lockbox file path"))
+        if (uri.scheme == "file" || (uri.scheme.isNullOrBlank() && entity.effectiveMediaUri.startsWith("/"))) {
+            val filePath = if (uri.scheme == "file") uri.path else entity.effectiveMediaUri
+            val file = File(filePath ?: throw IOException("Invalid Lockbox file path"))
             if (!file.exists() || !file.isFile) {
                 throw IOException("Media file not found: ${entity.displayName}")
             }
-            val safeName = sanitizeFilename(entity.displayName.ifBlank { file.name }, fallbackExt)
-            val mime = guessMimeType(safeName, fallbackMime)
+            val rawName = entity.displayName.ifBlank { file.name }
+            val detectedMime = resolveActualMimeType(
+                explicitMime = null,
+                fileName = rawName.ifBlank { file.name },
+                fallbackMime = fallbackMime,
+                openInputStream = { BufferedInputStream(FileInputStream(file), 64) }
+            )
+            val preferredExt = extensionForMimeType(detectedMime) ?: fallbackExt
+            val safeName = ensureExtensionMatchesMime(
+                sanitizeFilename(rawName, preferredExt),
+                detectedMime
+            )
             return ResolvedUploadFile(
                 displayName = safeName,
-                mimeType = mime,
+                mimeType = detectedMime,
                 sizeBytes = file.length(),
                 openInputStream = { BufferedInputStream(FileInputStream(file), BUFFER_SIZE) }
             )
@@ -164,9 +182,19 @@ object MediaUploadSource {
             }
         }
 
-        val safeName = sanitizeFilename(resolvedName, fallbackExt)
-        val mime = resolver.getType(uri)?.takeIf { it.isNotBlank() }
-            ?: guessMimeType(safeName, fallbackMime)
+        val resolverMime = runCatching { resolver.getType(uri) }.getOrNull()
+        val initialExt = extensionForMimeType(resolverMime) ?: fallbackExt
+        val candidateName = sanitizeFilename(resolvedName, initialExt)
+        val mime = resolveActualMimeType(
+            explicitMime = resolverMime,
+            fileName = candidateName,
+            fallbackMime = fallbackMime,
+            openInputStream = {
+                resolver.openInputStream(uri)
+                    ?: throw IOException("Unable to open ${entity.displayName}")
+            }
+        )
+        val safeName = ensureExtensionMatchesMime(candidateName, mime)
 
         if (resolvedSize <= 0L) {
             resolvedSize = runCatching {
@@ -190,7 +218,8 @@ object MediaUploadSource {
         }
 
         // Unknown content:// length — spool once to temp file so Content-Length / ECE size is exact
-        val tempFile = createTempFile(context, "upload_", ".$fallbackExt")
+        val tempExt = extensionForMimeType(mime) ?: fallbackExt
+        val tempFile = createTempFile(context, "upload_", ".$tempExt")
         try {
             val input = resolver.openInputStream(uri)
                 ?: throw IOException("Unable to read ${entity.displayName}")
@@ -199,9 +228,16 @@ object MediaUploadSource {
                     src.copyTo(dst, BUFFER_SIZE)
                 }
             }
+            val finalMime = resolveActualMimeType(
+                explicitMime = mime,
+                fileName = safeName,
+                fallbackMime = fallbackMime,
+                openInputStream = { BufferedInputStream(FileInputStream(tempFile), 64) }
+            )
+            val finalName = ensureExtensionMatchesMime(safeName, finalMime)
             return ResolvedUploadFile(
-                displayName = safeName,
-                mimeType = mime,
+                displayName = finalName,
+                mimeType = finalMime,
                 sizeBytes = tempFile.length(),
                 openInputStream = { BufferedInputStream(FileInputStream(tempFile), BUFFER_SIZE) },
                 cleanup = { tempFile.delete() }
@@ -297,9 +333,217 @@ object MediaUploadSource {
         }
     }
 
-    private fun guessMimeType(filename: String, fallback: String): String {
-        val ext = filename.substringAfterLast('.', "").lowercase()
-        if (ext.isBlank()) return fallback
-        return MimeTypeMap.getSingleton().getMimeTypeFromExtension(ext) ?: fallback
+    private val EXTENSION_TO_MIME = mapOf(
+        "png" to "image/png",
+        "jpg" to "image/jpeg",
+        "jpeg" to "image/jpeg",
+        "jpe" to "image/jpeg",
+        "jfif" to "image/jpeg",
+        "webp" to "image/webp",
+        "gif" to "image/gif",
+        "bmp" to "image/bmp",
+        "heic" to "image/heic",
+        "heif" to "image/heif",
+        "avif" to "image/avif",
+        "svg" to "image/svg+xml",
+        "mp4" to "video/mp4",
+        "m4v" to "video/mp4",
+        "mp4v" to "video/mp4",
+        "mpg4" to "video/mp4",
+        "mov" to "video/quicktime",
+        "qt" to "video/quicktime",
+        "webm" to "video/webm",
+        "mkv" to "video/x-matroska",
+        "3gp" to "video/3gpp",
+        "3gpp" to "video/3gpp",
+        "avi" to "video/x-msvideo",
+        "zip" to "application/zip"
+    )
+
+    private val MIME_TO_CANONICAL_EXT = mapOf(
+        "image/png" to "png",
+        "image/jpeg" to "jpg",
+        "image/jpg" to "jpg",
+        "image/webp" to "webp",
+        "image/gif" to "gif",
+        "image/bmp" to "bmp",
+        "image/heic" to "heic",
+        "image/heif" to "heif",
+        "image/avif" to "avif",
+        "image/svg+xml" to "svg",
+        "video/mp4" to "mp4",
+        "video/quicktime" to "mov",
+        "video/webm" to "webm",
+        "video/x-matroska" to "mkv",
+        "video/3gpp" to "3gp",
+        "video/x-msvideo" to "avi",
+        "application/zip" to "zip"
+    )
+
+    fun extensionForMimeType(mimeType: String?): String? {
+        val normalized = normalizeSpecificMimeType(mimeType) ?: return null
+        return MIME_TO_CANONICAL_EXT[normalized]
+            ?: runCatching { MimeTypeMap.getSingleton().getExtensionFromMimeType(normalized) }
+                .getOrNull()
+                ?.takeIf { it.isNotBlank() }
+    }
+
+    fun ensureExtensionMatchesMime(fileName: String, mimeType: String): String {
+        val canonicalExt = extensionForMimeType(mimeType) ?: return fileName
+        val currentExt = fileName.substringAfterLast('.', "").lowercase(Locale.US)
+        if (currentExt.isNotBlank()) {
+            val currentExtMime = EXTENSION_TO_MIME[currentExt]
+                ?: runCatching { MimeTypeMap.getSingleton().getMimeTypeFromExtension(currentExt) }.getOrNull()
+            if (normalizeSpecificMimeType(currentExtMime) == normalizeSpecificMimeType(mimeType)) {
+                return fileName
+            }
+        }
+        val stem = if (fileName.contains('.')) fileName.substringBeforeLast('.') else fileName
+        return "${stem.ifBlank { "vaultshot_media" }}.$canonicalExt"
+    }
+
+    fun resolveActualMimeType(
+        explicitMime: String?,
+        fileName: String?,
+        fallbackMime: String = "image/jpeg",
+        openInputStream: (() -> InputStream)? = null
+    ): String {
+        if (openInputStream != null) {
+            val magicMime = detectMimeFromHeader(openInputStream, fileName)
+            if (magicMime != null) {
+                return magicMime
+            }
+        }
+        normalizeSpecificMimeType(explicitMime)?.let { return it }
+        val ext = fileName?.substringAfterLast('.', "")?.trim()?.lowercase(Locale.US).orEmpty()
+        if (ext.isNotBlank()) {
+            EXTENSION_TO_MIME[ext]?.let { return it }
+            val systemMime = runCatching { MimeTypeMap.getSingleton().getMimeTypeFromExtension(ext) }.getOrNull()
+            normalizeSpecificMimeType(systemMime)?.let { return it }
+        }
+        return normalizeSpecificMimeType(fallbackMime) ?: "image/jpeg"
+    }
+
+    private fun normalizeSpecificMimeType(rawMime: String?): String? {
+        val cleaned = rawMime
+            ?.substringBefore(';')
+            ?.trim()
+            ?.lowercase(Locale.US)
+            ?.takeIf { it.isNotBlank() }
+            ?: return null
+        if (cleaned.contains('*')) return null
+        if (cleaned == "application/octet-stream" ||
+            cleaned == "binary/octet-stream" ||
+            cleaned == "application/unknown" ||
+            cleaned == "content/unknown"
+        ) {
+            return null
+        }
+        return when (cleaned) {
+            "image/jpg", "image/pjpeg" -> "image/jpeg"
+            "image/x-png" -> "image/png"
+            "application/x-zip-compressed" -> "application/zip"
+            else -> cleaned
+        }
+    }
+
+    private fun detectMimeFromHeader(
+        openInputStream: () -> InputStream,
+        fileName: String?
+    ): String? {
+        return runCatching {
+            val header = ByteArray(16)
+            var totalRead = 0
+            openInputStream().use { stream ->
+                while (totalRead < header.size) {
+                    val r = stream.read(header, totalRead, header.size - totalRead)
+                    if (r <= 0) break
+                    totalRead += r
+                }
+            }
+            if (totalRead < 4) return@runCatching null
+
+            // PNG: 89 50 4E 47 0D 0A 1A 0A
+            if (totalRead >= 8 &&
+                header[0] == 0x89.toByte() &&
+                header[1] == 0x50.toByte() &&
+                header[2] == 0x4E.toByte() &&
+                header[3] == 0x47.toByte()
+            ) {
+                return@runCatching "image/png"
+            }
+
+            // JPEG: FF D8 FF
+            if (header[0] == 0xFF.toByte() &&
+                header[1] == 0xD8.toByte() &&
+                header[2] == 0xFF.toByte()
+            ) {
+                return@runCatching "image/jpeg"
+            }
+
+            // GIF: "GIF87a" or "GIF89a"
+            if (totalRead >= 6 &&
+                header[0] == 'G'.code.toByte() &&
+                header[1] == 'I'.code.toByte() &&
+                header[2] == 'F'.code.toByte() &&
+                header[3] == '8'.code.toByte()
+            ) {
+                return@runCatching "image/gif"
+            }
+
+            // WEBP: "RIFF" .... "WEBP"
+            if (totalRead >= 12 &&
+                header[0] == 'R'.code.toByte() &&
+                header[1] == 'I'.code.toByte() &&
+                header[2] == 'F'.code.toByte() &&
+                header[3] == 'F'.code.toByte() &&
+                header[8] == 'W'.code.toByte() &&
+                header[9] == 'E'.code.toByte() &&
+                header[10] == 'B'.code.toByte() &&
+                header[11] == 'P'.code.toByte()
+            ) {
+                return@runCatching "image/webp"
+            }
+
+            // ZIP: 50 4B 03 04
+            if (header[0] == 0x50.toByte() &&
+                header[1] == 0x4B.toByte() &&
+                header[2] == 0x03.toByte() &&
+                header[3] == 0x04.toByte()
+            ) {
+                return@runCatching "application/zip"
+            }
+
+            // ISO BMFF (MP4 / MOV / HEIC / AVIF): bytes 4..7 == "ftyp"
+            if (totalRead >= 12 &&
+                header[4] == 'f'.code.toByte() &&
+                header[5] == 't'.code.toByte() &&
+                header[6] == 'y'.code.toByte() &&
+                header[7] == 'p'.code.toByte()
+            ) {
+                val brand = String(header, 8, 4, Charsets.US_ASCII).lowercase(Locale.US)
+                val ext = fileName?.substringAfterLast('.', "")?.lowercase(Locale.US).orEmpty()
+                return@runCatching when {
+                    brand in setOf("heic", "heix", "hevc", "hevx") || ext == "heic" -> "image/heic"
+                    brand in setOf("mif1", "msf1") && ext in setOf("heic", "heif") -> "image/heif"
+                    brand in setOf("avif", "avis") || ext == "avif" -> "image/avif"
+                    brand == "qt  " || ext == "mov" -> "video/quicktime"
+                    brand.startsWith("3gp") || ext == "3gp" -> "video/3gpp"
+                    else -> "video/mp4"
+                }
+            }
+
+            // EBML (WebM / MKV): 1A 45 DF A3
+            if (header[0] == 0x1A.toByte() &&
+                header[1] == 0x45.toByte() &&
+                header[2] == 0xDF.toByte() &&
+                header[3] == 0xA3.toByte()
+            ) {
+                val ext = fileName?.substringAfterLast('.', "")?.lowercase(Locale.US).orEmpty()
+                return@runCatching if (ext == "webm") "video/webm" else "video/x-matroska"
+            }
+
+            null
+        }.getOrNull()
     }
 }

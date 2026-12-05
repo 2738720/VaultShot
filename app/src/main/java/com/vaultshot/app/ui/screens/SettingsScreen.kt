@@ -102,7 +102,6 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.vaultshot.app.BuildConfig
 import com.vaultshot.app.R
 import com.vaultshot.app.data.preferences.BackgroundIndexFrequency
-import com.vaultshot.app.data.preferences.ExpiredHandlingMode
 import com.vaultshot.app.data.preferences.TranslationEngineMode
 import com.vaultshot.app.domain.media.MediaStoreScreenshotScanner
 import com.vaultshot.app.ui.components.GuidedAiSetupWizard
@@ -142,6 +141,7 @@ fun SettingsScreen(
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_RESUME) {
                 isBatteryUnrestricted = checkBatteryUnrestricted()
+                viewModel.refreshPermissionState()
                 viewModel.refreshInstalledTranslateLanguages()
             }
         }
@@ -323,6 +323,26 @@ fun SettingsScreen(
                         onClick = onOpenTrash,
                         testTag = "settings_trash_row"
                     )
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                        SettingsListDivider()
+                        SettingsNavRow(
+                            title = "Silent System Trash",
+                            subtitle = if (uiState.canManageMedia) {
+                                "Enabled — zero system popups when trashing or restoring"
+                            } else {
+                                "Tap to grant Media Management access for instant silent trashing"
+                            },
+                            icon = if (uiState.canManageMedia) Icons.Rounded.CheckCircle else Icons.Rounded.DeleteOutline,
+                            onClick = {
+                                runCatching {
+                                    context.startActivity(viewModel.createManageMediaIntent())
+                                }.onFailure {
+                                    viewModel.showMessage("Open Android Settings → Apps → Special app access → Media management")
+                                }
+                            },
+                            testTag = "settings_manage_media_row"
+                        )
+                    }
                     SettingsListDivider()
                     SettingsSwitchRow(
                         title = stringResource(R.string.settings_people_grouping_title),
@@ -884,81 +904,6 @@ fun SettingsScreen(
                         onClick = onOpenTranslationLanguages,
                         testTag = "open_translation_languages_button"
                     )
-                }
-
-                // Deadlines & Expired Items
-                SettingsGroup(title = "Deadlines & Expired Items") {
-                    Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 16.dp, vertical = 14.dp),
-                        verticalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        Text(
-                            text = "Default Reminder Lead Time",
-                            style = MaterialTheme.typography.titleMedium,
-                            color = MaterialTheme.colorScheme.onSurface
-                        )
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            listOf(24, 48).forEach { hours ->
-                                FilterChip(
-                                    selected = uiState.settings.defaultReminderLeadHours == hours,
-                                    onClick = { viewModel.setDefaultReminderLeadHours(hours) },
-                                    label = { Text("$hours hours before") },
-                                    colors = FilterChipDefaults.filterChipColors(
-                                        containerColor = MaterialTheme.colorScheme.surfaceContainer,
-                                        selectedContainerColor = MaterialTheme.colorScheme.primaryContainer,
-                                        selectedLabelColor = MaterialTheme.colorScheme.onPrimaryContainer
-                                    ),
-                                    border = null
-                                )
-                            }
-                        }
-                    }
-
-                    SettingsListDivider()
-
-                    Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(top = 14.dp, bottom = 6.dp)
-                    ) {
-                        Text(
-                            text = "When Items Expire",
-                            style = MaterialTheme.typography.titleMedium,
-                            color = MaterialTheme.colorScheme.onSurface,
-                            modifier = Modifier.padding(horizontal = 16.dp, vertical = 2.dp)
-                        )
-                        ExpiredHandlingMode.entries.forEach { mode ->
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .defaultMinSize(minHeight = 56.dp)
-                                    .clickable { viewModel.setExpiredHandlingMode(mode) }
-                                    .padding(horizontal = 16.dp, vertical = 8.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(12.dp)
-                            ) {
-                                RadioButton(
-                                    selected = uiState.settings.expiredHandlingMode == mode,
-                                    onClick = { viewModel.setExpiredHandlingMode(mode) },
-                                    modifier = Modifier.testTag("expired_mode_${mode.name.lowercase()}")
-                                )
-                                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                                    Text(
-                                        text = mode.label,
-                                        style = MaterialTheme.typography.titleMedium,
-                                        color = MaterialTheme.colorScheme.onSurface
-                                    )
-                                    Text(
-                                        text = mode.description,
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                                    )
-                                }
-                            }
-                        }
-                    }
                 }
 
                 // Appearance

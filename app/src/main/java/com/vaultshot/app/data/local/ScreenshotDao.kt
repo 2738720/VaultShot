@@ -45,24 +45,6 @@ interface ScreenshotDao {
     @Query("SELECT COUNT(*) FROM screenshots WHERE is_locked = 1")
     fun observeLockedCount(): Flow<Int>
 
-    @Query(
-        """
-        SELECT * FROM screenshots
-        WHERE is_archived = 0 AND is_locked = 0 AND is_trashed = 0 AND expiration_date_millis IS NOT NULL
-        ORDER BY expiration_date_millis ASC
-        """
-    )
-    fun observeExpiringScreenshots(): Flow<List<ScreenshotEntity>>
-
-    @Query(
-        """
-        SELECT * FROM screenshots
-        WHERE is_archived = 0 AND is_locked = 0 AND is_trashed = 0 AND self_destruct_at_millis IS NOT NULL
-        ORDER BY self_destruct_at_millis ASC
-        """
-    )
-    fun observeCleanupCandidates(): Flow<List<ScreenshotEntity>>
-
     @Query("SELECT * FROM screenshots WHERE id = :id LIMIT 1")
     fun observeById(id: Long): Flow<ScreenshotEntity?>
 
@@ -154,18 +136,6 @@ interface ScreenshotDao {
         """
     )
     suspend fun getUnindexedActiveCountOnce(): Int
-
-    @Query(
-        """
-        SELECT * FROM screenshots
-        WHERE is_archived = 0 AND is_locked = 0 AND is_trashed = 0
-          AND expiration_date_millis IS NOT NULL
-          AND expiration_date_millis >= :nowMillis
-        ORDER BY expiration_date_millis ASC
-        LIMIT :limit
-        """
-    )
-    suspend fun getUpcomingExpiringOnce(nowMillis: Long, limit: Int = 3): List<ScreenshotEntity>
 
     @Query(
         """
@@ -263,6 +233,15 @@ interface ScreenshotDao {
     @Query("UPDATE screenshots SET cleanup_dismissed = :dismissed WHERE id = :id")
     suspend fun updateCleanupDismissed(id: Long, dismissed: Boolean = true)
 
+    @Query("UPDATE screenshots SET lockbox_prompt_dismissed = :dismissed WHERE id = :id")
+    suspend fun updateLockboxPromptDismissed(id: Long, dismissed: Boolean = true)
+
+    @Query("UPDATE screenshots SET category = :newCategory WHERE LOWER(TRIM(category)) = LOWER(TRIM(:oldCategory))")
+    suspend fun renameCategoryAcrossItems(oldCategory: String, newCategory: String)
+
+    @Query("UPDATE screenshots SET category = :fallbackCategory WHERE LOWER(TRIM(category)) = LOWER(TRIM(:targetCategory))")
+    suspend fun clearCategoryAcrossItems(targetCategory: String, fallbackCategory: String = "OTHER")
+
     @Query(
         """
         SELECT * FROM screenshots
@@ -301,17 +280,6 @@ interface ScreenshotDao {
     @Query(
         """
         UPDATE screenshots
-        SET expiration_date_millis = NULL,
-            expiration_label = NULL,
-            reminder_enabled = 0
-        WHERE ai_indexed = 0 AND analyzed_by_llm = 0
-        """
-    )
-    suspend fun purgeLegacyOnDeviceDeadlines()
-
-    @Query(
-        """
-        UPDATE screenshots
         SET ai_indexed = 0,
             analyzed_by_llm = 0,
             ai_summary = '',
@@ -328,22 +296,6 @@ interface ScreenshotDao {
 
     @Query("INSERT INTO screenshots_fts(screenshots_fts) VALUES('rebuild')")
     suspend fun rebuildFts()
-
-    @Query(
-        """
-        UPDATE screenshots SET is_archived = 1, reminder_enabled = 0
-        WHERE is_archived = 0 AND is_locked = 0 AND is_trashed = 0 AND expiration_date_millis IS NOT NULL AND expiration_date_millis < :nowMillis
-        """
-    )
-    suspend fun archiveExpired(nowMillis: Long)
-
-    @Query(
-        """
-        DELETE FROM screenshots
-        WHERE is_locked = 0 AND is_trashed = 0 AND expiration_date_millis IS NOT NULL AND expiration_date_millis < :nowMillis
-        """
-    )
-    suspend fun deleteExpired(nowMillis: Long)
 
     @Query(
         """

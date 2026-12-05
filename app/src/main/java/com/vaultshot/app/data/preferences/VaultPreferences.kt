@@ -21,12 +21,6 @@ private val Context.vaultDataStore: DataStore<Preferences> by preferencesDataSto
     name = "vaultshot_prefs"
 )
 
-enum class ExpiredHandlingMode(val label: String, val description: String) {
-    KEEP("Keep in Vault", "Leave expired items visible in the Expiring tab"),
-    AUTO_ARCHIVE("Auto-Archive", "Move expired screenshots out of the main grid"),
-    AUTO_DELETE("Auto-Delete", "Automatically delete expired screenshots")
-}
-
 enum class VaultGridLayout(
     val label: String,
     val subtitle: String,
@@ -308,8 +302,6 @@ data class VaultSettingsState(
     val indexFrequency: BackgroundIndexFrequency = BackgroundIndexFrequency.EVERY_1_HOUR,
     val chargeOnlyIndexing: Boolean = false,
     val pauseOnLowBattery: Boolean = true,
-    val expiredHandlingMode: ExpiredHandlingMode = ExpiredHandlingMode.KEEP,
-    val defaultReminderLeadHours: Int = 24,
     val darkModeEnabled: Boolean = true,
     val dynamicColorEnabled: Boolean = false,
     val floatingBottomBarEnabled: Boolean = true,
@@ -347,7 +339,9 @@ data class VaultSettingsState(
     val cloudBackupExcludeLockbox: Boolean = true,
     val lastCloudBackupMillis: Long = 0L,
     val cloudBackupAccountEmail: String = "",
-    val stripExifOnShare: Boolean = true
+    val stripExifOnShare: Boolean = true,
+    val dismissedManageMediaBanner: Boolean = false,
+    val swipeCleanReviewedIds: Set<Long> = emptySet()
 ) {
     val cloudBackupSettingsStatus: String
         get() = if (cloudBackupConnected && cloudBackupConnectedLabel.isNotBlank()) {
@@ -475,8 +469,6 @@ class VaultPreferences(private val context: Context) {
         val INDEX_FREQUENCY = stringPreferencesKey("background_index_frequency")
         val CHARGE_ONLY = booleanPreferencesKey("charge_only_indexing")
         val PAUSE_ON_LOW_BATTERY = booleanPreferencesKey("pause_on_low_battery")
-        val EXPIRED_MODE = stringPreferencesKey("expired_handling_mode")
-        val REMINDER_LEAD_HOURS = intPreferencesKey("default_reminder_lead_hours")
         val DARK_MODE = booleanPreferencesKey("dark_mode_enabled")
         val DYNAMIC_COLOR = booleanPreferencesKey("dynamic_color_enabled")
         val FLOATING_BOTTOM_BAR = booleanPreferencesKey("floating_bottom_bar_enabled")
@@ -501,7 +493,6 @@ class VaultPreferences(private val context: Context) {
         val AI_INDEXING_BATCH_SIZE = intPreferencesKey("ai_indexing_batch_size")
         val SMART_AI_INDEXING_ENABLED = booleanPreferencesKey("smart_ai_indexing_enabled")
         val DISMISSED_VAULT_AI_BANNER = booleanPreferencesKey("dismissed_vault_ai_banner")
-        val PURGED_LEGACY_HEURISTIC_DEADLINES = booleanPreferencesKey("purged_legacy_heuristic_deadlines")
         val HAS_SEEN_SWIPE_LOCK_TIP = booleanPreferencesKey("has_seen_swipe_lock_tip")
         val STORAGE_TO_VISITOR_TOKEN = stringPreferencesKey("storage_to_visitor_token")
         val SPACE_SAVER_OPTIMIZED_SIGNATURES = stringSetPreferencesKey("space_saver_optimized_signatures")
@@ -518,12 +509,11 @@ class VaultPreferences(private val context: Context) {
         val LAST_CLOUD_BACKUP_MILLIS = longPreferencesKey("last_cloud_backup_millis")
         val CLOUD_BACKUP_ACCOUNT_EMAIL = stringPreferencesKey("cloud_backup_account_email")
         val STRIP_EXIF_ON_SHARE = booleanPreferencesKey("strip_exif_on_share")
+        val DISMISSED_MANAGE_MEDIA_BANNER = booleanPreferencesKey("dismissed_manage_media_banner")
+        val SWIPE_CLEAN_REVIEWED_IDS = stringSetPreferencesKey("swipe_clean_reviewed_ids")
     }
 
     val settingsFlow: Flow<VaultSettingsState> = context.vaultDataStore.data.map { prefs ->
-        val modeName = prefs[Keys.EXPIRED_MODE] ?: ExpiredHandlingMode.KEEP.name
-        val mode = ExpiredHandlingMode.entries.firstOrNull { it.name == modeName }
-            ?: ExpiredHandlingMode.KEEP
         val layoutName = prefs[Keys.VAULT_GRID_LAYOUT] ?: VaultGridLayout.MASONRY_2.name
         val layout = VaultGridLayout.entries.firstOrNull { it.name == layoutName }
             ?: VaultGridLayout.MASONRY_2
@@ -548,6 +538,9 @@ class VaultPreferences(private val context: Context) {
         val backupFreqName = prefs[Keys.CLOUD_BACKUP_FREQUENCY] ?: CloudBackupFrequency.OFF.name
         val backupFreq = CloudBackupFrequency.entries.firstOrNull { it.name == backupFreqName }
             ?: CloudBackupFrequency.OFF
+        val reviewedIds = (prefs[Keys.SWIPE_CLEAN_REVIEWED_IDS] ?: emptySet())
+            .mapNotNull { it.toLongOrNull() }
+            .toSet()
 
         VaultSettingsState(
             hasCompletedInitialSetup = prefs[Keys.HAS_COMPLETED_INITIAL_SETUP] ?: false,
@@ -562,8 +555,6 @@ class VaultPreferences(private val context: Context) {
             indexFrequency = freq,
             chargeOnlyIndexing = prefs[Keys.CHARGE_ONLY] ?: false,
             pauseOnLowBattery = prefs[Keys.PAUSE_ON_LOW_BATTERY] ?: true,
-            expiredHandlingMode = mode,
-            defaultReminderLeadHours = prefs[Keys.REMINDER_LEAD_HOURS] ?: 24,
             darkModeEnabled = prefs[Keys.DARK_MODE] ?: true,
             dynamicColorEnabled = prefs[Keys.DYNAMIC_COLOR] ?: false,
             floatingBottomBarEnabled = prefs[Keys.FLOATING_BOTTOM_BAR] ?: true,
@@ -589,7 +580,6 @@ class VaultPreferences(private val context: Context) {
             ).value,
             smartAiIndexingEnabled = prefs[Keys.SMART_AI_INDEXING_ENABLED] ?: false,
             dismissedVaultAiBanner = prefs[Keys.DISMISSED_VAULT_AI_BANNER] ?: false,
-            purgedLegacyHeuristicDeadlines = prefs[Keys.PURGED_LEGACY_HEURISTIC_DEADLINES] ?: false,
             hasSeenSwipeLockTip = prefs[Keys.HAS_SEEN_SWIPE_LOCK_TIP] ?: false,
             spaceSaverOptimizedSignatures = prefs[Keys.SPACE_SAVER_OPTIMIZED_SIGNATURES] ?: emptySet(),
             cloudBackupProvider = backupProvider,
@@ -603,7 +593,9 @@ class VaultPreferences(private val context: Context) {
             cloudBackupExcludeLockbox = prefs[Keys.CLOUD_BACKUP_EXCLUDE_LOCKBOX] ?: true,
             lastCloudBackupMillis = prefs[Keys.LAST_CLOUD_BACKUP_MILLIS] ?: 0L,
             cloudBackupAccountEmail = prefs[Keys.CLOUD_BACKUP_ACCOUNT_EMAIL] ?: "",
-            stripExifOnShare = prefs[Keys.STRIP_EXIF_ON_SHARE] ?: true
+            stripExifOnShare = prefs[Keys.STRIP_EXIF_ON_SHARE] ?: true,
+            dismissedManageMediaBanner = prefs[Keys.DISMISSED_MANAGE_MEDIA_BANNER] ?: false,
+            swipeCleanReviewedIds = reviewedIds
         )
     }
 
@@ -660,14 +652,6 @@ class VaultPreferences(private val context: Context) {
 
     suspend fun setPauseOnLowBattery(enabled: Boolean) {
         context.vaultDataStore.edit { it[Keys.PAUSE_ON_LOW_BATTERY] = enabled }
-    }
-
-    suspend fun setExpiredHandlingMode(mode: ExpiredHandlingMode) {
-        context.vaultDataStore.edit { it[Keys.EXPIRED_MODE] = mode.name }
-    }
-
-    suspend fun setDefaultReminderLeadHours(hours: Int) {
-        context.vaultDataStore.edit { it[Keys.REMINDER_LEAD_HOURS] = hours }
     }
 
     suspend fun setDarkModeEnabled(enabled: Boolean) {
@@ -784,10 +768,6 @@ class VaultPreferences(private val context: Context) {
         context.vaultDataStore.edit { it[Keys.DISMISSED_VAULT_AI_BANNER] = dismissed }
     }
 
-    suspend fun setPurgedLegacyHeuristicDeadlines(purged: Boolean) {
-        context.vaultDataStore.edit { it[Keys.PURGED_LEGACY_HEURISTIC_DEADLINES] = purged }
-    }
-
     suspend fun setHasSeenSwipeLockTip(seen: Boolean) {
         context.vaultDataStore.edit { it[Keys.HAS_SEEN_SWIPE_LOCK_TIP] = seen }
     }
@@ -871,5 +851,27 @@ class VaultPreferences(private val context: Context) {
 
     suspend fun setStripExifOnShare(enabled: Boolean) {
         context.vaultDataStore.edit { it[Keys.STRIP_EXIF_ON_SHARE] = enabled }
+    }
+
+    suspend fun setDismissedManageMediaBanner(dismissed: Boolean) {
+        context.vaultDataStore.edit { it[Keys.DISMISSED_MANAGE_MEDIA_BANNER] = dismissed }
+    }
+
+    suspend fun markSwipeCleanItemReviewed(id: Long, reviewed: Boolean = true) {
+        context.vaultDataStore.edit { prefs ->
+            val current = prefs[Keys.SWIPE_CLEAN_REVIEWED_IDS] ?: emptySet()
+            val key = id.toString()
+            prefs[Keys.SWIPE_CLEAN_REVIEWED_IDS] = if (reviewed) {
+                (current + key).toList().takeLast(5000).toSet()
+            } else {
+                current - key
+            }
+        }
+    }
+
+    suspend fun resetSwipeCleanReviewedIds() {
+        context.vaultDataStore.edit { prefs ->
+            prefs[Keys.SWIPE_CLEAN_REVIEWED_IDS] = emptySet()
+        }
     }
 }

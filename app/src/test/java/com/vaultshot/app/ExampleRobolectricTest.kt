@@ -337,7 +337,8 @@ class ExampleRobolectricTest {
         VaultShotDatabase.MIGRATION_14_15,
         VaultShotDatabase.MIGRATION_15_16,
         VaultShotDatabase.MIGRATION_16_17,
-        VaultShotDatabase.MIGRATION_17_18
+        VaultShotDatabase.MIGRATION_17_18,
+        VaultShotDatabase.MIGRATION_18_19
       )
       .allowMainThreadQueries()
       .build()
@@ -549,7 +550,10 @@ class ExampleRobolectricTest {
     }
 
     val migratedDb = Room.databaseBuilder(context, VaultShotDatabase::class.java, dbName)
-      .addMigrations(VaultShotDatabase.MIGRATION_17_18)
+      .addMigrations(
+        VaultShotDatabase.MIGRATION_17_18,
+        VaultShotDatabase.MIGRATION_18_19
+      )
       .allowMainThreadQueries()
       .build()
     try {
@@ -558,9 +562,13 @@ class ExampleRobolectricTest {
       assertNotNull(preserved)
       assertEquals("Screenshot_OTP.png", preserved!!.displayName)
       assertEquals(false, preserved.cleanupDismissed)
+      assertEquals(false, preserved.lockboxPromptDismissed)
 
       screenshotDao.updateCleanupDismissed(91L, true)
       assertEquals(true, screenshotDao.getById(91L)?.cleanupDismissed)
+
+      screenshotDao.updateLockboxPromptDismissed(91L, true)
+      assertEquals(true, screenshotDao.getById(91L)?.lockboxPromptDismissed)
     } finally {
       migratedDb.close()
       dbFile.delete()
@@ -659,5 +667,51 @@ class ExampleRobolectricTest {
 
     val filtered = listOf(unnamedSingle, unnamedMulti, namedSingle).filter { it.isSubstantialGroup }
     assertEquals(listOf(2L, 3L), filtered.map { it.cluster.id })
+  }
+
+  @Test
+  fun `DuplicateGroupFinder groups strictly by identical fileSize and SHA256 and auto-keeps oldest original`() {
+    val identicalPerceptualHash = 0x55AA55AA55AA55AAL
+    val newestCopy = ScreenshotEntity(
+      id = 30L,
+      contentUri = "file:///copy_newest.png",
+      displayName = "copy_newest.png",
+      capturedAtMillis = 1_700_000_030_000L,
+      ocrText = "",
+      aiSummary = "",
+      category = "Screenshots",
+      tags = "",
+      fileSizeBytes = 512_000L,
+      perceptualHash = identicalPerceptualHash
+    )
+    val oldestOriginal = newestCopy.copy(
+      id = 10L,
+      contentUri = "file:///original_oldest.png",
+      displayName = "original_oldest.png",
+      capturedAtMillis = 1_700_000_010_000L
+    )
+    val nearPerceptualMatchDifferentSha = newestCopy.copy(
+      id = 40L,
+      contentUri = "file:///near_match.png",
+      displayName = "near_match.png",
+      capturedAtMillis = 1_700_000_040_000L,
+      perceptualHash = identicalPerceptualHash // identical dHash, but different SHA-256
+    )
+
+    val groups = com.vaultshot.app.domain.cleanup.DuplicateGroupFinder.findGroups(
+      items = listOf(newestCopy, oldestOriginal, nearPerceptualMatchDifferentSha),
+      exactContentHashes = mapOf(
+        10L to "sha256_exact_bytes_abc",
+        30L to "sha256_exact_bytes_abc",
+        40L to "sha256_different_bytes_xyz"
+      )
+    )
+
+    assertEquals(1, groups.size)
+    val group = groups.first()
+    assertEquals(10L, group.bestItemId)
+    assertEquals(listOf(10L, 30L), group.items.map { it.id })
+    assertEquals(listOf(30L), group.duplicateItems.map { it.id })
+    assertTrue(group.isExactMatch)
   }
 }

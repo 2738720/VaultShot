@@ -1,18 +1,22 @@
 package com.vaultshot.app.ui.screens
 
+import android.app.Activity
 import android.content.ClipData
 import android.content.Intent
 import android.net.Uri
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.IntentSenderRequest
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
-import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -28,20 +32,20 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.Crop
-import androidx.compose.material.icons.rounded.Gesture
-import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.CropFree
+import androidx.compose.material.icons.rounded.Save
 import androidx.compose.material.icons.rounded.SaveAlt
 import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -59,12 +63,11 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
-import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.input.pointer.pointerInput
@@ -74,20 +77,26 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.vaultshot.app.domain.crop.CropRect
-import com.vaultshot.app.domain.crop.SmartCropMode
 import com.vaultshot.app.ui.viewmodel.SmartCropViewModel
+import kotlin.math.abs
 import kotlin.math.hypot
 import kotlin.math.min
-import kotlinx.coroutines.delay
 
-private enum class CornerHandle {
+private enum class CropDragHandle {
     TOP_LEFT,
     TOP_RIGHT,
     BOTTOM_LEFT,
-    BOTTOM_RIGHT
+    BOTTOM_RIGHT,
+    TOP_EDGE,
+    BOTTOM_EDGE,
+    LEFT_EDGE,
+    RIGHT_EDGE,
+    MOVE_BOX
 }
 
 @Composable
@@ -101,27 +110,16 @@ fun SmartCropScreen(
     val density = LocalDensity.current
     val snackbarHostState = remember { SnackbarHostState() }
 
-    // Manual handle drag override for zero-latency corner tweaking
-    var activeHandle by remember { mutableStateOf<CornerHandle?>(null) }
+    var activeHandle by remember { mutableStateOf<CropDragHandle?>(null) }
     var draggingRect by remember { mutableStateOf<CropRect?>(null) }
 
-    // Freehand Circle-to-Crop stroke points in normalized [0..1] image space
-    var activeStrokePoints by remember { mutableStateOf<List<Pair<Float, Float>>>(emptyList()) }
-    var fadingStrokePoints by remember { mutableStateOf<List<Pair<Float, Float>>>(emptyList()) }
-    var showFadingStroke by remember { mutableStateOf(false) }
-
-    val strokeFadeAlpha by animateFloatAsState(
-        targetValue = if (showFadingStroke) 0f else 1f,
-        animationSpec = tween(durationMillis = 360),
-        label = "lasso_fade"
-    )
-
-    LaunchedEffect(showFadingStroke) {
-        if (showFadingStroke) {
-            delay(380)
-            fadingStrokePoints = emptyList()
-            showFadingStroke = false
-        }
+    val overwriteConsentLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.StartIntentSenderForResult()
+    ) { result ->
+        viewModel.onOverwriteConsentResult(
+            granted = result.resultCode == Activity.RESULT_OK,
+            onOverwritten = { onNavigateBack() }
+        )
     }
 
     LaunchedEffect(uiState.snackbarMessage) {
@@ -143,14 +141,8 @@ fun SmartCropScreen(
     val animRight by animateFloatAsState(targetRect.right, springSpec, label = "crop_right")
     val animBottom by animateFloatAsState(targetRect.bottom, springSpec, label = "crop_bottom")
 
-    val displayRect = if (draggingRect != null) {
-        draggingRect!!
-    } else {
-        CropRect(animLeft, animTop, animRight, animBottom)
-    }
-
+    val displayRect = draggingRect ?: CropRect(animLeft, animTop, animRight, animBottom)
     val latestCropRect by rememberUpdatedState(uiState.cropRect)
-    val latestMode by rememberUpdatedState(uiState.mode)
 
     fun launchShareSheet(uri: Uri) {
         val shareIntent = Intent(Intent.ACTION_SEND).apply {
@@ -169,7 +161,7 @@ fun SmartCropScreen(
             .background(Color(0xFF06090F))
     ) {
         Column(modifier = Modifier.fillMaxSize()) {
-            // Top bar with mode segmented toggle and Reset
+            // Top bar: Back, Title, Engine Badge, Copy & Share quick icons
             Surface(
                 color = MaterialTheme.colorScheme.surfaceContainerLow,
                 border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
@@ -179,7 +171,7 @@ fun SmartCropScreen(
                         .fillMaxWidth()
                         .statusBarsPadding()
                         .padding(horizontal = 8.dp, vertical = 6.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
@@ -188,7 +180,8 @@ fun SmartCropScreen(
                     ) {
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                            horizontalArrangement = Arrangement.spacedBy(2.dp),
+                            modifier = Modifier.weight(1f)
                         ) {
                             IconButton(
                                 onClick = onNavigateBack,
@@ -200,102 +193,81 @@ fun SmartCropScreen(
                                     tint = MaterialTheme.colorScheme.onSurface
                                 )
                             }
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(6.dp)
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Rounded.Crop,
-                                    contentDescription = null,
-                                    tint = MaterialTheme.colorScheme.primary,
-                                    modifier = Modifier.size(18.dp)
-                                )
-                                Text(
-                                    text = "AI Smart Crop",
-                                    style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
-                                    color = MaterialTheme.colorScheme.onSurface
-                                )
-                            }
+                            Icon(
+                                imageVector = Icons.Rounded.Crop,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text(
+                                text = "AI Smart Crop",
+                                style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
+                                color = MaterialTheme.colorScheme.onSurface,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
                         }
 
-                        Surface(
-                            onClick = { viewModel.resetCrop() },
-                            shape = RoundedCornerShape(999.dp),
-                            color = MaterialTheme.colorScheme.surfaceContainerHigh,
-                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-                            modifier = Modifier
-                                .padding(end = 6.dp)
-                                .testTag("smart_crop_reset_button")
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(2.dp)
                         ) {
-                            Row(
-                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(5.dp)
+                            Surface(
+                                shape = RoundedCornerShape(999.dp),
+                                color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.85f),
+                                border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.45f)),
+                                modifier = Modifier.testTag("smart_crop_detection_badge")
                             ) {
-                                Icon(
-                                    imageVector = Icons.Rounded.Refresh,
-                                    contentDescription = "Reset crop",
-                                    tint = MaterialTheme.colorScheme.onSurface,
-                                    modifier = Modifier.size(15.dp)
-                                )
-                                Text(
-                                    text = "Reset",
-                                    style = MaterialTheme.typography.labelMedium,
-                                    color = MaterialTheme.colorScheme.onSurface
-                                )
-                            }
-                        }
-                    }
-
-                    // Segmented Toggle: [ Auto | Circle ] + Detection Badge
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 8.dp, vertical = 2.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween
-                    ) {
-                        ModeSegmentedToggle(
-                            mode = uiState.mode,
-                            onSelectMode = { viewModel.setMode(it) }
-                        )
-
-                        Spacer(modifier = Modifier.width(8.dp))
-
-                        Surface(
-                            shape = RoundedCornerShape(999.dp),
-                            color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.85f),
-                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.45f)),
-                            modifier = Modifier.testTag("smart_crop_detection_badge")
-                        ) {
-                            Row(
-                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(5.dp)
-                            ) {
-                                if (uiState.isLoading || uiState.isSnapping) {
-                                    CircularProgressIndicator(
-                                        modifier = Modifier.size(12.dp),
-                                        strokeWidth = 1.8.dp,
-                                        color = MaterialTheme.colorScheme.onPrimaryContainer
-                                    )
-                                } else {
-                                    Icon(
-                                        imageVector = if (uiState.mode == SmartCropMode.AUTO) {
-                                            Icons.Rounded.AutoAwesome
-                                        } else {
-                                            Icons.Rounded.Gesture
-                                        },
-                                        contentDescription = null,
-                                        tint = MaterialTheme.colorScheme.onPrimaryContainer,
-                                        modifier = Modifier.size(13.dp)
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 9.dp, vertical = 5.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(5.dp)
+                                ) {
+                                    if (uiState.isLoading || uiState.isAnalyzing) {
+                                        CircularProgressIndicator(
+                                            modifier = Modifier.size(12.dp),
+                                            strokeWidth = 1.8.dp,
+                                            color = MaterialTheme.colorScheme.onPrimaryContainer
+                                        )
+                                    } else {
+                                        Icon(
+                                            imageVector = Icons.Rounded.AutoAwesome,
+                                            contentDescription = null,
+                                            tint = MaterialTheme.colorScheme.onPrimaryContainer,
+                                            modifier = Modifier.size(13.dp)
+                                        )
+                                    }
+                                    Text(
+                                        text = uiState.engineLabel,
+                                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Medium),
+                                        color = MaterialTheme.colorScheme.onPrimaryContainer,
+                                        maxLines = 1
                                     )
                                 }
-                                Text(
-                                    text = uiState.badgeLabel,
-                                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Medium),
-                                    color = MaterialTheme.colorScheme.onPrimaryContainer,
-                                    maxLines = 1
+                            }
+
+                            IconButton(
+                                onClick = { viewModel.copyCropped() },
+                                enabled = !uiState.isLoading && !uiState.isExporting && uiState.sourceBitmap != null,
+                                modifier = Modifier.testTag("smart_crop_copy_button")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.ContentCopy,
+                                    contentDescription = "Copy cropped image",
+                                    tint = MaterialTheme.colorScheme.onSurface
+                                )
+                            }
+
+                            IconButton(
+                                onClick = { viewModel.shareCropped(onUriReady = ::launchShareSheet) },
+                                enabled = !uiState.isLoading && !uiState.isExporting && uiState.sourceBitmap != null,
+                                modifier = Modifier.testTag("smart_crop_share_button")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Share,
+                                    contentDescription = "Share cropped image",
+                                    tint = MaterialTheme.colorScheme.onSurface
                                 )
                             }
                         }
@@ -303,7 +275,7 @@ fun SmartCropScreen(
                 }
             }
 
-            // Interactive image + crop / lasso overlay
+            // Interactive Crop Canvas with Corner + Edge Handles
             BoxWithConstraints(
                 modifier = Modifier
                     .weight(1f)
@@ -330,7 +302,7 @@ fun SmartCropScreen(
                         ) {
                             CircularProgressIndicator(color = MaterialTheme.colorScheme.primary)
                             Text(
-                                text = "Analyzing subjects, text & layout…",
+                                text = "Preparing image for Smart Crop…",
                                 style = MaterialTheme.typography.bodyMedium,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
@@ -350,9 +322,9 @@ fun SmartCropScreen(
                         val imgLeft = (containerW - imgWidth) * 0.5f
                         val imgTop = (containerH - imgHeight) * 0.5f
 
-                        val handleHitRadiusPx = with(density) { 34.dp.toPx() }
+                        val cornerHitRadiusPx = with(density) { 30.dp.toPx() }
+                        val edgeHitRadiusPx = with(density) { 26.dp.toPx() }
                         val primaryColor = MaterialTheme.colorScheme.primary
-                        val glowColor = MaterialTheme.colorScheme.tertiary
 
                         Box(
                             modifier = Modifier
@@ -375,96 +347,88 @@ fun SmartCropScreen(
                                         val cRight = imgLeft + currentRect.right * imgWidth
                                         val cBottom = imgTop + currentRect.bottom * imgHeight
 
-                                        val corners = listOf(
-                                            CornerHandle.TOP_LEFT to Offset(cLeft, cTop),
-                                            CornerHandle.TOP_RIGHT to Offset(cRight, cTop),
-                                            CornerHandle.BOTTOM_LEFT to Offset(cLeft, cBottom),
-                                            CornerHandle.BOTTOM_RIGHT to Offset(cRight, cBottom)
-                                        )
-                                        val nearest = corners.minByOrNull { (_, pt) ->
-                                            hypot(startPos.x - pt.x, startPos.y - pt.y)
-                                        }
-                                        val hitHandle = nearest?.takeIf { (_, pt) ->
-                                            hypot(startPos.x - pt.x, startPos.y - pt.y) <= handleHitRadiusPx
-                                        }?.first
+                                        val hitHandle = hitTestCropHandle(
+                                            pos = startPos,
+                                            cLeft = cLeft,
+                                            cTop = cTop,
+                                            cRight = cRight,
+                                            cBottom = cBottom,
+                                            cornerHitPx = cornerHitRadiusPx,
+                                            edgeHitPx = edgeHitRadiusPx
+                                        ) ?: return@awaitEachGesture
 
-                                        if (hitHandle != null) {
-                                            // Dragging one of the 4 corner handles (works in BOTH Auto and Circle modes)
-                                            activeHandle = hitHandle
-                                            var working = currentRect
+                                        activeHandle = hitHandle
+                                        var working = currentRect
+                                        draggingRect = working
+                                        down.consume()
+
+                                        val minGap = CropRect.MIN_CROP_FRACTION
+                                        val startNormX = toNormX(startPos.x)
+                                        val startNormY = toNormY(startPos.y)
+                                        val initialBox = currentRect
+
+                                        while (true) {
+                                            val event = awaitPointerEvent()
+                                            val change = event.changes.firstOrNull { it.id == down.id }
+                                                ?: break
+                                            if (!change.pressed) {
+                                                change.consume()
+                                                break
+                                            }
+                                            val nx = toNormX(change.position.x)
+                                            val ny = toNormY(change.position.y)
+
+                                            working = when (hitHandle) {
+                                                CropDragHandle.TOP_LEFT -> working.copy(
+                                                    left = nx.coerceIn(0f, working.right - minGap),
+                                                    top = ny.coerceIn(0f, working.bottom - minGap)
+                                                )
+                                                CropDragHandle.TOP_RIGHT -> working.copy(
+                                                    right = nx.coerceIn(working.left + minGap, 1f),
+                                                    top = ny.coerceIn(0f, working.bottom - minGap)
+                                                )
+                                                CropDragHandle.BOTTOM_LEFT -> working.copy(
+                                                    left = nx.coerceIn(0f, working.right - minGap),
+                                                    bottom = ny.coerceIn(working.top + minGap, 1f)
+                                                )
+                                                CropDragHandle.BOTTOM_RIGHT -> working.copy(
+                                                    right = nx.coerceIn(working.left + minGap, 1f),
+                                                    bottom = ny.coerceIn(working.top + minGap, 1f)
+                                                )
+                                                CropDragHandle.TOP_EDGE -> working.copy(
+                                                    top = ny.coerceIn(0f, working.bottom - minGap)
+                                                )
+                                                CropDragHandle.BOTTOM_EDGE -> working.copy(
+                                                    bottom = ny.coerceIn(working.top + minGap, 1f)
+                                                )
+                                                CropDragHandle.LEFT_EDGE -> working.copy(
+                                                    left = nx.coerceIn(0f, working.right - minGap)
+                                                )
+                                                CropDragHandle.RIGHT_EDGE -> working.copy(
+                                                    right = nx.coerceIn(working.left + minGap, 1f)
+                                                )
+                                                CropDragHandle.MOVE_BOX -> {
+                                                    val w = initialBox.width
+                                                    val h = initialBox.height
+                                                    val dx = nx - startNormX
+                                                    val dy = ny - startNormY
+                                                    val newLeft = (initialBox.left + dx).coerceIn(0f, (1f - w).coerceAtLeast(0f))
+                                                    val newTop = (initialBox.top + dy).coerceIn(0f, (1f - h).coerceAtLeast(0f))
+                                                    CropRect(
+                                                        left = newLeft,
+                                                        top = newTop,
+                                                        right = (newLeft + w).coerceAtMost(1f),
+                                                        bottom = (newTop + h).coerceAtMost(1f)
+                                                    )
+                                                }
+                                            }
                                             draggingRect = working
-                                            down.consume()
-
-                                            while (true) {
-                                                val event = awaitPointerEvent()
-                                                val change = event.changes.firstOrNull { it.id == down.id }
-                                                    ?: break
-                                                if (!change.pressed) {
-                                                    change.consume()
-                                                    break
-                                                }
-                                                val nx = toNormX(change.position.x)
-                                                val ny = toNormY(change.position.y)
-                                                val minGap = 0.08f
-                                                working = when (hitHandle) {
-                                                    CornerHandle.TOP_LEFT -> working.copy(
-                                                        left = nx.coerceIn(0f, working.right - minGap),
-                                                        top = ny.coerceIn(0f, working.bottom - minGap)
-                                                    )
-                                                    CornerHandle.TOP_RIGHT -> working.copy(
-                                                        right = nx.coerceIn(working.left + minGap, 1f),
-                                                        top = ny.coerceIn(0f, working.bottom - minGap)
-                                                    )
-                                                    CornerHandle.BOTTOM_LEFT -> working.copy(
-                                                        left = nx.coerceIn(0f, working.right - minGap),
-                                                        bottom = ny.coerceIn(working.top + minGap, 1f)
-                                                    )
-                                                    CornerHandle.BOTTOM_RIGHT -> working.copy(
-                                                        right = nx.coerceIn(working.left + minGap, 1f),
-                                                        bottom = ny.coerceIn(working.top + minGap, 1f)
-                                                    )
-                                                }
-                                                draggingRect = working
-                                                change.consume()
-                                            }
-
-                                            viewModel.updateCropRectManually(working)
-                                            draggingRect = null
-                                            activeHandle = null
-                                        } else if (latestMode == SmartCropMode.CIRCLE) {
-                                            // Freehand Circle-to-Crop lasso gesture
-                                            val points = mutableListOf(toNormX(startPos.x) to toNormY(startPos.y))
-                                            activeStrokePoints = points.toList()
-                                            fadingStrokePoints = emptyList()
-                                            showFadingStroke = false
-                                            down.consume()
-
-                                            while (true) {
-                                                val event = awaitPointerEvent()
-                                                val change = event.changes.firstOrNull { it.id == down.id }
-                                                    ?: break
-                                                if (!change.pressed) {
-                                                    change.consume()
-                                                    break
-                                                }
-                                                val nx = toNormX(change.position.x)
-                                                val ny = toNormY(change.position.y)
-                                                val last = points.last()
-                                                if (hypot(nx - last.first, ny - last.second) >= 0.006f) {
-                                                    points.add(nx to ny)
-                                                    activeStrokePoints = points.toList()
-                                                }
-                                                change.consume()
-                                            }
-
-                                            val finishedPoints = points.toList()
-                                            activeStrokePoints = emptyList()
-                                            if (finishedPoints.size >= 4) {
-                                                fadingStrokePoints = finishedPoints
-                                                showFadingStroke = true
-                                                viewModel.onLassoCompleted(finishedPoints)
-                                            }
+                                            change.consume()
                                         }
+
+                                        viewModel.updateCropRectManually(working)
+                                        draggingRect = null
+                                        activeHandle = null
                                     }
                                 }
                         ) {
@@ -483,12 +447,10 @@ fun SmartCropScreen(
                                 val cropW = (cropR - cropL).coerceAtLeast(1f)
                                 val cropH = (cropB - cropT).coerceAtLeast(1f)
 
-                                // Dimmed scrim outside the active crop rectangle (within image bounds)
-                                val scrimColor = Color.Black.copy(alpha = 0.62f)
+                                val scrimColor = Color.Black.copy(alpha = 0.64f)
                                 val imgRight = imgLeft + imgWidth
                                 val imgBottom = imgTop + imgHeight
 
-                                // Top scrim
                                 if (cropT > imgTop) {
                                     drawRect(
                                         color = scrimColor,
@@ -496,7 +458,6 @@ fun SmartCropScreen(
                                         size = Size(imgWidth, (cropT - imgTop).coerceAtLeast(0f))
                                     )
                                 }
-                                // Bottom scrim
                                 if (cropB < imgBottom) {
                                     drawRect(
                                         color = scrimColor,
@@ -504,7 +465,6 @@ fun SmartCropScreen(
                                         size = Size(imgWidth, (imgBottom - cropB).coerceAtLeast(0f))
                                     )
                                 }
-                                // Left scrim
                                 if (cropL > imgLeft) {
                                     drawRect(
                                         color = scrimColor,
@@ -512,7 +472,6 @@ fun SmartCropScreen(
                                         size = Size((cropL - imgLeft).coerceAtLeast(0f), cropH)
                                     )
                                 }
-                                // Right scrim
                                 if (cropR < imgRight) {
                                     drawRect(
                                         color = scrimColor,
@@ -521,8 +480,8 @@ fun SmartCropScreen(
                                     )
                                 }
 
-                                // Rule-of-thirds subtle grid lines inside crop box
-                                val gridAlpha = if (activeHandle != null) 0.42f else 0.18f
+                                // Rule-of-thirds grid inside crop box
+                                val gridAlpha = if (activeHandle != null) 0.48f else 0.22f
                                 val gridColor = Color.White.copy(alpha = gridAlpha)
                                 for (i in 1..2) {
                                     val vx = cropL + cropW * (i / 3f)
@@ -533,107 +492,85 @@ fun SmartCropScreen(
 
                                 // Crisp outer crop border
                                 drawRect(
-                                    color = Color.White.copy(alpha = 0.95f),
+                                    color = Color.White.copy(alpha = 0.94f),
                                     topLeft = Offset(cropL, cropT),
                                     size = Size(cropW, cropH),
-                                    style = Stroke(width = 2.dp.toPx())
+                                    style = Stroke(width = 1.75.dp.toPx())
                                 )
 
-                                // Bold corner L-handles for effortless manual fine-tuning
-                                val armLen = min(22.dp.toPx(), min(cropW, cropH) * 0.28f)
-                                val handleStroke = 4.dp.toPx()
-                                val cornerColor = primaryColor
+                                // Corner L-brackets
+                                val armLen = min(22.dp.toPx(), min(cropW, cropH) * 0.26f)
+                                val cornerStroke = 4.dp.toPx()
 
-                                fun drawCornerBracket(x: Float, y: Float, dx: Float, dy: Float, active: Boolean) {
-                                    val color = if (active) Color.White else cornerColor
+                                fun drawCornerBracket(
+                                    x: Float,
+                                    y: Float,
+                                    dx: Float,
+                                    dy: Float,
+                                    active: Boolean
+                                ) {
+                                    val color = if (active) Color.White else primaryColor
                                     drawLine(
                                         color = color,
                                         start = Offset(x, y),
                                         end = Offset(x + dx * armLen, y),
-                                        strokeWidth = handleStroke,
+                                        strokeWidth = cornerStroke,
                                         cap = StrokeCap.Round
                                     )
                                     drawLine(
                                         color = color,
                                         start = Offset(x, y),
                                         end = Offset(x, y + dy * armLen),
-                                        strokeWidth = handleStroke,
+                                        strokeWidth = cornerStroke,
                                         cap = StrokeCap.Round
                                     )
                                     drawCircle(
-                                        color = color.copy(alpha = if (active) 0.35f else 0.2f),
-                                        radius = if (active) 14.dp.toPx() else 9.dp.toPx(),
+                                        color = color.copy(alpha = if (active) 0.35f else 0.18f),
+                                        radius = if (active) 13.dp.toPx() else 8.dp.toPx(),
                                         center = Offset(x, y)
                                     )
                                 }
 
-                                drawCornerBracket(cropL, cropT, 1f, 1f, activeHandle == CornerHandle.TOP_LEFT)
-                                drawCornerBracket(cropR, cropT, -1f, 1f, activeHandle == CornerHandle.TOP_RIGHT)
-                                drawCornerBracket(cropL, cropB, 1f, -1f, activeHandle == CornerHandle.BOTTOM_LEFT)
-                                drawCornerBracket(cropR, cropB, -1f, -1f, activeHandle == CornerHandle.BOTTOM_RIGHT)
+                                drawCornerBracket(cropL, cropT, 1f, 1f, activeHandle == CropDragHandle.TOP_LEFT)
+                                drawCornerBracket(cropR, cropT, -1f, 1f, activeHandle == CropDragHandle.TOP_RIGHT)
+                                drawCornerBracket(cropL, cropB, 1f, -1f, activeHandle == CropDragHandle.BOTTOM_LEFT)
+                                drawCornerBracket(cropR, cropB, -1f, -1f, activeHandle == CropDragHandle.BOTTOM_RIGHT)
 
-                                // Glowing freehand Circle-to-Crop stroke (active or smoothly fading after lift)
-                                val strokePoints = if (activeStrokePoints.size >= 2) {
-                                    activeStrokePoints
-                                } else if (fadingStrokePoints.size >= 2) {
-                                    fadingStrokePoints
-                                } else {
-                                    emptyList()
-                                }
-                                val strokeAlpha = if (activeStrokePoints.size >= 2) 1f else strokeFadeAlpha
+                                // Edge handles (pill bars centered on all 4 edges)
+                                val hEdgeLen = min(28.dp.toPx(), cropW * 0.34f)
+                                val vEdgeLen = min(28.dp.toPx(), cropH * 0.34f)
+                                val edgeThickness = 4.5.dp.toPx()
 
-                                if (strokePoints.size >= 2 && strokeAlpha > 0.02f) {
-                                    val path = Path()
-                                    val first = strokePoints.first()
-                                    path.moveTo(imgLeft + first.first * imgWidth, imgTop + first.second * imgHeight)
-                                    for (i in 1 until strokePoints.size) {
-                                        val prev = strokePoints[i - 1]
-                                        val curr = strokePoints[i]
-                                        val px = imgLeft + prev.first * imgWidth
-                                        val py = imgTop + prev.second * imgHeight
-                                        val cx = imgLeft + curr.first * imgWidth
-                                        val cy = imgTop + curr.second * imgHeight
-                                        path.quadraticTo(px, py, (px + cx) * 0.5f, (py + cy) * 0.5f)
-                                    }
-                                    val last = strokePoints.last()
-                                    path.lineTo(imgLeft + last.first * imgWidth, imgTop + last.second * imgHeight)
-
-                                    // Multi-layered glowing lasso stroke
-                                    drawPath(
-                                        path = path,
-                                        color = primaryColor.copy(alpha = 0.22f * strokeAlpha),
-                                        style = Stroke(
-                                            width = 20.dp.toPx(),
-                                            cap = StrokeCap.Round,
-                                            join = StrokeJoin.Round
-                                        )
-                                    )
-                                    drawPath(
-                                        path = path,
-                                        color = glowColor.copy(alpha = 0.45f * strokeAlpha),
-                                        style = Stroke(
-                                            width = 10.dp.toPx(),
-                                            cap = StrokeCap.Round,
-                                            join = StrokeJoin.Round
-                                        )
-                                    )
-                                    drawPath(
-                                        path = path,
-                                        color = Color.White.copy(alpha = 0.95f * strokeAlpha),
-                                        style = Stroke(
-                                            width = 3.5.dp.toPx(),
-                                            cap = StrokeCap.Round,
-                                            join = StrokeJoin.Round
-                                        )
+                                fun drawEdgePill(
+                                    cx: Float,
+                                    cy: Float,
+                                    horizontal: Boolean,
+                                    active: Boolean
+                                ) {
+                                    val w = if (horizontal) hEdgeLen else edgeThickness
+                                    val h = if (horizontal) edgeThickness else vEdgeLen
+                                    val color = if (active) primaryColor else Color.White.copy(alpha = 0.95f)
+                                    drawRoundRect(
+                                        color = color,
+                                        topLeft = Offset(cx - w * 0.5f, cy - h * 0.5f),
+                                        size = Size(w, h),
+                                        cornerRadius = CornerRadius(edgeThickness, edgeThickness)
                                     )
                                 }
+
+                                val midX = (cropL + cropR) * 0.5f
+                                val midY = (cropT + cropB) * 0.5f
+                                drawEdgePill(midX, cropT, horizontal = true, active = activeHandle == CropDragHandle.TOP_EDGE)
+                                drawEdgePill(midX, cropB, horizontal = true, active = activeHandle == CropDragHandle.BOTTOM_EDGE)
+                                drawEdgePill(cropL, midY, horizontal = false, active = activeHandle == CropDragHandle.LEFT_EDGE)
+                                drawEdgePill(cropR, midY, horizontal = false, active = activeHandle == CropDragHandle.RIGHT_EDGE)
                             }
                         }
                     }
                 }
             }
 
-            // Hint + Bottom Action Bar (Copy Cropped / Share / Save Copy)
+            // Bottom Panel: Crop Option Chips + Reset/Free + Size Info + Save Copy / Overwrite
             Surface(
                 color = MaterialTheme.colorScheme.surfaceContainerLow,
                 border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
@@ -645,9 +582,39 @@ fun SmartCropScreen(
                         .padding(horizontal = 14.dp, vertical = 12.dp),
                     verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
+                    // AI Crop Option Chips + Reset / Free Chip
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState())
+                            .testTag("smart_crop_options_row"),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        uiState.cropOptions.forEach { option ->
+                            val selected = uiState.selectedOptionId == option.id
+                            CropOptionChip(
+                                label = option.label,
+                                selected = selected,
+                                isAiIcon = true,
+                                onClick = { viewModel.selectCropOption(option) },
+                                testTag = "smart_crop_option_${option.id}"
+                            )
+                        }
+
+                        val isFullFrame = uiState.cropRect == CropRect.FULL && uiState.selectedOptionId == null
+                        CropOptionChip(
+                            label = "Reset / Free",
+                            selected = isFullFrame,
+                            isAiIcon = false,
+                            onClick = { viewModel.resetToFreeCrop() },
+                            testTag = "smart_crop_reset_free_chip"
+                        )
+                    }
+
                     val cropSizeText = uiState.sourceBitmap?.let { bmp ->
-                        val cw = ((displayRect.width) * bmp.width).toInt().coerceAtLeast(1)
-                        val ch = ((displayRect.height) * bmp.height).toInt().coerceAtLeast(1)
+                        val cw = (displayRect.width * bmp.width).toInt().coerceAtLeast(1)
+                        val ch = (displayRect.height * bmp.height).toInt().coerceAtLeast(1)
                         "${cw} × ${ch} px"
                     }.orEmpty()
 
@@ -657,13 +624,12 @@ fun SmartCropScreen(
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Text(
-                            text = if (uiState.mode == SmartCropMode.CIRCLE) {
-                                "Draw a rough circle anywhere, or drag corners to refine"
-                            } else {
-                                "Drag any corner handle to fine-tune the auto crop"
-                            },
+                            text = uiState.fallbackNote
+                                ?: "Drag corners or edges to fine-tune",
                             style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
                             modifier = Modifier.weight(1f)
                         )
                         if (cropSizeText.isNotEmpty()) {
@@ -678,46 +644,21 @@ fun SmartCropScreen(
 
                     Row(
                         modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
-                        FilledTonalButton(
-                            onClick = { viewModel.copyCropped() },
-                            enabled = !uiState.isLoading && !uiState.isExporting && uiState.sourceBitmap != null,
-                            shape = RoundedCornerShape(14.dp),
-                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 0.dp),
-                            modifier = Modifier
-                                .weight(1.15f)
-                                .height(48.dp)
-                                .testTag("smart_crop_copy_button")
-                        ) {
-                            Icon(
-                                imageVector = Icons.Rounded.ContentCopy,
-                                contentDescription = null,
-                                modifier = Modifier.size(17.dp)
-                            )
-                            Spacer(modifier = Modifier.width(5.dp))
-                            Text(
-                                text = "Copy Cropped",
-                                style = MaterialTheme.typography.labelMedium,
-                                maxLines = 1
-                            )
-                        }
-
                         Button(
-                            onClick = {
-                                viewModel.shareCropped(onUriReady = ::launchShareSheet)
-                            },
+                            onClick = { viewModel.saveCroppedCopy() },
                             enabled = !uiState.isLoading && !uiState.isExporting && uiState.sourceBitmap != null,
                             shape = RoundedCornerShape(14.dp),
                             colors = ButtonDefaults.buttonColors(
                                 containerColor = MaterialTheme.colorScheme.primary,
                                 contentColor = MaterialTheme.colorScheme.onPrimary
                             ),
-                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 0.dp),
+                            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 0.dp),
                             modifier = Modifier
-                                .weight(0.85f)
+                                .weight(1.15f)
                                 .height(48.dp)
-                                .testTag("smart_crop_share_button")
+                                .testTag("smart_crop_save_button")
                         ) {
                             if (uiState.isExporting) {
                                 CircularProgressIndicator(
@@ -727,40 +668,51 @@ fun SmartCropScreen(
                                 )
                             } else {
                                 Icon(
-                                    imageVector = Icons.Rounded.Share,
+                                    imageVector = Icons.Rounded.SaveAlt,
                                     contentDescription = null,
-                                    modifier = Modifier.size(17.dp)
+                                    modifier = Modifier.size(18.dp)
                                 )
                             }
-                            Spacer(modifier = Modifier.width(5.dp))
+                            Spacer(modifier = Modifier.width(6.dp))
                             Text(
-                                text = "Share",
-                                style = MaterialTheme.typography.labelMedium,
+                                text = "Save Copy",
+                                style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
                                 maxLines = 1
                             )
                         }
 
-                        OutlinedButton(
-                            onClick = { viewModel.saveCroppedCopy() },
-                            enabled = !uiState.isLoading && !uiState.isExporting && uiState.sourceBitmap != null,
-                            shape = RoundedCornerShape(14.dp),
-                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 0.dp),
-                            modifier = Modifier
-                                .weight(1f)
-                                .height(48.dp)
-                                .testTag("smart_crop_save_button")
-                        ) {
-                            Icon(
-                                imageVector = Icons.Rounded.SaveAlt,
-                                contentDescription = null,
-                                modifier = Modifier.size(17.dp)
-                            )
-                            Spacer(modifier = Modifier.width(5.dp))
-                            Text(
-                                text = "Save Copy",
-                                style = MaterialTheme.typography.labelMedium,
-                                maxLines = 1
-                            )
+                        if (!uiState.isLockedItem) {
+                            OutlinedButton(
+                                onClick = {
+                                    viewModel.requestOverwriteOriginal(
+                                        onNeedsWriteConsent = { intentSender ->
+                                            overwriteConsentLauncher.launch(
+                                                IntentSenderRequest.Builder(intentSender).build()
+                                            )
+                                        },
+                                        onOverwritten = { onNavigateBack() }
+                                    )
+                                },
+                                enabled = !uiState.isLoading && !uiState.isExporting && uiState.sourceBitmap != null,
+                                shape = RoundedCornerShape(14.dp),
+                                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 0.dp),
+                                modifier = Modifier
+                                    .weight(0.95f)
+                                    .height(48.dp)
+                                    .testTag("smart_crop_overwrite_button")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Save,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text(
+                                    text = "Overwrite",
+                                    style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
+                                    maxLines = 1
+                                )
+                            }
                         }
                     }
                 }
@@ -772,76 +724,114 @@ fun SmartCropScreen(
             modifier = Modifier
                 .align(Alignment.BottomCenter)
                 .navigationBarsPadding()
-                .padding(bottom = 106.dp, start = 16.dp, end = 16.dp)
+                .padding(bottom = 148.dp, start = 16.dp, end = 16.dp)
         )
     }
 }
 
 @Composable
-private fun ModeSegmentedToggle(
-    mode: SmartCropMode,
-    onSelectMode: (SmartCropMode) -> Unit
-) {
-    Surface(
-        shape = RoundedCornerShape(999.dp),
-        color = MaterialTheme.colorScheme.surfaceContainerHigh,
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
-    ) {
-        Row(
-            modifier = Modifier.padding(3.dp),
-            horizontalArrangement = Arrangement.spacedBy(2.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            SegmentPill(
-                label = "Auto",
-                icon = Icons.Rounded.AutoAwesome,
-                selected = mode == SmartCropMode.AUTO,
-                onClick = { onSelectMode(SmartCropMode.AUTO) },
-                testTag = "smart_crop_mode_auto"
-            )
-            SegmentPill(
-                label = "Circle",
-                icon = Icons.Rounded.Gesture,
-                selected = mode == SmartCropMode.CIRCLE,
-                onClick = { onSelectMode(SmartCropMode.CIRCLE) },
-                testTag = "smart_crop_mode_circle"
-            )
-        }
-    }
-}
-
-@Composable
-private fun SegmentPill(
+private fun CropOptionChip(
     label: String,
-    icon: androidx.compose.ui.graphics.vector.ImageVector,
     selected: Boolean,
+    isAiIcon: Boolean,
     onClick: () -> Unit,
     testTag: String
 ) {
     Surface(
         onClick = onClick,
         shape = RoundedCornerShape(999.dp),
-        color = if (selected) MaterialTheme.colorScheme.primary else Color.Transparent,
-        modifier = Modifier.testTag(testTag)
+        color = if (selected) {
+            MaterialTheme.colorScheme.primary
+        } else {
+            MaterialTheme.colorScheme.surfaceContainerHigh
+        },
+        border = BorderStroke(
+            width = 1.dp,
+            color = if (selected) {
+                MaterialTheme.colorScheme.primary
+            } else {
+                MaterialTheme.colorScheme.outlineVariant
+            }
+        ),
+        modifier = Modifier
+            .height(36.dp)
+            .testTag(testTag)
     ) {
         Row(
-            modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
+            modifier = Modifier.padding(horizontal = 12.dp, vertical = 0.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(5.dp)
         ) {
             Icon(
-                imageVector = icon,
+                imageVector = if (isAiIcon) Icons.Rounded.AutoAwesome else Icons.Rounded.CropFree,
                 contentDescription = null,
-                tint = if (selected) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.size(15.dp)
+                tint = if (selected) {
+                    MaterialTheme.colorScheme.onPrimary
+                } else {
+                    MaterialTheme.colorScheme.onSurfaceVariant
+                },
+                modifier = Modifier.size(14.dp)
             )
             Text(
                 text = label,
                 style = MaterialTheme.typography.labelMedium.copy(
+                    fontSize = 12.sp,
                     fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium
                 ),
-                color = if (selected) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant
+                color = if (selected) {
+                    MaterialTheme.colorScheme.onPrimary
+                } else {
+                    MaterialTheme.colorScheme.onSurface
+                },
+                maxLines = 1
             )
         }
     }
+}
+
+private fun hitTestCropHandle(
+    pos: Offset,
+    cLeft: Float,
+    cTop: Float,
+    cRight: Float,
+    cBottom: Float,
+    cornerHitPx: Float,
+    edgeHitPx: Float
+): CropDragHandle? {
+    // 1. Corners first
+    val corners = listOf(
+        CropDragHandle.TOP_LEFT to Offset(cLeft, cTop),
+        CropDragHandle.TOP_RIGHT to Offset(cRight, cTop),
+        CropDragHandle.BOTTOM_LEFT to Offset(cLeft, cBottom),
+        CropDragHandle.BOTTOM_RIGHT to Offset(cRight, cBottom)
+    )
+    val nearestCorner = corners.minByOrNull { (_, pt) -> hypot(pos.x - pt.x, pos.y - pt.y) }
+    if (nearestCorner != null && hypot(pos.x - nearestCorner.second.x, pos.y - nearestCorner.second.y) <= cornerHitPx) {
+        return nearestCorner.first
+    }
+
+    // 2. Edges along each segment
+    val withinX = pos.x in (cLeft - edgeHitPx)..(cRight + edgeHitPx)
+    val withinY = pos.y in (cTop - edgeHitPx)..(cBottom + edgeHitPx)
+    val edgeDistances = buildList {
+        if (withinX) {
+            add(CropDragHandle.TOP_EDGE to abs(pos.y - cTop))
+            add(CropDragHandle.BOTTOM_EDGE to abs(pos.y - cBottom))
+        }
+        if (withinY) {
+            add(CropDragHandle.LEFT_EDGE to abs(pos.x - cLeft))
+            add(CropDragHandle.RIGHT_EDGE to abs(pos.x - cRight))
+        }
+    }
+    val nearestEdge = edgeDistances.minByOrNull { it.second }
+    if (nearestEdge != null && nearestEdge.second <= edgeHitPx) {
+        return nearestEdge.first
+    }
+
+    // 3. Inside crop box -> move whole box
+    if (pos.x in cLeft..cRight && pos.y in cTop..cBottom) {
+        return CropDragHandle.MOVE_BOX
+    }
+
+    return null
 }

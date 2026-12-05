@@ -11,6 +11,7 @@ import kotlinx.coroutines.withContext
 import okhttp3.MediaType.Companion.toMediaTypeOrNull
 import okhttp3.MultipartBody
 import okhttp3.OkHttpClient
+import okhttp3.Protocol
 import okhttp3.Request
 import okhttp3.RequestBody
 import okio.BufferedSink
@@ -77,7 +78,17 @@ class LitterboxClient(
         )
 
         val totalBytes = payload.sizeBytes.coerceAtLeast(1L)
-        val mediaType = payload.mimeType.toMediaTypeOrNull() ?: "application/octet-stream".toMediaTypeOrNull()
+        val resolvedMimeType = MediaUploadSource.resolveActualMimeType(
+            explicitMime = payload.mimeType,
+            fileName = payload.displayName,
+            fallbackMime = "image/jpeg",
+            openInputStream = payload.openInputStream
+        )
+        val uploadFileName = MediaUploadSource.ensureExtensionMatchesMime(
+            fileName = payload.displayName,
+            mimeType = resolvedMimeType
+        )
+        val mediaType = resolvedMimeType.toMediaTypeOrNull() ?: "application/octet-stream".toMediaTypeOrNull()
         val fileBody = object : RequestBody() {
             override fun contentType() = mediaType
             override fun contentLength() = payload.sizeBytes
@@ -110,11 +121,12 @@ class LitterboxClient(
             .setType(MultipartBody.FORM)
             .addFormDataPart("reqtype", "fileupload")
             .addFormDataPart("time", DEFAULT_TIME_LIMIT)
-            .addFormDataPart("fileToUpload", payload.displayName, fileBody)
+            .addFormDataPart("fileToUpload", uploadFileName, fileBody)
             .build()
 
         val request = Request.Builder()
             .url(UPLOAD_URL)
+            .header("User-Agent", BROWSER_USER_AGENT)
             .post(multipartBody)
             .build()
 
@@ -162,9 +174,24 @@ class LitterboxClient(
     companion object {
         const val UPLOAD_URL = "https://litterbox.catbox.moe/resources/internals/api.php"
         const val DEFAULT_TIME_LIMIT = "72h"
+        const val BROWSER_USER_AGENT =
+            "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Mobile Safari/537.36"
         private const val STREAM_BUFFER_BYTES = 32 * 1024
 
         fun defaultOkHttpClient(): OkHttpClient = OkHttpClient.Builder()
+            .protocols(listOf(Protocol.HTTP_1_1))
+            .retryOnConnectionFailure(true)
+            .addInterceptor { chain ->
+                val req = chain.request()
+                val requestWithUa = if (req.header("User-Agent").isNullOrBlank()) {
+                    req.newBuilder()
+                        .header("User-Agent", BROWSER_USER_AGENT)
+                        .build()
+                } else {
+                    req
+                }
+                chain.proceed(requestWithUa)
+            }
             .connectTimeout(30, TimeUnit.SECONDS)
             .readTimeout(180, TimeUnit.SECONDS)
             .writeTimeout(300, TimeUnit.SECONDS)

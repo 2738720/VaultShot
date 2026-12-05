@@ -1,8 +1,11 @@
 package com.vaultshot.app
 
 import com.vaultshot.app.data.local.ScreenshotEntity
+import com.vaultshot.app.domain.share.GoFileClient
+import com.vaultshot.app.domain.share.LitterboxClient
 import com.vaultshot.app.domain.share.MediaUploadSource
 import com.vaultshot.app.domain.share.ResolvedShareBackend
+import com.vaultshot.app.domain.share.ResolvedUploadFile
 import com.vaultshot.app.domain.share.SelectionSensitivityResult
 import com.vaultshot.app.domain.share.SendCrypto
 import com.vaultshot.app.domain.share.SendVisEeClient
@@ -11,19 +14,36 @@ import com.vaultshot.app.domain.share.SensitivityDetector
 import com.vaultshot.app.domain.share.ShareExpiryOption
 import com.vaultshot.app.domain.share.ShareLinkManager
 import com.vaultshot.app.domain.share.SharingMode
+import com.vaultshot.app.domain.share.StorageToClient
+import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
 import kotlin.random.Random
+import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.longOrNull
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.MultipartBody
+import okhttp3.OkHttpClient
+import okhttp3.Protocol
+import okhttp3.Request
+import okhttp3.Response
+import okhttp3.ResponseBody.Companion.toResponseBody
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import org.robolectric.RuntimeEnvironment
+import org.robolectric.annotation.Config
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
 
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [36], application = android.app.Application::class)
 class ShareLinkFeatureTest {
 
     private fun entity(
@@ -267,9 +287,9 @@ class ShareLinkFeatureTest {
             )
         )
 
-        // 2. Non-sensitive with 7-day expiry and size <= 100 MB routes to tmpfile.link
+        // 2. Non-sensitive with 7-day expiry and size <= 100 MB routes to gofile.io
         assertEquals(
-            ResolvedShareBackend.TMPFILE_LINK,
+            ResolvedShareBackend.GOFILE_IO,
             ShareLinkManager.resolveBackend(
                 mode = SharingMode.AUTO,
                 sensitivity = normal,
@@ -289,9 +309,9 @@ class ShareLinkFeatureTest {
             )
         )
 
-        // 4. Non-sensitive with 25 MB < size <= 100 MB routes to tmpfile.link
+        // 4. Non-sensitive with 25 MB < size <= 100 MB routes to gofile.io
         assertEquals(
-            ResolvedShareBackend.TMPFILE_LINK,
+            ResolvedShareBackend.GOFILE_IO,
             ShareLinkManager.resolveBackend(
                 mode = SharingMode.AUTO,
                 sensitivity = normal,
@@ -329,11 +349,11 @@ class ShareLinkFeatureTest {
             )
         )
 
-        // Non-sensitive <= 25 MB Auto upload falls back storage.to -> tmpfile.link -> litterbox.catbox.moe
+        // Non-sensitive <= 25 MB Auto upload falls back storage.to -> gofile.io -> litterbox.catbox.moe
         assertEquals(
             listOf(
                 ResolvedShareBackend.STORAGE_TO,
-                ResolvedShareBackend.TMPFILE_LINK,
+                ResolvedShareBackend.GOFILE_IO,
                 ResolvedShareBackend.LITTERBOX
             ),
             ShareLinkManager.buildCandidateBackends(
@@ -344,10 +364,10 @@ class ShareLinkFeatureTest {
             )
         )
 
-        // Non-sensitive 60 MB Auto upload falls back tmpfile.link -> litterbox.catbox.moe
+        // Non-sensitive 60 MB Auto upload falls back gofile.io -> litterbox.catbox.moe
         assertEquals(
             listOf(
-                ResolvedShareBackend.TMPFILE_LINK,
+                ResolvedShareBackend.GOFILE_IO,
                 ResolvedShareBackend.LITTERBOX
             ),
             ShareLinkManager.buildCandidateBackends(
@@ -414,5 +434,134 @@ class ShareLinkFeatureTest {
     fun mediaUploadSource_zipFileNameFollowsYyyyMmDdFormat() {
         val zipName = MediaUploadSource.buildShareZipFileName()
         assertTrue(zipName.matches(Regex("""^VaultShot_Share_\d{8}\.zip$""")))
+    }
+
+    @Test
+    fun storageToClient_sendsActualMimeTypeOnMultipartFilePartInsteadOfOctetStream() = runBlocking {
+        val context = RuntimeEnvironment.getApplication()
+        val pngBytes = byteArrayOf(
+            0x89.toByte(), 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A,
+            0x00, 0x00, 0x00, 0x0D, 0x49, 0x48, 0x44, 0x52
+        )
+        var capturedRequest: Request? = null
+        var capturedPartContentType: String? = null
+
+        val testHttpClient = OkHttpClient.Builder()
+            .addInterceptor { chain ->
+                val req = chain.request()
+                capturedRequest = req
+                val multipart = req.body as? MultipartBody
+                val firstPart = multipart?.part(0)
+                capturedPartContentType = firstPart?.body?.contentType()?.toString()
+                Response.Builder()
+                    .request(req)
+                    .protocol(Protocol.HTTP_1_1)
+                    .code(200)
+                    .message("OK")
+                    .body("""{"url":"https://storage.to/abc123"}""".toResponseBody("application/json".toMediaType()))
+                    .build()
+            }
+            .build()
+
+        val client = StorageToClient(context = context, httpClient = testHttpClient)
+        val payload = ResolvedUploadFile(
+            displayName = "screenshot.png",
+            mimeType = "application/octet-stream",
+            sizeBytes = pngBytes.size.toLong(),
+            openInputStream = { ByteArrayInputStream(pngBytes) }
+        )
+
+        val result = client.uploadPayload(payload = payload, itemCount = 1) {}
+        assertEquals("https://storage.to/abc123", result.url)
+        assertNotNull(capturedRequest)
+        assertEquals("https://storage.to/api/sharex/upload", capturedRequest?.url?.toString())
+        assertEquals("image/png", capturedPartContentType)
+    }
+
+    @Test
+    fun litterboxClient_usesHttp11BrowserUserAgentAndRetryOnConnectionFailure() = runBlocking {
+        val defaultClient = LitterboxClient.defaultOkHttpClient()
+        assertEquals(listOf(Protocol.HTTP_1_1), defaultClient.protocols)
+        assertTrue(defaultClient.retryOnConnectionFailure)
+
+        val context = RuntimeEnvironment.getApplication()
+        var capturedUserAgent: String? = null
+        val testHttpClient = defaultClient.newBuilder()
+            .addInterceptor { chain ->
+                val req = chain.request()
+                capturedUserAgent = req.header("User-Agent")
+                Response.Builder()
+                    .request(req)
+                    .protocol(Protocol.HTTP_1_1)
+                    .code(200)
+                    .message("OK")
+                    .body("https://litter.catbox.moe/xyz987.mp4".toResponseBody("text/plain".toMediaType()))
+                    .build()
+            }
+            .build()
+
+        val client = LitterboxClient(context = context, httpClient = testHttpClient)
+        val payload = ResolvedUploadFile(
+            displayName = "clip.mp4",
+            mimeType = "video/mp4",
+            sizeBytes = 16L,
+            openInputStream = { ByteArrayInputStream(ByteArray(16)) }
+        )
+
+        val result = client.uploadPayload(payload = payload, itemCount = 1) {}
+        assertEquals("https://litter.catbox.moe/xyz987.mp4", result.url)
+        assertEquals(ResolvedShareBackend.LITTERBOX, result.backend)
+        assertNotNull(capturedUserAgent)
+        assertTrue(capturedUserAgent!!.contains("Mozilla/5.0"))
+        assertTrue(capturedUserAgent!!.contains("AppleWebKit/537.36"))
+    }
+
+    @Test
+    fun goFileClient_uploadsMultipartFileWithActualMimeTypeAndParsesDataDownloadPage() = runBlocking {
+        val context = RuntimeEnvironment.getApplication()
+        val jpegBytes = byteArrayOf(
+            0xFF.toByte(), 0xD8.toByte(), 0xFF.toByte(), 0xE0.toByte(),
+            0x00, 0x10, 0x4A, 0x46, 0x49, 0x46, 0x00, 0x01
+        )
+        var capturedUrl: String? = null
+        var capturedPartContentType: String? = null
+        var capturedContentDisposition: String? = null
+
+        val testHttpClient = GoFileClient.defaultOkHttpClient().newBuilder()
+            .addInterceptor { chain ->
+                val req = chain.request()
+                capturedUrl = req.url.toString()
+                val multipart = req.body as? MultipartBody
+                val firstPart = multipart?.part(0)
+                capturedPartContentType = firstPart?.body?.contentType()?.toString()
+                capturedContentDisposition = firstPart?.headers?.get("Content-Disposition")
+                Response.Builder()
+                    .request(req)
+                    .protocol(Protocol.HTTP_1_1)
+                    .code(200)
+                    .message("OK")
+                    .body(
+                        """{"status":"ok","data":{"downloadPage":"https://gofile.io/d/vShot77"}}"""
+                            .toResponseBody("application/json".toMediaType())
+                    )
+                    .build()
+            }
+            .build()
+
+        val client = GoFileClient(context = context, httpClient = testHttpClient)
+        val payload = ResolvedUploadFile(
+            displayName = "photo.jpg",
+            mimeType = "application/octet-stream",
+            sizeBytes = jpegBytes.size.toLong(),
+            openInputStream = { ByteArrayInputStream(jpegBytes) }
+        )
+
+        val result = client.uploadPayload(payload = payload, itemCount = 1) {}
+        assertEquals("https://upload.gofile.io/uploadfile", capturedUrl)
+        assertEquals("image/jpeg", capturedPartContentType)
+        assertTrue(capturedContentDisposition?.contains("""name="file"""") == true)
+        assertEquals("https://gofile.io/d/vShot77", result.url)
+        assertEquals(ResolvedShareBackend.GOFILE_IO, result.backend)
+        assertEquals("gofile.io", result.backend.hostName)
     }
 }

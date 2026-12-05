@@ -1,5 +1,6 @@
 package com.vaultshot.app.ui.viewmodel
 
+import android.content.Intent
 import android.content.IntentSender
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
@@ -16,7 +17,9 @@ import kotlinx.coroutines.launch
 data class TrashUiState(
     val trashedItems: List<ScreenshotEntity> = emptyList(),
     val isBusy: Boolean = false,
-    val snackbarMessage: String? = null
+    val snackbarMessage: String? = null,
+    val canManageMedia: Boolean = false,
+    val showManageMediaBanner: Boolean = false
 )
 
 class TrashViewModel(
@@ -25,29 +28,55 @@ class TrashViewModel(
 
     private val isBusy = MutableStateFlow(false)
     private val snackbarMessage = MutableStateFlow<String?>(null)
+    private val canManageMediaFlow = MutableStateFlow(repository.canManageMedia())
     private var pendingRestoreIds: List<Long> = emptyList()
     private var pendingDeleteIds: List<Long> = emptyList()
 
     init {
+        refresh()
+    }
+
+    fun refresh() {
+        canManageMediaFlow.value = repository.canManageMedia()
         viewModelScope.launch {
+            repository.syncTrashedMediaStoreItems()
             repository.purgeExpiredTrashIfNeeded()
+        }
+    }
+
+    fun refreshManageMediaState() {
+        canManageMediaFlow.value = repository.canManageMedia()
+        viewModelScope.launch {
+            repository.syncTrashedMediaStoreItems()
+        }
+    }
+
+    fun createManageMediaIntent(): Intent = repository.createManageMediaIntent()
+
+    fun dismissManageMediaBanner() {
+        viewModelScope.launch {
+            repository.dismissManageMediaBanner()
         }
     }
 
     val uiState: StateFlow<TrashUiState> = combine(
         repository.trashedScreenshots,
         isBusy,
-        snackbarMessage
-    ) { items, busy, message ->
+        snackbarMessage,
+        canManageMediaFlow,
+        repository.settings
+    ) { items, busy, message, canManage, settings ->
         TrashUiState(
             trashedItems = items,
             isBusy = busy,
-            snackbarMessage = message
+            snackbarMessage = message,
+            canManageMedia = canManage,
+            showManageMediaBanner = !canManage && !settings.dismissedManageMediaBanner
         )
     }.stateIn(
         scope = viewModelScope,
         started = SharingStarted.WhileSubscribed(5_000),
-        initialValue = TrashUiState()
+        initialValue = TrashUiState(canManageMedia = repository.canManageMedia())
     )
 
     fun restoreItem(

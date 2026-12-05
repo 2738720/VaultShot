@@ -28,9 +28,9 @@ enum class ResolvedShareBackend(
         isEncrypted = false,
         defaultExpiryLabel = "Expires in 3 days"
     ),
-    TMPFILE_LINK(
+    GOFILE_IO(
         displayName = "Extended Link",
-        hostName = "tmpfile.link",
+        hostName = "gofile.io",
         isEncrypted = false,
         defaultExpiryLabel = "Expires in 7 days"
     ),
@@ -39,7 +39,12 @@ enum class ResolvedShareBackend(
         hostName = "litterbox.catbox.moe",
         isEncrypted = false,
         defaultExpiryLabel = "Expires in 3 days"
-    )
+    );
+
+    companion object {
+        val GOFILE: ResolvedShareBackend = GOFILE_IO
+        val TMPFILE_LINK: ResolvedShareBackend = GOFILE_IO
+    }
 }
 
 enum class ShareExpiryOption(

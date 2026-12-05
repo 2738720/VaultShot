@@ -15,7 +15,7 @@ class ShareLinkManager(
     private val appContext = context.applicationContext
     private val sendVisEeClient = SendVisEeClient(appContext)
     private val storageToClient = StorageToClient(appContext, preferences)
-    private val tmpFileLinkClient = TmpFileLinkClient(appContext)
+    private val goFileClient = GoFileClient(appContext)
     private val litterboxClient = LitterboxClient(appContext)
 
     fun evaluateSensitivity(items: List<ScreenshotEntity>): SelectionSensitivityResult {
@@ -187,8 +187,8 @@ class ShareLinkManager(
                     itemCount = itemCount,
                     onProgress = onProgress
                 )
-            ResolvedShareBackend.TMPFILE_LINK ->
-                tmpFileLinkClient.uploadPayload(
+            ResolvedShareBackend.GOFILE_IO ->
+                goFileClient.uploadPayload(
                     payload = payload,
                     itemCount = itemCount,
                     onProgress = onProgress
@@ -204,21 +204,22 @@ class ShareLinkManager(
 
     companion object {
         const val MAX_STORAGE_TO_BYTES = 25L * 1024L * 1024L      // 25 MB
-        const val MAX_TMPFILE_BYTES = 100L * 1024L * 1024L        // 100 MB
+        const val MAX_GOFILE_BYTES = 100L * 1024L * 1024L         // 100 MB
+        const val MAX_TMPFILE_BYTES = MAX_GOFILE_BYTES            // 100 MB (legacy alias)
         const val MAX_LITTERBOX_BYTES = 1024L * 1024L * 1024L     // 1 GB
 
         private val UNENCRYPTED_FALLBACK_ORDER = listOf(
             ResolvedShareBackend.STORAGE_TO,
-            ResolvedShareBackend.TMPFILE_LINK,
+            ResolvedShareBackend.GOFILE_IO,
             ResolvedShareBackend.LITTERBOX
         )
 
         /**
          * Smart Auto routing in exact priority order:
          * 1. Sensitive item flagged by [SensitivityDetector] -> `send.vis.ee`
-         * 2. Selected expiry is 7 days and size <= 100 MB -> `tmpfile.link`
+         * 2. Selected expiry is 7 days and size <= 100 MB -> `gofile.io`
          * 3. Size <= 25 MB -> `storage.to`
-         * 4. Size <= 100 MB -> `tmpfile.link`
+         * 4. Size <= 100 MB -> `gofile.io`
          * 5. Else (up to 1 GB) -> `litterbox.catbox.moe`
          */
         fun resolveBackend(
@@ -231,19 +232,19 @@ class ShareLinkManager(
                 SharingMode.AUTO -> {
                     when {
                         sensitivity.isSensitive -> ResolvedShareBackend.SEND_VIS_EE
-                        expiry == ShareExpiryOption.SEVEN_DAYS && totalBytes <= MAX_TMPFILE_BYTES ->
-                            ResolvedShareBackend.TMPFILE_LINK
+                        expiry == ShareExpiryOption.SEVEN_DAYS && totalBytes <= MAX_GOFILE_BYTES ->
+                            ResolvedShareBackend.GOFILE_IO
                         totalBytes <= MAX_STORAGE_TO_BYTES ->
                             ResolvedShareBackend.STORAGE_TO
-                        totalBytes <= MAX_TMPFILE_BYTES ->
-                            ResolvedShareBackend.TMPFILE_LINK
+                        totalBytes <= MAX_GOFILE_BYTES ->
+                            ResolvedShareBackend.GOFILE_IO
                         else ->
                             ResolvedShareBackend.LITTERBOX
                     }
                 }
                 SharingMode.PRIVATE_ENCRYPTED -> ResolvedShareBackend.SEND_VIS_EE
                 SharingMode.QUICK_PREVIEW -> ResolvedShareBackend.STORAGE_TO
-                SharingMode.EXTENDED_LINK -> ResolvedShareBackend.TMPFILE_LINK
+                SharingMode.EXTENDED_LINK -> ResolvedShareBackend.GOFILE_IO
                 SharingMode.LARGE_FILES -> ResolvedShareBackend.LITTERBOX
             }
         }
@@ -253,7 +254,7 @@ class ShareLinkManager(
          * - Sensitive items on Auto NEVER fall back to an unencrypted host.
          * - Explicit (non-Auto) modes only attempt the explicitly chosen host.
          * - Non-sensitive Auto uploads start at the primary host and fall back along
-         *   `storage.to` -> `tmpfile.link` -> `litterbox.catbox.moe` for eligible file sizes.
+         *   `storage.to` -> `gofile.io` -> `litterbox.catbox.moe` for eligible file sizes.
          */
         fun buildCandidateBackends(
             mode: SharingMode,
@@ -281,7 +282,7 @@ class ShareLinkManager(
         fun isEligibleUnencryptedHost(backend: ResolvedShareBackend, totalBytes: Long): Boolean {
             return when (backend) {
                 ResolvedShareBackend.STORAGE_TO -> totalBytes <= MAX_STORAGE_TO_BYTES
-                ResolvedShareBackend.TMPFILE_LINK -> totalBytes <= MAX_TMPFILE_BYTES
+                ResolvedShareBackend.GOFILE_IO -> totalBytes <= MAX_GOFILE_BYTES
                 ResolvedShareBackend.LITTERBOX -> totalBytes <= MAX_LITTERBOX_BYTES
                 ResolvedShareBackend.SEND_VIS_EE -> false
             }
@@ -305,7 +306,7 @@ class ShareLinkManager(
             if (sensitivity.isSensitive) {
                 return "Sensitive info detected → Private Encrypted"
             }
-            if (expiry == ShareExpiryOption.SEVEN_DAYS && totalBytes <= MAX_TMPFILE_BYTES) {
+            if (expiry == ShareExpiryOption.SEVEN_DAYS && totalBytes <= MAX_GOFILE_BYTES) {
                 return "7-day expiry → Extended Link"
             }
 
@@ -319,7 +320,7 @@ class ShareLinkManager(
                     }
                     "$subject ($sizeLabel) → Quick Preview"
                 }
-                totalBytes <= MAX_TMPFILE_BYTES -> {
+                totalBytes <= MAX_GOFILE_BYTES -> {
                     val subject = when {
                         itemCount <= 1 && hasVideo -> "Video"
                         itemCount <= 1 -> "Photo"

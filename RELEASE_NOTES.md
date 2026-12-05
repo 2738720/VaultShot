@@ -1,3 +1,20 @@
+## What's New in VaultShot v2.5.0
+
+### New Features
+- **Multi-Provider Cloud Backup & Storage Saver:** Back up your library to **Google Drive** (restricted `drive.file` scope in a dedicated `VaultShot` folder), **S3-compatible storage** (Cloudflare R2, Backblaze B2, AWS S3, Wasabi, MinIO), **WebDAV** (Nextcloud, Synology, Koofr, pCloud), or a **Local/External Folder**. Includes scheduled auto-backup (Off, 6h, Daily, Weekly), Wi-Fi-only and charging-only toggles, and on-device **Storage Saver** compression to cut cloud usage by 50–70%.
+- **Smart Temporary Share Link:** Share photos, videos, or batches via short URL or QR code with a **4-provider Auto router** (`send.vis.ee` end-to-end encrypted, `storage.to`, `gofile.io`, and `litterbox.catbox.moe`). Automatically routes sensitive items (Lockbox, IDs, passwords, 2FA codes) to on-device E2EE sharing, with manual mode and expiry controls.
+- **Cleanup Tab (Smart Junk, Exact Duplicates & Swipe Clean):** Replaced legacy Expiring alerts with a dedicated Cleanup hub featuring high-precision local junk detection, SHA-256 byte-identical duplicate grouping, and a **Tinder-style Swipe Clean** review deck—protecting Favorites, Lockbox, camera photos, and People & Pets by default.
+- **Silent System Trash & Favorites:** Heart your favorite items with a dedicated Favorites filter chip, and delete non-Lockbox media cleanly to Android's 30-day Trash with Undo, Restore, and Empty Trash controls.
+- **Swipe Lock (Hand-Over Mode):** Lock the media viewer to the current photo or selection with a discreet lock indicator before handing your phone to someone, requiring biometric or PIN unlock to swipe away.
+- **Strip Location & Camera Info on Share:** Automatically removes GPS coordinates, camera model, and serial EXIF tags from shared photos across both Share Links and the system share sheet (configurable in Settings → Privacy).
+- **Universal AI Smart Crop & AI Auto-Editor:** Suggests smart, subject-aware framing crops and one-tap AI lighting/tone adjustments right from the editor and latest-media widget.
+- **Quick Folders & AI Analysis Picker:** Choose specific device folders for gallery monitoring and separately pick which folders receive Cloud AI indexing to keep indexing fast and focused.
+
+### Improvements & Fixes
+- **Optimized AI Indexing Prompts:** Compact prompt formatting and tighter output schemas cut per-batch token usage while producing cleaner dynamic categories and richer search keywords.
+- **UI/UX Polish & Codebase Cleanup:** Refined Material 3 surfaces, spacing, and Settings navigation; removed orphaned Expiring/Self-Destruct/Reminder code, unused screens/resources, and stale references.
+- **Package Migration & Privacy Documentation:** Completed migration to `com.vaultshot.app`, added `PRIVACY.md` for Google OAuth branding, and verified all Room database migrations cleanly upgrade from v2.4.2.
+
 ## What's New in VaultShot v2.4.0
 
 ### New Features

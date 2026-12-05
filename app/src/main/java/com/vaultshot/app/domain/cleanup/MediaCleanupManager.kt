@@ -1,12 +1,15 @@
 package com.vaultshot.app.domain.cleanup
 
+import android.content.ContentValues
 import android.content.Context
+import android.content.Intent
 import android.content.IntentSender
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.provider.MediaStore
 import android.provider.OpenableColumns
+import android.provider.Settings
 import com.vaultshot.app.data.local.ScreenshotEntity
 import java.io.File
 import kotlinx.coroutines.Dispatchers
@@ -21,6 +24,10 @@ data class BatchDeletePreparation(
 
 class MediaCleanupManager(private val context: Context) {
 
+    fun canManageMedia(): Boolean = Companion.canManageMedia(context)
+
+    fun createManageMediaIntent(): Intent = Companion.createManageMediaIntent(context)
+
     suspend fun resolveFileSizeBytes(item: ScreenshotEntity): Long = withContext(Dispatchers.IO) {
         if (item.fileSizeBytes > 0L) return@withContext item.fileSizeBytes
 
@@ -30,16 +37,18 @@ class MediaCleanupManager(private val context: Context) {
         }
 
         val queriedSize = runCatching {
-            context.contentResolver.query(
-                uri,
-                arrayOf(OpenableColumns.SIZE),
-                null,
-                null,
-                null
-            )?.use { cursor ->
-                if (cursor.moveToFirst()) {
-                    val idx = cursor.getColumnIndex(OpenableColumns.SIZE)
-                    if (idx >= 0 && !cursor.isNull(idx)) cursor.getLong(idx) else 0L
+            val cursor = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                val args = Bundle().apply {
+                    putInt(MediaStore.QUERY_ARG_MATCH_TRASHED, MediaStore.MATCH_INCLUDE)
+                }
+                context.contentResolver.query(uri, arrayOf(OpenableColumns.SIZE), args, null)
+            } else {
+                context.contentResolver.query(uri, arrayOf(OpenableColumns.SIZE), null, null, null)
+            }
+            cursor?.use { c ->
+                if (c.moveToFirst()) {
+                    val idx = c.getColumnIndex(OpenableColumns.SIZE)
+                    if (idx >= 0 && !c.isNull(idx)) c.getLong(idx) else 0L
                 } else {
                     0L
                 }
@@ -66,12 +75,27 @@ class MediaCleanupManager(private val context: Context) {
                 val existingMediaStoreUris = mutableListOf<Uri>()
                 val pendingIds = mutableListOf<Long>()
                 val directTrashIds = mutableListOf<Long>()
+                val hasManageMedia = canManageMedia()
 
                 candidates.forEach { item ->
                     val uri = Uri.parse(item.contentUri)
-                    if (isMediaStoreUri(uri) && mediaUriExists(uri, includeTrashed = false)) {
-                        existingMediaStoreUris.add(uri)
-                        pendingIds.add(item.id)
+                    if (isMediaStoreUri(uri)) {
+                        when (queryMediaStoreTrashState(uri)) {
+                            MediaStoreTrashState.ACTIVE -> {
+                                if (hasManageMedia && trySetMediaStoreTrashedSilently(uri, trashed = true)) {
+                                    directTrashIds.add(item.id)
+                                } else {
+                                    existingMediaStoreUris.add(uri)
+                                    pendingIds.add(item.id)
+                                }
+                            }
+                            MediaStoreTrashState.TRASHED -> {
+                                directTrashIds.add(item.id)
+                            }
+                            MediaStoreTrashState.MISSING -> {
+                                directTrashIds.add(item.id)
+                            }
+                        }
                     } else {
                         directTrashIds.add(item.id)
                     }
@@ -131,6 +155,7 @@ class MediaCleanupManager(private val context: Context) {
                 val pendingRestoreIds = mutableListOf<Long>()
                 val directRestoreIds = mutableListOf<Long>()
                 val missingIds = mutableListOf<Long>()
+                val hasManageMedia = canManageMedia()
 
                 candidates.forEach { item ->
                     val uri = Uri.parse(item.contentUri)
@@ -138,8 +163,12 @@ class MediaCleanupManager(private val context: Context) {
                         isMediaStoreUri(uri) -> {
                             when (queryMediaStoreTrashState(uri)) {
                                 MediaStoreTrashState.TRASHED -> {
-                                    trashedMediaStoreUris.add(uri)
-                                    pendingRestoreIds.add(item.id)
+                                    if (hasManageMedia && trySetMediaStoreTrashedSilently(uri, trashed = false)) {
+                                        directRestoreIds.add(item.id)
+                                    } else {
+                                        trashedMediaStoreUris.add(uri)
+                                        pendingRestoreIds.add(item.id)
+                                    }
                                 }
                                 MediaStoreTrashState.ACTIVE -> {
                                     directRestoreIds.add(item.id)
@@ -338,6 +367,24 @@ class MediaCleanupManager(private val context: Context) {
         }.getOrDefault(MediaStoreTrashState.MISSING)
     }
 
+    private fun trySetMediaStoreTrashedSilently(uri: Uri, trashed: Boolean): Boolean {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) return false
+        return runCatching {
+            val values = ContentValues().apply {
+                put(MediaStore.MediaColumns.IS_TRASHED, if (trashed) 1 else 0)
+            }
+            val updatedRows = if (!trashed) {
+                val extras = Bundle().apply {
+                    putInt(MediaStore.QUERY_ARG_MATCH_TRASHED, MediaStore.MATCH_INCLUDE)
+                }
+                context.contentResolver.update(uri, values, extras)
+            } else {
+                context.contentResolver.update(uri, values, null, null)
+            }
+            updatedRows > 0
+        }.getOrDefault(false)
+    }
+
     private fun mediaUriExists(uri: Uri, includeTrashed: Boolean = false): Boolean {
         return runCatching {
             val cursor = if (includeTrashed && Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
@@ -361,5 +408,27 @@ class MediaCleanupManager(private val context: Context) {
             }
             cursor?.use { it.moveToFirst() } ?: false
         }.getOrDefault(false)
+    }
+
+    companion object {
+        fun canManageMedia(context: Context): Boolean {
+            return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                runCatching { MediaStore.canManageMedia(context) }.getOrDefault(false)
+            } else {
+                false
+            }
+        }
+
+        fun createManageMediaIntent(context: Context): Intent {
+            return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                Intent(Settings.ACTION_REQUEST_MANAGE_MEDIA).apply {
+                    data = Uri.parse("package:${context.packageName}")
+                }
+            } else {
+                Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS).apply {
+                    data = Uri.parse("package:${context.packageName}")
+                }
+            }
+        }
     }
 }

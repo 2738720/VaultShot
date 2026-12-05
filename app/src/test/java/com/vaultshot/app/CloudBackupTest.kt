@@ -250,7 +250,8 @@ class CloudBackupTest {
         val migratedDb = Room.databaseBuilder(context, VaultShotDatabase::class.java, dbName)
             .addMigrations(
                 VaultShotDatabase.MIGRATION_16_17,
-                VaultShotDatabase.MIGRATION_17_18
+                VaultShotDatabase.MIGRATION_17_18,
+                VaultShotDatabase.MIGRATION_18_19
             )
             .allowMainThreadQueries()
             .build()

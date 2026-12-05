@@ -26,6 +26,20 @@ data class MediaScreenshotItem(
     val bucketId: String? = null
 )
 
+data class TrashedMediaStoreItem(
+    val contentUri: String,
+    val mediaStoreId: Long,
+    val displayName: String,
+    val capturedAtMillis: Long,
+    val trashedAtMillis: Long,
+    val width: Int,
+    val height: Int,
+    val isVideo: Boolean = false,
+    val durationMillis: Long? = null,
+    val fileSizeBytes: Long = 0L,
+    val bucketId: String? = null
+)
+
 data class DeviceMediaFolder(
     val bucketId: String,
     val displayName: String,
@@ -420,11 +434,157 @@ class MediaStoreScreenshotScanner(private val context: Context) {
     }
 
     /**
+     * Queries MediaStore for all currently trashed images and videos using
+     * [MediaStore.QUERY_ARG_MATCH_TRASHED] set to [MediaStore.MATCH_ONLY] so the Trash screen
+     * reliably displays all system-trashed media combined with Room metadata.
+     */
+    suspend fun queryTrashedMediaStoreItems(): List<TrashedMediaStoreItem> = withContext(Dispatchers.IO) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) {
+            return@withContext emptyList()
+        }
+        val results = mutableListOf<TrashedMediaStoreItem>()
+
+        fun scanTrashedCollection(isVideo: Boolean) {
+            val collection = if (isVideo) {
+                MediaStore.Video.Media.EXTERNAL_CONTENT_URI
+            } else {
+                MediaStore.Images.Media.EXTERNAL_CONTENT_URI
+            }
+            val projection = arrayOf(
+                MediaStore.MediaColumns._ID,
+                MediaStore.MediaColumns.DISPLAY_NAME,
+                MediaStore.MediaColumns.DATE_ADDED,
+                MediaStore.MediaColumns.DATE_MODIFIED,
+                MediaStore.MediaColumns.DATE_EXPIRES,
+                MediaStore.MediaColumns.WIDTH,
+                MediaStore.MediaColumns.HEIGHT,
+                MediaStore.MediaColumns.SIZE,
+                MediaStore.MediaColumns.BUCKET_ID,
+                MediaStore.MediaColumns.DURATION
+            )
+            val queryArgs = android.os.Bundle().apply {
+                putInt(MediaStore.QUERY_ARG_MATCH_TRASHED, MediaStore.MATCH_ONLY)
+                putString(
+                    android.content.ContentResolver.QUERY_ARG_SQL_SORT_ORDER,
+                    "${MediaStore.MediaColumns.DATE_MODIFIED} DESC"
+                )
+            }
+            runCatching {
+                context.contentResolver.query(
+                    collection,
+                    projection,
+                    queryArgs,
+                    null
+                )?.use { cursor ->
+                    val idCol = cursor.getColumnIndexOrThrow(MediaStore.MediaColumns._ID)
+                    val nameCol = cursor.getColumnIndex(MediaStore.MediaColumns.DISPLAY_NAME)
+                    val dateAddedCol = cursor.getColumnIndex(MediaStore.MediaColumns.DATE_ADDED)
+                    val dateModifiedCol = cursor.getColumnIndex(MediaStore.MediaColumns.DATE_MODIFIED)
+                    val dateExpiresCol = cursor.getColumnIndex(MediaStore.MediaColumns.DATE_EXPIRES)
+                    val widthCol = cursor.getColumnIndex(MediaStore.MediaColumns.WIDTH)
+                    val heightCol = cursor.getColumnIndex(MediaStore.MediaColumns.HEIGHT)
+                    val sizeCol = cursor.getColumnIndex(MediaStore.MediaColumns.SIZE)
+                    val bucketCol = cursor.getColumnIndex(MediaStore.MediaColumns.BUCKET_ID)
+                    val durationCol = cursor.getColumnIndex(MediaStore.MediaColumns.DURATION)
+
+                    while (cursor.moveToNext()) {
+                        val id = cursor.getLong(idCol)
+                        val uri = ContentUris.withAppendedId(collection, id).toString()
+                        val displayName = if (nameCol >= 0 && !cursor.isNull(nameCol)) {
+                            cursor.getString(nameCol)
+                        } else {
+                            null
+                        } ?: if (isVideo) "Video_$id.mp4" else "Photo_$id.jpg"
+
+                        val dateAddedSec = if (dateAddedCol >= 0 && !cursor.isNull(dateAddedCol)) {
+                            cursor.getLong(dateAddedCol)
+                        } else {
+                            0L
+                        }
+                        val capturedAtMillis = if (dateAddedSec > 0L) {
+                            dateAddedSec * 1000L
+                        } else {
+                            System.currentTimeMillis()
+                        }
+
+                        val dateModifiedSec = if (dateModifiedCol >= 0 && !cursor.isNull(dateModifiedCol)) {
+                            cursor.getLong(dateModifiedCol)
+                        } else {
+                            0L
+                        }
+                        val dateExpiresSec = if (dateExpiresCol >= 0 && !cursor.isNull(dateExpiresCol)) {
+                            cursor.getLong(dateExpiresCol)
+                        } else {
+                            0L
+                        }
+                        val retentionMillis = 30L * 86_400_000L
+                        val trashedAtMillis = when {
+                            dateExpiresSec > 0L -> (dateExpiresSec * 1000L - retentionMillis).coerceAtLeast(1L)
+                            dateModifiedSec > 0L -> dateModifiedSec * 1000L
+                            else -> System.currentTimeMillis()
+                        }
+
+                        val width = if (widthCol >= 0 && !cursor.isNull(widthCol)) {
+                            cursor.getInt(widthCol).takeIf { it > 0 } ?: 1080
+                        } else {
+                            1080
+                        }
+                        val height = if (heightCol >= 0 && !cursor.isNull(heightCol)) {
+                            cursor.getInt(heightCol).takeIf { it > 0 } ?: 1920
+                        } else {
+                            1920
+                        }
+                        val sizeBytes = if (sizeCol >= 0 && !cursor.isNull(sizeCol)) {
+                            cursor.getLong(sizeCol).coerceAtLeast(0L)
+                        } else {
+                            0L
+                        }
+                        val bucketId = if (bucketCol >= 0 && !cursor.isNull(bucketCol)) {
+                            cursor.getString(bucketCol)
+                        } else {
+                            null
+                        }
+                        val durationMillis = if (isVideo && durationCol >= 0 && !cursor.isNull(durationCol)) {
+                            cursor.getLong(durationCol).coerceAtLeast(0L)
+                        } else {
+                            null
+                        }
+
+                        results.add(
+                            TrashedMediaStoreItem(
+                                contentUri = uri,
+                                mediaStoreId = id,
+                                displayName = displayName,
+                                capturedAtMillis = capturedAtMillis,
+                                trashedAtMillis = trashedAtMillis,
+                                width = width,
+                                height = height,
+                                isVideo = isVideo,
+                                durationMillis = durationMillis,
+                                fileSizeBytes = sizeBytes,
+                                bucketId = bucketId
+                            )
+                        )
+                    }
+                }
+            }
+        }
+
+        if (hasImagePermission()) scanTrashedCollection(isVideo = false)
+        if (hasVideoPermission()) scanTrashedCollection(isVideo = true)
+        results.sortedByDescending { it.trashedAtMillis }
+    }
+
+    /**
      * Checks whether a single non-Lockbox media URI still points to an existing, readable file.
      * Returns `true` on SecurityException / missing permission so items are never falsely pruned
      * when permission is revoked.
      */
-    fun isMediaUriAccessible(uriString: String, isVideoHint: Boolean = false): Boolean {
+    fun isMediaUriAccessible(
+        uriString: String,
+        isVideoHint: Boolean = false,
+        includeTrashed: Boolean = false
+    ): Boolean {
         if (uriString.isBlank()) return false
         val parsed = runCatching { Uri.parse(uriString) }.getOrNull() ?: return false
         return when (parsed.scheme?.lowercase()) {
@@ -447,11 +607,19 @@ class MediaStoreScreenshotScanner(private val context: Context) {
                         arrayOf(MediaStore.MediaColumns._ID)
                     }
                     val existsInMediaStore = try {
-                        context.contentResolver.query(parsed, projection, null, null, null)?.use { cursor ->
-                            if (!cursor.moveToFirst()) return@use false
-                            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-                                val trashedCol = cursor.getColumnIndex(MediaStore.MediaColumns.IS_TRASHED)
-                                if (trashedCol >= 0 && !cursor.isNull(trashedCol) && cursor.getInt(trashedCol) != 0) {
+                        val cursor = if (includeTrashed && Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                            val args = android.os.Bundle().apply {
+                                putInt(MediaStore.QUERY_ARG_MATCH_TRASHED, MediaStore.MATCH_INCLUDE)
+                            }
+                            context.contentResolver.query(parsed, projection, args, null)
+                        } else {
+                            context.contentResolver.query(parsed, projection, null, null, null)
+                        }
+                        cursor?.use { c ->
+                            if (!c.moveToFirst()) return@use false
+                            if (!includeTrashed && Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                                val trashedCol = c.getColumnIndex(MediaStore.MediaColumns.IS_TRASHED)
+                                if (trashedCol >= 0 && !c.isNull(trashedCol) && c.getInt(trashedCol) != 0) {
                                     return@use false
                                 }
                             }

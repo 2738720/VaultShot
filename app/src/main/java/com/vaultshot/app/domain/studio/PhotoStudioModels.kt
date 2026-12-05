@@ -48,7 +48,8 @@ data class TuneAdjustments(
             abs(vignette) < 0.005f
 
     val needsPixelPass: Boolean
-        get() = abs(highlights) > 0.01f ||
+        get() = abs(contrast) > 0.01f ||
+            abs(highlights) > 0.01f ||
             abs(shadows) > 0.01f ||
             abs(vibrance) > 0.01f ||
             sharpness > 0.01f

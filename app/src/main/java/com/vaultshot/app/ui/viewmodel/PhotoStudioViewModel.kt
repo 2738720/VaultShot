@@ -13,6 +13,7 @@ import coil.imageLoader
 import com.vaultshot.app.data.local.ScreenshotEntity
 import com.vaultshot.app.data.repository.ScreenshotRepository
 import com.vaultshot.app.domain.redaction.RedactionRenderer
+import com.vaultshot.app.domain.studio.AiPhotoEditor
 import com.vaultshot.app.domain.studio.BgRemovalState
 import com.vaultshot.app.domain.studio.BgReplacementMode
 import com.vaultshot.app.domain.studio.CropAspectPreset
@@ -69,6 +70,8 @@ data class PhotoStudioUiState(
     val hasSubjectMask: Boolean = false,
     val isProcessingAi: Boolean = false,
     val processingLabel: String = "",
+    val aiEditSummary: String? = null,
+    val aiEngineLabel: String? = null,
     val isSaving: Boolean = false,
     val snackbarMessage: String? = null,
     val savedCopyId: Long? = null
@@ -225,6 +228,7 @@ class PhotoStudioViewModel(
 
     fun resetTune() {
         val current = _uiState.value.snapshot
+        _uiState.update { it.copy(aiEditSummary = null, aiEngineLabel = null) }
         if (current.tune.isIdentity) return
         commitSnapshot(current.copy(tune = TuneAdjustments()))
     }
@@ -234,15 +238,32 @@ class PhotoStudioViewModel(
         if (_uiState.value.isProcessingAi) return
 
         viewModelScope.launch {
+            val config = repository.currentCloudAiConfig()
+            val isOnline = withContext(Dispatchers.IO) { repository.isDeviceOnline() }
+            val loadingText = if (config.isConfigured && isOnline) {
+                "Vision AI colorist analyzing…"
+            } else {
+                "Analyzing histogram & color balance…"
+            }
             _uiState.update {
-                it.copy(isProcessingAi = true, processingLabel = "Analyzing histogram & color balance…")
+                it.copy(isProcessingAi = true, processingLabel = loadingText)
             }
             try {
-                val optimalTune = PhotoStudioProcessor.computeAutoEnhance(base)
+                val result = AiPhotoEditor.analyze(
+                    source = base,
+                    cloudAiClient = repository.getCloudAiClient(),
+                    cloudAiConfig = config,
+                    isOnline = isOnline
+                )
+                val optimalTune = result.toTuneAdjustments()
                 val next = _uiState.value.snapshot.copy(tune = optimalTune)
                 commitSnapshot(next)
                 _uiState.update {
-                    it.copy(snackbarMessage = "AI Auto-Enhance applied — fine-tune any slider anytime")
+                    it.copy(
+                        aiEditSummary = result.reason,
+                        aiEngineLabel = result.engineLabel,
+                        snackbarMessage = "${result.engineLabel}: ${result.reason}"
+                    )
                 }
             } catch (e: Exception) {
                 _uiState.update {
@@ -743,12 +764,13 @@ class PhotoStudioViewModel(
         if (_uiState.value.isSaving) return
 
         viewModelScope.launch {
-            _uiState.update { it.copy(isSaving = true, processingLabel = "Rendering & saving copy…") }
+            _uiState.update { it.copy(isSaving = true, processingLabel = "Rendering full-res copy…") }
+            val fullResBase = loadFullResBaseOrFallback(base)
             var finalBitmap: Bitmap? = null
             try {
                 val snap = _uiState.value.snapshot
                 finalBitmap = PhotoStudioProcessor.renderEditedBitmap(
-                    baseBitmap = base,
+                    baseBitmap = fullResBase,
                     snapshot = snap,
                     subjectMask = subjectMask,
                     includeCrop = true,
@@ -786,6 +808,9 @@ class PhotoStudioViewModel(
                     }
                 )
             } finally {
+                if (fullResBase !== base && !fullResBase.isRecycled) {
+                    fullResBase.recycle()
+                }
                 if (finalBitmap != null && !finalBitmap.isRecycled) {
                     finalBitmap.recycle()
                 }
@@ -805,13 +830,20 @@ class PhotoStudioViewModel(
         viewModelScope.launch {
             _uiState.update { it.copy(isSaving = true, processingLabel = "Preparing overwrite…") }
             val snap = _uiState.value.snapshot
-            val rendered = PhotoStudioProcessor.renderEditedBitmap(
-                baseBitmap = base,
-                snapshot = snap,
-                subjectMask = subjectMask,
-                includeCrop = true,
-                includeMarkup = true
-            )
+            val fullResBase = loadFullResBaseOrFallback(base)
+            val rendered = try {
+                PhotoStudioProcessor.renderEditedBitmap(
+                    baseBitmap = fullResBase,
+                    snapshot = snap,
+                    subjectMask = subjectMask,
+                    includeCrop = true,
+                    includeMarkup = true
+                )
+            } finally {
+                if (fullResBase !== base && !fullResBase.isRecycled) {
+                    fullResBase.recycle()
+                }
+            }
 
             val writeRequest = PhotoStudioExporter.createOverwriteWriteRequest(appContext, targetUri)
             if (writeRequest != null) {
@@ -822,6 +854,20 @@ class PhotoStudioViewModel(
             } else {
                 performOverwriteWithBitmap(rendered, onOverwritten)
             }
+        }
+    }
+
+    private suspend fun loadFullResBaseOrFallback(workingFallback: Bitmap): Bitmap {
+        val uri = _uiState.value.sourceUri
+        if (currentBaseRevisionId != 0 || uri.isBlank()) return workingFallback
+        return withContext(Dispatchers.IO) {
+            runCatching {
+                RedactionRenderer.loadNormalizedBitmap(
+                    context = appContext,
+                    contentUri = uri,
+                    maxDimension = FULL_RES_EXPORT_MAX_DIM
+                )
+            }.getOrNull() ?: workingFallback
         }
     }
 
@@ -949,6 +995,7 @@ class PhotoStudioViewModel(
     companion object {
         private const val TAG = "PhotoStudioViewModel"
         private const val WORKING_MAX_DIM = 2048
+        private const val FULL_RES_EXPORT_MAX_DIM = 4096
         private const val MAX_HISTORY_STEPS = 40
     }
 }

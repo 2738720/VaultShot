@@ -23,8 +23,6 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.AutoDelete
-import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.SaveAlt
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
@@ -55,7 +53,6 @@ import coil.compose.AsyncImage
 import coil.request.ImageRequest
 import com.vaultshot.app.data.local.CustomCollectionEntity
 import com.vaultshot.app.data.model.DynamicCategoryHelper
-import com.vaultshot.app.domain.cleanup.SelfDestructPreset
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
@@ -65,7 +62,7 @@ fun SaveSharedMediaSheet(
     isSaving: Boolean,
     customCollections: List<CustomCollectionEntity> = emptyList(),
     availableDynamicCategories: List<String> = emptyList(),
-    onSave: (categoryLabel: String?, collectionIds: Set<Long>, note: String, selfDestruct: SelfDestructPreset) -> Unit,
+    onSave: (categoryLabel: String?, collectionIds: Set<Long>, note: String) -> Unit,
     onDismiss: () -> Unit
 ) {
     val context = LocalContext.current
@@ -74,7 +71,6 @@ fun SaveSharedMediaSheet(
     var selectedCategoryLabel by remember { mutableStateOf<String?>(null) }
     var selectedCollectionIds by remember { mutableStateOf<Set<Long>>(emptySet()) }
     var noteDraft by remember(initialNote) { mutableStateOf(initialNote) }
-    var selectedSelfDestruct by remember { mutableStateOf(SelfDestructPreset.NEVER) }
 
     ModalBottomSheet(
         onDismissRequest = { if (!isSaving) onDismiss() },
@@ -229,53 +225,6 @@ fun SaveSharedMediaSheet(
                     .testTag("share_note_input")
             )
 
-            // Self-Destruct Timer presets
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)
-                ) {
-                    Icon(
-                        imageVector = Icons.Rounded.AutoDelete,
-                        contentDescription = null,
-                        tint = MaterialTheme.colorScheme.primary,
-                        modifier = Modifier.size(18.dp)
-                    )
-                    Text(
-                        text = "Self-Destruct Timer",
-                        style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
-                        color = MaterialTheme.colorScheme.onSurface
-                    )
-                }
-
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    SelfDestructPreset.entries.forEach { preset ->
-                        FilterChip(
-                            selected = selectedSelfDestruct == preset,
-                            onClick = { if (!isSaving) selectedSelfDestruct = preset },
-                            label = { Text(preset.label) },
-                            leadingIcon = if (selectedSelfDestruct == preset) {
-                                {
-                                    Icon(
-                                        imageVector = Icons.Rounded.CheckCircle,
-                                        contentDescription = null,
-                                        modifier = Modifier.size(16.dp)
-                                    )
-                                }
-                            } else {
-                                null
-                            },
-                            modifier = Modifier
-                                .weight(1f)
-                                .testTag("share_timer_${preset.name.lowercase()}")
-                        )
-                    }
-                }
-            }
-
             Spacer(modifier = Modifier.height(4.dp))
 
             // Actions
@@ -296,7 +245,7 @@ fun SaveSharedMediaSheet(
                 }
 
                 Button(
-                    onClick = { onSave(selectedCategoryLabel, selectedCollectionIds, noteDraft, selectedSelfDestruct) },
+                    onClick = { onSave(selectedCategoryLabel, selectedCollectionIds, noteDraft) },
                     enabled = !isSaving && uris.isNotEmpty(),
                     modifier = Modifier
                         .weight(0.6f)

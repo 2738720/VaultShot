@@ -90,6 +90,7 @@ data class VaultUiState(
     val matchedVideoTimestamps: Map<Long, Long> = emptyMap(),
     val peopleClusterProgress: PeopleClusterProgress = PeopleClusterProgress(),
     val unscannedPeopleCount: Int = 0,
+    val undoTrashIds: List<Long> = emptyList(),
     val snackbarMessage: String? = null
 ) {
     val isMultiSelectMode: Boolean
@@ -127,6 +128,7 @@ class VaultViewModel(
     private val brokenMediaIds = MutableStateFlow<Set<Long>>(emptySet())
     private val isDeletingSelection = MutableStateFlow(false)
     private val isExporting = MutableStateFlow(false)
+    private val undoTrashIds = MutableStateFlow<List<Long>>(emptyList())
     private val snackbarMessage = MutableStateFlow<String?>(null)
     private val _shareLinkState = MutableStateFlow<ShareLinkUiState>(ShareLinkUiState.Idle)
     val shareLinkState: StateFlow<ShareLinkUiState> = _shareLinkState.asStateFlow()
@@ -254,10 +256,18 @@ class VaultViewModel(
     private val refreshAndBrokenFlow = combine(
         isPullRefreshing,
         brokenMediaIds,
-        isAiExpandingSearch
-    ) { refreshing, broken, expanding ->
-        Triple(refreshing, broken, expanding)
+        isAiExpandingSearch,
+        undoTrashIds
+    ) { refreshing, broken, expanding, undoIds ->
+        RefreshAndBrokenBundle(refreshing, broken, expanding, undoIds)
     }
+
+    private data class RefreshAndBrokenBundle(
+        val isPullRefreshing: Boolean,
+        val brokenMediaIds: Set<Long>,
+        val isAiExpandingSearch: Boolean,
+        val undoTrashIds: List<Long>
+    )
 
     private val actionFlagsFlow = combine(
         selectedIds,
@@ -265,8 +275,17 @@ class VaultViewModel(
         isExporting,
         snackbarMessage,
         refreshAndBrokenFlow
-    ) { chosen, deleting, exporting, message, (refreshing, broken, expanding) ->
-        ActionFlags(chosen, deleting, exporting, message, refreshing, expanding, broken)
+    ) { chosen, deleting, exporting, message, bundle ->
+        ActionFlags(
+            selectedIds = chosen,
+            isDeleting = deleting,
+            isExporting = exporting,
+            snackbarMessage = message,
+            isPullRefreshing = bundle.isPullRefreshing,
+            isAiExpandingSearch = bundle.isAiExpandingSearch,
+            brokenMediaIds = bundle.brokenMediaIds,
+            undoTrashIds = bundle.undoTrashIds
+        )
     }
 
     private data class ActionFlags(
@@ -276,7 +295,8 @@ class VaultViewModel(
         val snackbarMessage: String?,
         val isPullRefreshing: Boolean,
         val isAiExpandingSearch: Boolean,
-        val brokenMediaIds: Set<Long>
+        val brokenMediaIds: Set<Long>,
+        val undoTrashIds: List<Long>
     )
 
     private data class PeopleBundle(
@@ -521,6 +541,7 @@ class VaultViewModel(
             matchedVideoTimestamps = matchedVideoTimestamps,
             peopleClusterProgress = peopleBundle.progress,
             unscannedPeopleCount = peopleBundle.unscannedCount,
+            undoTrashIds = flags.undoTrashIds,
             snackbarMessage = flags.snackbarMessage
         )
     }.stateIn(
@@ -789,6 +810,65 @@ class VaultViewModel(
         }
     }
 
+    fun renameCustomCategory(oldLabel: String, newLabel: String) {
+        val cleanOld = oldLabel.trim()
+        val cleanNew = newLabel.trim()
+        if (cleanOld.isEmpty() || cleanNew.isEmpty() || cleanOld.equals(cleanNew, ignoreCase = true)) return
+        viewModelScope.launch {
+            repository.renameCustomCategory(cleanOld, cleanNew)
+            if (selectedCategory.value.equals(cleanOld, ignoreCase = true)) {
+                selectedCategory.value = cleanNew
+            }
+            snackbarMessage.value = "Renamed \"$cleanOld\" to \"$cleanNew\""
+        }
+    }
+
+    fun deleteCustomCategory(label: String) {
+        val clean = label.trim()
+        if (clean.isEmpty()) return
+        viewModelScope.launch {
+            repository.deleteCustomCategory(clean)
+            if (selectedCategory.value.equals(clean, ignoreCase = true)) {
+                selectedCategory.value = null
+            }
+            snackbarMessage.value = "Deleted category \"$clean\""
+        }
+    }
+
+    fun renamePersonCluster(clusterId: Long, newName: String?) {
+        viewModelScope.launch {
+            val cleaned = newName?.trim()?.takeIf { it.isNotEmpty() }
+            repository.renamePersonCluster(clusterId, cleaned)
+            snackbarMessage.value = if (cleaned != null) "Named \"$cleaned\"" else "Name cleared"
+        }
+    }
+
+    fun mergePersonClusters(targetClusterId: Long, sourceClusterId: Long, sourceLabel: String) {
+        if (targetClusterId == sourceClusterId) return
+        viewModelScope.launch {
+            val merged = repository.mergePersonClusters(targetClusterId, sourceClusterId)
+            snackbarMessage.value = if (merged) {
+                "Merged \"$sourceLabel\""
+            } else {
+                "Could not merge groups"
+            }
+        }
+    }
+
+    fun setPersonClusterHidden(clusterId: Long, hidden: Boolean) {
+        viewModelScope.launch {
+            repository.setPersonClusterHidden(clusterId, hidden)
+            snackbarMessage.value = if (hidden) "Group hidden" else "Group restored"
+        }
+    }
+
+    fun deletePersonCluster(clusterId: Long) {
+        viewModelScope.launch {
+            val deleted = repository.deletePersonCluster(clusterId)
+            snackbarMessage.value = if (deleted) "Group deleted" else "Could not delete group"
+        }
+    }
+
     fun addSelectedItemsToCollection(collectionId: Long) {
         val ids = uiState.value.selectedIds
         if (ids.isEmpty()) return
@@ -982,7 +1062,7 @@ class VaultViewModel(
                     isDeletingSelection.value = false
                     clearSelection()
                     if (immediateIds.isNotEmpty()) {
-                        snackbarMessage.value = "Moved ${immediateIds.size} item${if (immediateIds.size == 1) "" else "s"} to Trash"
+                        undoTrashIds.value = immediateIds
                     }
                 }
             } catch (e: Exception) {
@@ -1001,7 +1081,7 @@ class VaultViewModel(
                 if (confirmed && ids.isNotEmpty()) {
                     repository.finalizeBatchTrash(ids)
                     clearSelection()
-                    snackbarMessage.value = "Moved ${ids.size} item${if (ids.size == 1) "" else "s"} to Trash"
+                    undoTrashIds.value = ids
                 } else if (!confirmed) {
                     snackbarMessage.value = "Move to Trash cancelled"
                 }
@@ -1009,6 +1089,35 @@ class VaultViewModel(
                 isDeletingSelection.value = false
             }
         }
+    }
+
+    fun undoLastTrash() {
+        val ids = undoTrashIds.value
+        if (ids.isEmpty()) return
+        undoTrashIds.value = emptyList()
+        viewModelScope.launch {
+            try {
+                val entities = repository.getScreenshotsByIds(ids)
+                if (entities.isNotEmpty()) {
+                    val prep = repository.prepareBatchRestoreFromTrash(entities)
+                    val immediateIds = (prep.legacyDeletedIds + prep.alreadyMissingIds).distinct()
+                    if (immediateIds.isNotEmpty()) {
+                        repository.finalizeBatchRestoreFromTrash(immediateIds)
+                    } else {
+                        repository.finalizeBatchRestoreFromTrash(ids)
+                    }
+                } else {
+                    repository.finalizeBatchRestoreFromTrash(ids)
+                }
+                snackbarMessage.value = "Restored ${ids.size} item${if (ids.size == 1) "" else "s"} from Trash"
+            } catch (e: Exception) {
+                snackbarMessage.value = "Could not undo trash: ${e.message ?: "error"}"
+            }
+        }
+    }
+
+    fun clearUndoTrash() {
+        undoTrashIds.value = emptyList()
     }
 
     fun showMessage(message: String) {

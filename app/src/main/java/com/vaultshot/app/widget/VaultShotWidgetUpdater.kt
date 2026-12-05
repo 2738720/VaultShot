@@ -13,7 +13,6 @@ object VaultShotWidgetUpdater {
 
     private val providerClasses = listOf(
         VaultShotSearchWidgetProvider::class.java,
-        ExpiringNextWidgetProvider::class.java,
         LatestMediaWidgetProvider::class.java
     )
 

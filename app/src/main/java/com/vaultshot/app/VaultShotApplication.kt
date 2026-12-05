@@ -19,7 +19,6 @@ import com.vaultshot.app.domain.worker.CloudAiIndexManager
 import com.vaultshot.app.domain.worker.CloudBackupManager
 import com.vaultshot.app.domain.worker.MediaIndexWorker
 import com.vaultshot.app.domain.worker.PeopleClusterWorker
-import com.vaultshot.app.domain.worker.ReminderScheduler
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -84,7 +83,6 @@ class VaultShotApplication : Application() {
     override fun onCreate() {
         super.onCreate()
         container = AppContainer(this, appScope)
-        ReminderScheduler.ensureChannel(this)
         MediaIndexWorker.ensureChannel(this)
         CloudAiIndexManager.ensureChannel(this)
         CloudBackupManager.ensureChannel(this)
@@ -122,9 +120,6 @@ class VaultShotApplication : Application() {
                 wifiOnly = settings.cloudBackupWifiOnly,
                 chargingOnly = settings.cloudBackupChargingOnly
             )
-            container.repository.purgeLegacyOnDeviceExpiringItemsIfNeeded()
-            container.repository.applyExpiredHandlingPolicy()
-            container.repository.pruneFalseHeuristicDeadlines()
             if (setupCompleted) {
                 container.repository.syncNewMediaInstant()
                 if (settings.peopleGroupingEnabled &&

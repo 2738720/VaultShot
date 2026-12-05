@@ -166,147 +166,51 @@ data class DuplicateGroup(
 }
 
 /**
- * Groups strict duplicates using:
- * 1. Exact file-size + SHA-256 content match (when provided), OR
- * 2. Valid 64-bit perceptual dHash with strict Hamming distance <= 4 bits and compatible aspect ratio.
+ * Groups strict 100% byte-for-byte identical duplicates using identical fileSizeBytes + full SHA-256 content digest.
+ * Perceptual / near-exact matching is intentionally disabled to guarantee zero false positives.
+ * Auto-keeps the oldest original in each duplicate set.
  */
 object DuplicateGroupFinder {
 
     fun findGroups(
         items: List<ScreenshotEntity>,
+        @Suppress("UNUSED_PARAMETER")
         maxHammingDistance: Int = PerceptualHasher.DEFAULT_MAX_HAMMING_DISTANCE,
         exactContentHashes: Map<Long, String> = emptyMap()
     ): List<DuplicateGroup> {
         val eligible = items.filter { item ->
-            !item.isLocked && !item.isArchived && (
-                PerceptualHasher.isValidPerceptualHash(item.perceptualHash) ||
-                    !exactContentHashes[item.id].isNullOrBlank()
-                )
+            !item.isLocked &&
+                !item.isArchived &&
+                !item.isTrashed &&
+                item.fileSizeBytes > 0L &&
+                !exactContentHashes[item.id].isNullOrBlank()
         }
         if (eligible.size < 2) return emptyList()
 
-        // Group images separately from videos so keyframes don't collide across media types
-        val result = mutableListOf<DuplicateGroup>()
-        eligible.groupBy { it.mediaType }.values.forEach { bucket ->
-            result += clusterBucket(bucket, maxHammingDistance, exactContentHashes)
+        val groupedBySizeAndSha = eligible.groupBy { item ->
+            val sha = exactContentHashes.getValue(item.id).trim().lowercase()
+            Triple(item.mediaType, item.fileSizeBytes, sha)
         }
+
+        val result = groupedBySizeAndSha.values
+            .filter { it.size >= 2 }
+            .map { groupItems ->
+                val orderedOldestFirst = groupItems.sortedWith(
+                    compareBy<ScreenshotEntity> { it.capturedAtMillis }
+                        .thenBy { it.id }
+                )
+                val oldestOriginal = orderedOldestFirst.first()
+                DuplicateGroup(
+                    id = "dup_${oldestOriginal.id}",
+                    items = orderedOldestFirst,
+                    bestItemId = oldestOriginal.id,
+                    isExactMatch = true
+                )
+            }
 
         return result.sortedWith(
             compareByDescending<DuplicateGroup> { it.reclaimableBytes }
                 .thenByDescending { it.items.size }
         )
-    }
-
-    private fun clusterBucket(
-        bucket: List<ScreenshotEntity>,
-        maxDistance: Int,
-        exactContentHashes: Map<Long, String>
-    ): List<DuplicateGroup> {
-        val n = bucket.size
-        if (n < 2) return emptyList()
-
-        val parent = IntArray(n) { it }
-        fun find(x: Int): Int {
-            var root = x
-            while (parent[root] != root) {
-                parent[root] = parent[parent[root]]
-                root = parent[root]
-            }
-            return root
-        }
-
-        fun union(a: Int, b: Int) {
-            val ra = find(a)
-            val rb = find(b)
-            if (ra != rb) parent[ra] = rb
-        }
-
-        val shaByIdx = Array<String?>(n) { exactContentHashes[bucket[it].id] }
-        val hashByIdx = Array<Long?>(n) {
-            val h = bucket[it].perceptualHash
-            if (PerceptualHasher.isValidPerceptualHash(h)) h else null
-        }
-
-        for (i in 0 until n) {
-            val itemI = bucket[i]
-            val shaI = shaByIdx[i]
-            val hashI = hashByIdx[i]
-            for (j in (i + 1) until n) {
-                val itemJ = bucket[j]
-                val shaJ = shaByIdx[j]
-                val exactMatch = !shaI.isNullOrBlank() &&
-                    shaI == shaJ &&
-                    itemI.fileSizeBytes > 0L &&
-                    itemI.fileSizeBytes == itemJ.fileSizeBytes
-
-                if (exactMatch) {
-                    union(i, j)
-                    continue
-                }
-
-                val hashJ = hashByIdx[j]
-                if (hashI != null && hashJ != null &&
-                    PerceptualHasher.hasCompatibleAspectRatio(itemI, itemJ) &&
-                    PerceptualHasher.hammingDistance(hashI, hashJ) <= maxDistance
-                ) {
-                    union(i, j)
-                }
-            }
-        }
-
-        val clusters = HashMap<Int, MutableList<ScreenshotEntity>>()
-        for (i in 0 until n) {
-            val root = find(i)
-            clusters.getOrPut(root) { mutableListOf() }.add(bucket[i])
-        }
-
-        return clusters.values
-            .filter { it.size >= 2 }
-            .mapNotNull { groupItems ->
-                // Best (Keep): highest resolution first, then newest capture date, then largest file
-                val best = groupItems.maxWith(
-                    compareBy<ScreenshotEntity> { it.width.toLong() * it.height.toLong() }
-                        .thenBy { it.capturedAtMillis }
-                        .thenBy { it.fileSizeBytes }
-                )
-
-                // Guard against transitive drift: every kept member must strictly match the anchor
-                val bestSha = exactContentHashes[best.id]
-                val bestHash = best.perceptualHash?.takeIf { PerceptualHasher.isValidPerceptualHash(it) }
-                val verifiedMembers = groupItems.filter { candidate ->
-                    if (candidate.id == best.id) return@filter true
-                    val candSha = exactContentHashes[candidate.id]
-                    val isExact = !bestSha.isNullOrBlank() &&
-                        bestSha == candSha &&
-                        best.fileSizeBytes > 0L &&
-                        best.fileSizeBytes == candidate.fileSizeBytes
-                    if (isExact) return@filter true
-                    val candHash = candidate.perceptualHash?.takeIf { PerceptualHasher.isValidPerceptualHash(it) }
-                    bestHash != null &&
-                        candHash != null &&
-                        PerceptualHasher.hasCompatibleAspectRatio(best, candidate) &&
-                        PerceptualHasher.hammingDistance(bestHash, candHash) <= maxDistance
-                }
-
-                if (verifiedMembers.size < 2) return@mapNotNull null
-
-                val ordered = listOf(best) + verifiedMembers
-                    .filter { it.id != best.id }
-                    .sortedWith(
-                        compareByDescending<ScreenshotEntity> { it.width.toLong() * it.height.toLong() }
-                            .thenByDescending { it.capturedAtMillis }
-                    )
-
-                val allExactSha = !bestSha.isNullOrBlank() &&
-                    ordered.all { exactContentHashes[it.id] == bestSha && it.fileSizeBytes == best.fileSizeBytes }
-                val allExactHash = bestHash != null && ordered.all { it.perceptualHash == bestHash }
-
-                DuplicateGroup(
-                    id = "dup_${best.id}",
-                    items = ordered,
-                    bestItemId = best.id,
-                    isExactMatch = allExactSha || allExactHash
-                )
-            }
     }
 }

@@ -1,35 +1,45 @@
 package com.vaultshot.app.ui.viewmodel
 
 import android.content.Context
+import android.content.IntentSender
 import android.graphics.Bitmap
 import android.net.Uri
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
+import coil.imageLoader
+import com.vaultshot.app.data.local.ScreenshotEntity
 import com.vaultshot.app.data.repository.ScreenshotRepository
 import com.vaultshot.app.domain.crop.CropRect
 import com.vaultshot.app.domain.crop.SmartCropAnalysis
-import com.vaultshot.app.domain.crop.SmartCropDetector
+import com.vaultshot.app.domain.crop.SmartCropEngine
 import com.vaultshot.app.domain.crop.SmartCropExporter
-import com.vaultshot.app.domain.crop.SmartCropMode
-import com.vaultshot.app.domain.ocr.MlKitOcrEngine
+import com.vaultshot.app.domain.crop.SmartCropOption
 import com.vaultshot.app.domain.redaction.RedactionRenderer
+import com.vaultshot.app.domain.studio.PhotoStudioExporter
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.firstOrNull
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 data class SmartCropUiState(
     val isLoading: Boolean = true,
+    val isAnalyzing: Boolean = true,
     val displayName: String = "",
+    val sourceUri: String = "",
+    val isLockedItem: Boolean = false,
     val sourceBitmap: Bitmap? = null,
     val analysis: SmartCropAnalysis? = null,
-    val mode: SmartCropMode = SmartCropMode.AUTO,
+    val cropOptions: List<SmartCropOption> = emptyList(),
+    val selectedOptionId: String? = null,
     val cropRect: CropRect = CropRect.FULL,
-    val badgeLabel: String = "Analyzing image…",
-    val isSnapping: Boolean = false,
+    val engineLabel: String = "Analyzing…",
+    val usedVisionAi: Boolean = false,
+    val fallbackNote: String? = null,
     val isExporting: Boolean = false,
     val errorMessage: String? = null,
     val snackbarMessage: String? = null
@@ -38,12 +48,14 @@ data class SmartCropUiState(
 class SmartCropViewModel(
     private val appContext: Context,
     private val screenshotId: Long,
-    private val repository: ScreenshotRepository,
-    private val ocrEngine: MlKitOcrEngine
+    private val repository: ScreenshotRepository
 ) : ViewModel() {
 
     private val _uiState = MutableStateFlow(SmartCropUiState())
     val uiState: StateFlow<SmartCropUiState> = _uiState.asStateFlow()
+
+    private var sourceEntity: ScreenshotEntity? = null
+    private var pendingOverwriteBitmap: Bitmap? = null
 
     init {
         loadAndAnalyze()
@@ -51,23 +63,39 @@ class SmartCropViewModel(
 
     private fun loadAndAnalyze() {
         viewModelScope.launch {
-            _uiState.update { it.copy(isLoading = true, errorMessage = null) }
+            _uiState.update {
+                it.copy(
+                    isLoading = true,
+                    isAnalyzing = true,
+                    errorMessage = null,
+                    engineLabel = "Loading…"
+                )
+            }
             val entity = repository.observeById(screenshotId).firstOrNull()
             if (entity == null) {
                 _uiState.update {
                     it.copy(
                         isLoading = false,
+                        isAnalyzing = false,
                         errorMessage = "Unable to find this item in VaultShot."
                     )
                 }
                 return@launch
             }
+            sourceEntity = entity
 
-            val bitmap = RedactionRenderer.loadNormalizedBitmap(appContext, entity.previewUri)
+            val bitmap = withContext(Dispatchers.IO) {
+                RedactionRenderer.loadNormalizedBitmap(
+                    context = appContext,
+                    contentUri = entity.effectiveMediaUri,
+                    maxDimension = PREVIEW_MAX_DIM
+                )
+            }
             if (bitmap == null) {
                 _uiState.update {
                     it.copy(
                         isLoading = false,
+                        isAnalyzing = false,
                         displayName = entity.displayName,
                         errorMessage = "Could not load image for Smart Crop."
                     )
@@ -75,177 +103,124 @@ class SmartCropViewModel(
                 return@launch
             }
 
-            // Show image immediately while on-device detection runs in background
-            _uiState.update {
-                it.copy(
-                    displayName = entity.displayName,
-                    sourceBitmap = bitmap,
-                    badgeLabel = "Detecting subjects & text…"
-                )
+            val config = repository.currentCloudAiConfig()
+            val isOnline = withContext(Dispatchers.IO) { repository.isDeviceOnline() }
+            val analyzingLabel = if (config.isConfigured && isOnline) {
+                "Vision AI analyzing…"
+            } else {
+                "Detecting subject…"
             }
 
-            val analysis = SmartCropDetector.analyze(
-                bitmap = bitmap,
-                ocrEngine = ocrEngine
-            )
-
+            // Show image immediately while Vision AI / ML Kit runs
             _uiState.update {
                 it.copy(
                     isLoading = false,
+                    isAnalyzing = true,
+                    displayName = entity.displayName,
+                    sourceUri = entity.effectiveMediaUri,
+                    isLockedItem = entity.isLocked,
+                    sourceBitmap = bitmap,
+                    engineLabel = analyzingLabel
+                )
+            }
+
+            val analysis = SmartCropEngine.analyze(
+                bitmap = bitmap,
+                cloudAiClient = repository.getCloudAiClient(),
+                cloudAiConfig = config,
+                isOnline = isOnline
+            )
+
+            val firstOption = analysis.options.firstOrNull()
+            _uiState.update {
+                it.copy(
+                    isAnalyzing = false,
                     analysis = analysis,
-                    mode = SmartCropMode.AUTO,
-                    cropRect = analysis.autoCropRect,
-                    badgeLabel = analysis.autoBadgeLabel
+                    cropOptions = analysis.options,
+                    selectedOptionId = firstOption?.id,
+                    cropRect = firstOption?.rect ?: CropRect.FULL,
+                    engineLabel = analysis.engineLabel,
+                    usedVisionAi = analysis.usedVisionAi,
+                    fallbackNote = analysis.fallbackNote
                 )
             }
         }
     }
 
-    fun setMode(mode: SmartCropMode) {
-        val current = _uiState.value
-        if (current.mode == mode) return
-        val analysis = current.analysis
-        if (mode == SmartCropMode.AUTO && analysis != null) {
-            _uiState.update {
-                it.copy(
-                    mode = SmartCropMode.AUTO,
-                    cropRect = analysis.autoCropRect,
-                    badgeLabel = analysis.autoBadgeLabel
-                )
-            }
-        } else {
-            _uiState.update {
-                it.copy(
-                    mode = SmartCropMode.CIRCLE,
-                    badgeLabel = "Circle anything to snap-crop"
-                )
-            }
-        }
-    }
-
-    fun onLassoCompleted(normalizedPoints: List<Pair<Float, Float>>) {
-        val current = _uiState.value
-        val analysis = current.analysis ?: return
-        val bitmap = current.sourceBitmap ?: return
-        if (normalizedPoints.size < 3) return
-
-        // Start animation from the rough stroke bounding box before snapping to detected elements
-        var minX = 1f
-        var minY = 1f
-        var maxX = 0f
-        var maxY = 0f
-        for ((x, y) in normalizedPoints) {
-            if (x < minX) minX = x
-            if (y < minY) minY = y
-            if (x > maxX) maxX = x
-            if (y > maxY) maxY = y
-        }
-        val roughRect = CropRect(minX, minY, maxX, maxY)
-            .clamped(CropRect.FULL)
-            .ensureMinSize(minSize = 0.08f, bounds = CropRect.FULL)
-
+    fun selectCropOption(option: SmartCropOption) {
         _uiState.update {
             it.copy(
-                cropRect = roughRect,
-                isSnapping = true,
-                badgeLabel = "Snapping crop…"
+                selectedOptionId = option.id,
+                cropRect = option.rect
             )
         }
+    }
 
-        viewModelScope.launch {
-            val result = SmartCropDetector.snapLassoToRect(
-                analysis = analysis,
-                bitmap = bitmap,
-                normalizedPoints = normalizedPoints
+    fun resetToFreeCrop() {
+        _uiState.update {
+            it.copy(
+                selectedOptionId = null,
+                cropRect = CropRect.FULL
             )
-            _uiState.update {
-                it.copy(
-                    cropRect = result.rect,
-                    badgeLabel = result.badgeLabel,
-                    isSnapping = false
-                )
-            }
         }
     }
 
     fun updateCropRectManually(rect: CropRect) {
-        val clamped = rect.clamped(CropRect.FULL).ensureMinSize(minSize = 0.08f, bounds = CropRect.FULL)
+        val clamped = rect
+            .clamped(CropRect.FULL)
+            .ensureMinSize(minSize = CropRect.MIN_CROP_FRACTION, bounds = CropRect.FULL)
         _uiState.update {
             it.copy(
-                cropRect = clamped,
-                badgeLabel = "Custom Crop"
+                selectedOptionId = null,
+                cropRect = clamped
             )
-        }
-    }
-
-    fun resetCrop() {
-        val current = _uiState.value
-        val analysis = current.analysis
-        if (current.mode == SmartCropMode.AUTO && analysis != null) {
-            val isAlreadyAuto = current.cropRect == analysis.autoCropRect
-            _uiState.update {
-                if (isAlreadyAuto) {
-                    it.copy(
-                        cropRect = CropRect.FULL,
-                        badgeLabel = "Full Frame"
-                    )
-                } else {
-                    it.copy(
-                        cropRect = analysis.autoCropRect,
-                        badgeLabel = analysis.autoBadgeLabel
-                    )
-                }
-            }
-        } else {
-            _uiState.update {
-                it.copy(
-                    cropRect = CropRect.FULL,
-                    badgeLabel = if (current.mode == SmartCropMode.CIRCLE) {
-                        "Circle anything to snap-crop"
-                    } else {
-                        "Full Frame"
-                    }
-                )
-            }
         }
     }
 
     fun copyCropped() {
         val current = _uiState.value
-        val bitmap = current.sourceBitmap ?: return
+        val previewBitmap = current.sourceBitmap ?: return
         if (current.isExporting) return
 
         viewModelScope.launch {
             _uiState.update { it.copy(isExporting = true) }
-            val ok = SmartCropExporter.copyCroppedToClipboard(
-                context = appContext,
-                source = bitmap,
-                rect = current.cropRect
-            )
-            _uiState.update {
-                it.copy(
-                    isExporting = false,
-                    snackbarMessage = if (ok) {
-                        "Cropped image copied to clipboard"
-                    } else {
-                        "Unable to copy cropped image"
-                    }
+            val highRes = loadHighResSourceOrFallback(previewBitmap)
+            try {
+                val ok = SmartCropExporter.copyCroppedToClipboard(
+                    context = appContext,
+                    source = highRes,
+                    rect = current.cropRect
                 )
+                _uiState.update {
+                    it.copy(
+                        isExporting = false,
+                        snackbarMessage = if (ok) {
+                            "Cropped image copied to clipboard"
+                        } else {
+                            "Unable to copy cropped image"
+                        }
+                    )
+                }
+            } finally {
+                if (highRes !== previewBitmap && !highRes.isRecycled) {
+                    highRes.recycle()
+                }
             }
         }
     }
 
     fun shareCropped(onUriReady: (Uri) -> Unit) {
         val current = _uiState.value
-        val bitmap = current.sourceBitmap ?: return
+        val previewBitmap = current.sourceBitmap ?: return
         if (current.isExporting) return
 
         viewModelScope.launch {
             _uiState.update { it.copy(isExporting = true) }
+            val highRes = loadHighResSourceOrFallback(previewBitmap)
             try {
                 val uri = SmartCropExporter.exportToShareCacheUri(
                     context = appContext,
-                    source = bitmap,
+                    source = highRes,
                     rect = current.cropRect
                 )
                 onUriReady(uri)
@@ -254,6 +229,9 @@ class SmartCropViewModel(
                     it.copy(snackbarMessage = "Failed to prepare cropped share: ${e.message ?: "error"}")
                 }
             } finally {
+                if (highRes !== previewBitmap && !highRes.isRecycled) {
+                    highRes.recycle()
+                }
                 _uiState.update { it.copy(isExporting = false) }
             }
         }
@@ -261,27 +239,144 @@ class SmartCropViewModel(
 
     fun saveCroppedCopy() {
         val current = _uiState.value
-        val bitmap = current.sourceBitmap ?: return
+        val previewBitmap = current.sourceBitmap ?: return
         if (current.isExporting) return
 
         viewModelScope.launch {
             _uiState.update { it.copy(isExporting = true) }
-            val savedUri = SmartCropExporter.saveCroppedCopyToGallery(
-                context = appContext,
-                source = bitmap,
-                rect = current.cropRect,
-                originalDisplayName = current.displayName
-            )
-            _uiState.update {
-                it.copy(
-                    isExporting = false,
-                    snackbarMessage = if (savedUri != null) {
-                        "Saved cropped copy to Pictures/VaultShot"
-                    } else {
-                        "Could not save cropped copy"
-                    }
+            val highRes = loadHighResSourceOrFallback(previewBitmap)
+            try {
+                val saved = SmartCropExporter.saveCroppedCopyToGallery(
+                    context = appContext,
+                    source = highRes,
+                    rect = current.cropRect,
+                    originalDisplayName = current.displayName
                 )
+                if (saved != null) {
+                    repository.indexEditedMediaCopy(
+                        savedUri = saved.uri,
+                        displayName = saved.displayName,
+                        width = saved.width,
+                        height = saved.height,
+                        fileSizeBytes = saved.fileSizeBytes,
+                        sourceItem = sourceEntity
+                    )
+                    _uiState.update {
+                        it.copy(
+                            isExporting = false,
+                            snackbarMessage = "Saved cropped copy to Pictures/VaultShot"
+                        )
+                    }
+                } else {
+                    _uiState.update {
+                        it.copy(
+                            isExporting = false,
+                            snackbarMessage = "Could not save cropped copy"
+                        )
+                    }
+                }
+            } finally {
+                if (highRes !== previewBitmap && !highRes.isRecycled) {
+                    highRes.recycle()
+                }
             }
+        }
+    }
+
+    fun requestOverwriteOriginal(
+        onNeedsWriteConsent: (IntentSender) -> Unit,
+        onOverwritten: () -> Unit
+    ) {
+        val current = _uiState.value
+        val previewBitmap = current.sourceBitmap ?: return
+        val targetUri = current.sourceUri
+        if (targetUri.isBlank() || current.isExporting || current.isLockedItem) return
+
+        viewModelScope.launch {
+            _uiState.update { it.copy(isExporting = true) }
+            val highRes = loadHighResSourceOrFallback(previewBitmap)
+            val cropped = try {
+                withContext(Dispatchers.Default) {
+                    SmartCropExporter.cropBitmap(highRes, current.cropRect)
+                }
+            } finally {
+                if (highRes !== previewBitmap && !highRes.isRecycled) {
+                    highRes.recycle()
+                }
+            }
+
+            val writeRequest = PhotoStudioExporter.createOverwriteWriteRequest(appContext, targetUri)
+            if (writeRequest != null) {
+                pendingOverwriteBitmap?.let { if (!it.isRecycled) it.recycle() }
+                pendingOverwriteBitmap = cropped
+                _uiState.update { it.copy(isExporting = false) }
+                onNeedsWriteConsent(writeRequest)
+            } else {
+                performOverwriteWithBitmap(cropped, onOverwritten)
+            }
+        }
+    }
+
+    fun onOverwriteConsentResult(granted: Boolean, onOverwritten: () -> Unit) {
+        val bitmap = pendingOverwriteBitmap
+        pendingOverwriteBitmap = null
+        if (!granted || bitmap == null) {
+            if (bitmap != null && !bitmap.isRecycled) bitmap.recycle()
+            _uiState.update { it.copy(snackbarMessage = "Overwrite cancelled") }
+            return
+        }
+        viewModelScope.launch {
+            _uiState.update { it.copy(isExporting = true) }
+            performOverwriteWithBitmap(bitmap, onOverwritten)
+        }
+    }
+
+    private suspend fun performOverwriteWithBitmap(bitmap: Bitmap, onOverwritten: () -> Unit) {
+        val targetUri = _uiState.value.sourceUri
+        try {
+            val result = PhotoStudioExporter.overwriteOriginal(
+                context = appContext,
+                targetUriString = targetUri,
+                bitmap = bitmap,
+                usePng = false
+            )
+            result.fold(
+                onSuccess = { sizeBytes ->
+                    runCatching { appContext.imageLoader.memoryCache?.clear() }
+                    sourceEntity?.let { entity ->
+                        repository.refreshOverwrittenMedia(
+                            item = entity,
+                            width = bitmap.width,
+                            height = bitmap.height,
+                            fileSizeBytes = sizeBytes
+                        )
+                    }
+                    _uiState.update { it.copy(snackbarMessage = "Original photo overwritten") }
+                    onOverwritten()
+                },
+                onFailure = { err ->
+                    _uiState.update {
+                        it.copy(snackbarMessage = "Overwrite failed: ${err.message ?: "Save Copy instead"}")
+                    }
+                }
+            )
+        } finally {
+            if (!bitmap.isRecycled) bitmap.recycle()
+            _uiState.update { it.copy(isExporting = false) }
+        }
+    }
+
+    private suspend fun loadHighResSourceOrFallback(previewBitmap: Bitmap): Bitmap {
+        val uri = _uiState.value.sourceUri
+        if (uri.isBlank()) return previewBitmap
+        return withContext(Dispatchers.IO) {
+            runCatching {
+                RedactionRenderer.loadNormalizedBitmap(
+                    context = appContext,
+                    contentUri = uri,
+                    maxDimension = EXPORT_MAX_DIM
+                )
+            }.getOrNull() ?: previewBitmap
         }
     }
 
@@ -289,15 +384,26 @@ class SmartCropViewModel(
         _uiState.update { it.copy(snackbarMessage = null) }
     }
 
+    override fun onCleared() {
+        super.onCleared()
+        pendingOverwriteBitmap?.let { if (!it.isRecycled) it.recycle() }
+        pendingOverwriteBitmap = null
+        _uiState.value.sourceBitmap?.let { if (!it.isRecycled) it.recycle() }
+    }
+
     class Factory(
         private val appContext: Context,
         private val screenshotId: Long,
-        private val repository: ScreenshotRepository,
-        private val ocrEngine: MlKitOcrEngine
+        private val repository: ScreenshotRepository
     ) : ViewModelProvider.Factory {
         @Suppress("UNCHECKED_CAST")
         override fun <T : ViewModel> create(modelClass: Class<T>): T {
-            return SmartCropViewModel(appContext, screenshotId, repository, ocrEngine) as T
+            return SmartCropViewModel(appContext, screenshotId, repository) as T
         }
+    }
+
+    companion object {
+        private const val PREVIEW_MAX_DIM = 2048
+        private const val EXPORT_MAX_DIM = 4096
     }
 }

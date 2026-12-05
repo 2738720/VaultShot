@@ -18,7 +18,7 @@ import androidx.sqlite.db.SupportSQLiteDatabase
         ExcludedClusterMediaEntity::class,
         VideoMomentEntity::class
     ],
-    version = 18,
+    version = 19,
     exportSchema = false
 )
 abstract class VaultShotDatabase : RoomDatabase() {
@@ -312,6 +312,12 @@ abstract class VaultShotDatabase : RoomDatabase() {
             }
         }
 
+        internal val MIGRATION_18_19 = object : Migration(18, 19) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE screenshots ADD COLUMN lockbox_prompt_dismissed INTEGER NOT NULL DEFAULT 0")
+            }
+        }
+
         @Volatile
         private var INSTANCE: VaultShotDatabase? = null
 
@@ -338,7 +344,8 @@ abstract class VaultShotDatabase : RoomDatabase() {
                         MIGRATION_14_15,
                         MIGRATION_15_16,
                         MIGRATION_16_17,
-                        MIGRATION_17_18
+                        MIGRATION_17_18,
+                        MIGRATION_18_19
                     )
                     .fallbackToDestructiveMigration(dropAllTables = true)
                     .build()

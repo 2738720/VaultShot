@@ -30,7 +30,6 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.Send
 import androidx.compose.material.icons.rounded.AutoAwesome
-import androidx.compose.material.icons.rounded.AutoDelete
 import androidx.compose.material.icons.rounded.Call
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.ContentCopy
@@ -42,7 +41,6 @@ import androidx.compose.material.icons.rounded.LocalParking
 import androidx.compose.material.icons.rounded.LocalShipping
 import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.Map
-import androidx.compose.material.icons.rounded.NotificationsActive
 import androidx.compose.material.icons.rounded.OpenInNew
 import androidx.compose.material.icons.rounded.Password
 import androidx.compose.material3.AssistChip
@@ -60,7 +58,6 @@ import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
-import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
@@ -96,8 +93,6 @@ import com.vaultshot.app.data.model.QuickActionType
 import com.vaultshot.app.data.repository.ScreenshotRepository
 import com.vaultshot.app.domain.ai.AskImageMessage
 import com.vaultshot.app.domain.ai.AskImagePromptBuilder
-import com.vaultshot.app.domain.cleanup.ItemLifespan
-import com.vaultshot.app.domain.cleanup.SelfDestructPreset
 import com.vaultshot.app.ui.theme.JetBrainsMonoFontFamily
 import com.vaultshot.app.ui.util.DateFormatters
 import kotlinx.coroutines.delay
@@ -136,8 +131,6 @@ fun DetailInfoSheet(
     onGenerateWithAi: () -> Unit,
     onEditSummary: () -> Unit,
     onUpdateUserNote: (String) -> Unit,
-    onSetSelfDestruct: (SelfDestructPreset) -> Unit,
-    onToggleReminder: (Boolean) -> Unit,
     onQuickAction: (QuickAction) -> Unit,
     onExtractAndCopyText: () -> Unit,
     onCopyAllOcr: () -> Unit,
@@ -764,168 +757,6 @@ fun DetailInfoSheet(
                                 text = screenshot.aiSummary.ifBlank { screenshot.displayName },
                                 style = MaterialTheme.typography.bodyMedium,
                                 color = MaterialTheme.colorScheme.onSurface
-                            )
-                        }
-                    }
-                }
-
-                // 2. Self-Destruct Timer (compact single-row chips: 24h, 7d, 30d, Never)
-                if (!screenshot.isLocked) {
-                    val lifespan = screenshot.lifespanEnum
-                    val countdownLabel = remember(screenshot.selfDestructAtMillis, lifespan) {
-                        DateFormatters.formatSelfDestructCountdown(screenshot.effectiveCleanupAtMillis)
-                    }
-                    val isReady = remember(screenshot.selfDestructAtMillis, lifespan) {
-                        screenshot.isReadyForCleanup()
-                    }
-                    Surface(
-                        shape = RoundedCornerShape(14.dp),
-                        color = MaterialTheme.colorScheme.surfaceContainer,
-                        border = BorderStroke(
-                            1.dp,
-                            if (isReady) {
-                                MaterialTheme.colorScheme.error.copy(alpha = 0.45f)
-                            } else {
-                                MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.7f)
-                            }
-                        )
-                    ) {
-                        Column(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(12.dp),
-                            verticalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Rounded.AutoDelete,
-                                        contentDescription = null,
-                                        tint = if (isReady) {
-                                            MaterialTheme.colorScheme.error
-                                        } else {
-                                            MaterialTheme.colorScheme.primary
-                                        },
-                                        modifier = Modifier.size(16.dp)
-                                    )
-                                    Text(
-                                        text = "SELF-DESTRUCT TIMER",
-                                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                                    )
-                                }
-                                Text(
-                                    text = countdownLabel,
-                                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
-                                    color = if (isReady) {
-                                        MaterialTheme.colorScheme.error
-                                    } else if (lifespan == ItemLifespan.PERMANENT) {
-                                        MaterialTheme.colorScheme.onSurfaceVariant
-                                    } else {
-                                        MaterialTheme.colorScheme.primary
-                                    }
-                                )
-                            }
-
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.spacedBy(6.dp)
-                            ) {
-                                SelfDestructPreset.entries.forEach { preset ->
-                                    val selected = lifespan == preset.lifespan
-                                    Surface(
-                                        onClick = { onSetSelfDestruct(preset) },
-                                        shape = RoundedCornerShape(10.dp),
-                                        color = if (selected) {
-                                            MaterialTheme.colorScheme.primaryContainer
-                                        } else {
-                                            MaterialTheme.colorScheme.surfaceContainerHigh
-                                        },
-                                        border = BorderStroke(
-                                            1.dp,
-                                            if (selected) {
-                                                MaterialTheme.colorScheme.primary.copy(alpha = 0.65f)
-                                            } else {
-                                                MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f)
-                                            }
-                                        ),
-                                        modifier = Modifier
-                                            .weight(1f)
-                                            .height(36.dp)
-                                            .testTag("timer_chip_${preset.label.lowercase()}")
-                                    ) {
-                                        Box(contentAlignment = Alignment.Center) {
-                                            Text(
-                                                text = preset.label,
-                                                style = MaterialTheme.typography.labelMedium.copy(
-                                                    fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium
-                                                ),
-                                                color = if (selected) {
-                                                    MaterialTheme.colorScheme.onPrimaryContainer
-                                                } else {
-                                                    MaterialTheme.colorScheme.onSurfaceVariant
-                                                },
-                                                maxLines = 1
-                                            )
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-
-                // Compact Deadline Reminder (only when an expiration date was detected)
-                screenshot.expirationDateMillis?.let { expiryMillis ->
-                    val countdown = remember(expiryMillis) { DateFormatters.buildCountdown(expiryMillis) }
-                    Surface(
-                        shape = RoundedCornerShape(14.dp),
-                        color = MaterialTheme.colorScheme.surfaceContainer,
-                        border = BorderStroke(1.dp, countdown.color.copy(alpha = 0.4f))
-                    ) {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = 12.dp, vertical = 10.dp),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Row(
-                                modifier = Modifier.weight(1f),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(8.dp)
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Rounded.NotificationsActive,
-                                    contentDescription = null,
-                                    tint = countdown.color,
-                                    modifier = Modifier.size(18.dp)
-                                )
-                                Column {
-                                    Text(
-                                        text = screenshot.expirationLabel ?: "Detected Deadline",
-                                        style = MaterialTheme.typography.labelLarge,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis
-                                    )
-                                    Text(
-                                        text = "${DateFormatters.formatFullDate(expiryMillis)} • ${countdown.shortText}",
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                                    )
-                                }
-                            }
-                            Switch(
-                                checked = screenshot.reminderEnabled,
-                                onCheckedChange = onToggleReminder,
-                                modifier = Modifier.testTag("detail_reminder_switch")
                             )
                         }
                     }

@@ -14,8 +14,10 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -33,8 +35,8 @@ import androidx.compose.material.icons.automirrored.rounded.Undo
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Compare
 import androidx.compose.material.icons.rounded.FileCopy
+import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.Save
-import androidx.compose.material.icons.rounded.SaveAs
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -192,65 +194,29 @@ fun PhotoStudioScreen(
 
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    modifier = Modifier.padding(end = 6.dp)
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    modifier = Modifier.padding(end = 4.dp)
                 ) {
-                    // Press-and-hold "Compare Original" pill
-                    Surface(
-                        shape = RoundedCornerShape(999.dp),
-                        color = if (uiState.isComparingOriginal) {
-                            StudioAccentCyan.copy(alpha = 0.28f)
-                        } else {
-                            Color(0xFF172033)
-                        },
-                        border = BorderStroke(
-                            1.dp,
-                            if (uiState.isComparingOriginal) StudioAccentCyan else Color.White.copy(alpha = 0.16f)
-                        ),
-                        modifier = Modifier
-                            .pointerInput(Unit) {
-                                detectTapGestures(
-                                    onPress = {
-                                        viewModel.setComparingOriginal(true)
-                                        try {
-                                            tryAwaitRelease()
-                                        } finally {
-                                            viewModel.setComparingOriginal(false)
-                                        }
-                                    }
-                                )
-                            }
-                            .testTag("studio_compare_original_button")
-                    ) {
-                        Row(
-                            modifier = Modifier.padding(horizontal = 11.dp, vertical = 8.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(5.dp)
-                        ) {
-                            Icon(
-                                imageVector = Icons.Rounded.Compare,
-                                contentDescription = "Hold to compare original",
-                                tint = if (uiState.isComparingOriginal) StudioAccentCyan else Color.White,
-                                modifier = Modifier.size(16.dp)
-                            )
-                            Text(
-                                text = "Compare",
-                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
-                                color = Color.White
-                            )
-                        }
-                    }
-
-                    // Save pill
+                    // Direct 1-tap Save Copy pill
                     Button(
-                        onClick = { showSaveSheet = true },
+                        onClick = {
+                            viewModel.saveAsCopy { newId ->
+                                if (newId != null) {
+                                    onSavedNewCopy(newId)
+                                } else {
+                                    onNavigateBack()
+                                }
+                            }
+                        },
                         enabled = !uiState.isLoading && !uiState.isSaving && !uiState.isProcessingAi && uiState.loadError == null,
                         shape = RoundedCornerShape(999.dp),
+                        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 0.dp),
                         colors = ButtonDefaults.buttonColors(
                             containerColor = StudioAccentCyan,
                             contentColor = Color(0xFF04101B)
                         ),
                         modifier = Modifier
+                            .defaultMinSize(minHeight = 48.dp)
                             .height(38.dp)
                             .testTag("studio_save_button")
                     ) {
@@ -261,11 +227,34 @@ fun PhotoStudioScreen(
                                 modifier = Modifier.size(15.dp)
                             )
                         } else {
+                            Icon(
+                                imageVector = Icons.Rounded.FileCopy,
+                                contentDescription = null,
+                                modifier = Modifier.size(15.dp)
+                            )
+                            Spacer(modifier = Modifier.width(5.dp))
                             Text(
-                                text = "Save",
-                                style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold)
+                                text = "Save Copy",
+                                style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
+                                maxLines = 1,
+                                softWrap = false
                             )
                         }
+                    }
+
+                    // Overflow sheet for Overwrite Original / format details
+                    IconButton(
+                        onClick = { showSaveSheet = true },
+                        enabled = !uiState.isLoading && !uiState.isSaving && !uiState.isProcessingAi && uiState.loadError == null,
+                        modifier = Modifier
+                            .size(48.dp)
+                            .testTag("studio_save_options_button")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.MoreVert,
+                            contentDescription = "More save options",
+                            tint = Color.White
+                        )
                     }
                 }
             }
@@ -332,6 +321,61 @@ fun PhotoStudioScreen(
                                 viewModel.transformTextOverlay(id, dx, dy, zoom, rot, commit)
                             }
                         )
+
+                        // Press-and-hold "Before / After" comparison pill
+                        Box(
+                            contentAlignment = Alignment.Center,
+                            modifier = Modifier
+                                .align(Alignment.BottomEnd)
+                                .padding(10.dp)
+                                .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
+                                .pointerInput(Unit) {
+                                    detectTapGestures(
+                                        onPress = {
+                                            viewModel.setComparingOriginal(true)
+                                            try {
+                                                tryAwaitRelease()
+                                            } finally {
+                                                viewModel.setComparingOriginal(false)
+                                            }
+                                        }
+                                    )
+                                }
+                                .testTag("studio_compare_original_button")
+                        ) {
+                            Surface(
+                                shape = RoundedCornerShape(999.dp),
+                                color = if (uiState.isComparingOriginal) {
+                                    StudioAccentCyan.copy(alpha = 0.28f)
+                                } else {
+                                    Color(0xDD0D1524)
+                                },
+                                border = BorderStroke(
+                                    1.dp,
+                                    if (uiState.isComparingOriginal) StudioAccentCyan else Color.White.copy(alpha = 0.22f)
+                                )
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Compare,
+                                        contentDescription = "Hold for Before and After comparison",
+                                        tint = if (uiState.isComparingOriginal) StudioAccentCyan else Color.White,
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                    Text(
+                                        text = "Before / After",
+                                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                                        color = Color.White,
+                                        maxLines = 1,
+                                        softWrap = false
+                                    )
+                                }
+                            }
+                        }
                     }
                 }
             }
@@ -353,6 +397,8 @@ fun PhotoStudioScreen(
                             tune = uiState.snapshot.tune,
                             selectedParam = uiState.selectedTuneParam,
                             isProcessingAi = uiState.isProcessingAi,
+                            aiEditSummary = uiState.aiEditSummary,
+                            aiEngineLabel = uiState.aiEngineLabel,
                             onSelectParam = { viewModel.selectTuneParam(it) },
                             onSliderChange = { p, v -> viewModel.onTuneSliderChange(p, v) },
                             onSliderFinished = { viewModel.onTuneSliderFinished() },
