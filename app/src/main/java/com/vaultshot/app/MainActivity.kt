@@ -7,7 +7,9 @@ import android.net.Uri
 import android.os.Bundle
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.activity.viewModels
 import androidx.compose.runtime.getValue
+import androidx.core.splashscreen.SplashScreen.Companion.installSplashScreen
 import androidx.fragment.app.FragmentActivity
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.vaultshot.app.data.preferences.VaultSettingsState
@@ -15,6 +17,7 @@ import com.vaultshot.app.domain.intents.IncomingIntentParser
 import com.vaultshot.app.domain.intents.IncomingSystemIntent
 import com.vaultshot.app.ui.navigation.VaultShotApp
 import com.vaultshot.app.ui.theme.VaultShotTheme
+import com.vaultshot.app.ui.viewmodel.VaultViewModel
 import com.vaultshot.app.widget.WidgetDeepLinkRequest
 import com.vaultshot.app.widget.WidgetDeepLinks
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -23,10 +26,25 @@ class MainActivity : FragmentActivity() {
 
     private val pendingDeepLink = MutableStateFlow<WidgetDeepLinkRequest?>(null)
     private val pendingSystemIntent = MutableStateFlow<IncomingSystemIntent?>(null)
+    private val vaultViewModel: VaultViewModel by viewModels {
+        val container = (application as VaultShotApplication).container
+        VaultViewModel.Factory(
+            repository = container.repository,
+            shareLinkManager = container.shareLinkManager
+        )
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
+        val splashScreen = installSplashScreen()
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
+
+        val launchTimeMs = System.currentTimeMillis()
+        val viewModel = vaultViewModel
+        splashScreen.setKeepOnScreenCondition {
+            !viewModel.hasLoadedInitialMedia.value &&
+                (System.currentTimeMillis() - launchTimeMs < 1500L)
+        }
 
         pendingDeepLink.value = WidgetDeepLinks.parseIntent(intent)
         pendingSystemIntent.value = IncomingIntentParser.parse(intent)
@@ -50,7 +68,8 @@ class MainActivity : FragmentActivity() {
                     incomingSystemIntent = systemIntent,
                     onConsumeSystemIntent = { pendingSystemIntent.value = null },
                     onReturnPickedMedia = { uris -> returnPickedMediaResult(uris) },
-                    onCancelPicker = { cancelPickerResult() }
+                    onCancelPicker = { cancelPickerResult() },
+                    vaultViewModel = viewModel
                 )
             }
         }

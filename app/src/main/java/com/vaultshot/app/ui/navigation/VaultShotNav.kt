@@ -247,7 +247,8 @@ fun VaultShotApp(
     incomingSystemIntent: IncomingSystemIntent? = null,
     onConsumeSystemIntent: () -> Unit = {},
     onReturnPickedMedia: (List<Uri>) -> Unit = {},
-    onCancelPicker: () -> Unit = {}
+    onCancelPicker: () -> Unit = {},
+    vaultViewModel: VaultViewModel? = null
 ) {
     val navController = rememberNavController()
     val context = LocalContext.current
@@ -497,7 +498,7 @@ fun VaultShotApp(
                                 .padding(innerPadding)
                         ) {
                     composable<VaultRoute> {
-                        val vm: VaultViewModel = viewModel(
+                        val vm: VaultViewModel = vaultViewModel ?: viewModel(
                             factory = VaultViewModel.Factory(
                                 repository = container.repository,
                                 shareLinkManager = container.shareLinkManager

@@ -16,6 +16,7 @@ import com.vaultshot.app.data.preferences.VaultSettingsState
 import com.vaultshot.app.data.repository.IndexingProgress
 import com.vaultshot.app.data.repository.ScreenshotRepository
 import com.vaultshot.app.domain.ai.CloudAiConfig
+import com.vaultshot.app.domain.cleanup.SmartCleanupResult
 import com.vaultshot.app.domain.media.DeviceMediaFolder
 import com.vaultshot.app.domain.search.PeopleSearchQueryParser
 import com.vaultshot.app.domain.search.SemanticSearchRanker
@@ -43,6 +44,8 @@ import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.flow.onEach
+import kotlinx.coroutines.flow.onStart
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
@@ -99,7 +102,8 @@ data class VaultUiState(
     val unscannedPeopleCount: Int = 0,
     val undoTrashIds: List<Long> = emptyList(),
     val undoCategoryRemoval: UndoCategoryRemoval? = null,
-    val snackbarMessage: String? = null
+    val snackbarMessage: String? = null,
+    val hasLoadedInitialMedia: Boolean = false
 ) {
     val isMultiSelectMode: Boolean
         get() = selectedIds.isNotEmpty()
@@ -150,6 +154,9 @@ class VaultViewModel(
 
     private val _isLoadingFolders = MutableStateFlow(false)
     val isLoadingFolders: StateFlow<Boolean> = _isLoadingFolders.asStateFlow()
+
+    private val _hasLoadedInitialMedia = MutableStateFlow(false)
+    val hasLoadedInitialMedia: StateFlow<Boolean> = _hasLoadedInitialMedia.asStateFlow()
 
     private data class ExpandedSearchState(
         val normalizedQuery: String,
@@ -334,7 +341,7 @@ class VaultViewModel(
         repository.aiIndexedCount,
         repository.unindexedAiCount,
         repository.trashedCount,
-        repository.smartCleanupResult
+        repository.smartCleanupResult.onStart { emit(SmartCleanupResult()) }
     ) { indexableTotal, indexedCount, unindexedCount, trashedCount, smartCleanup ->
         AiAndTrashCounts(
             indexableTotal = indexableTotal,
@@ -375,8 +382,8 @@ class VaultViewModel(
         collectionsBundleFlow,
         mergedSearchResultsFlow,
         repository.activeScreenshots,
-        repository.indexingProgress,
-        repository.cloudAiIndexStatus,
+        repository.indexingProgress.onStart { emit(IndexingProgress()) },
+        repository.cloudAiIndexStatus.onStart { emit(CloudAiIndexStatus()) },
         repository.settings,
         permissionRefreshTrigger,
         actionFlagsFlow,
@@ -559,12 +566,20 @@ class VaultViewModel(
             unscannedPeopleCount = peopleBundle.unscannedCount,
             undoTrashIds = flags.undoTrashIds,
             undoCategoryRemoval = flags.undoCategoryRemoval,
-            snackbarMessage = flags.snackbarMessage
+            snackbarMessage = flags.snackbarMessage,
+            hasLoadedInitialMedia = true
         )
+    }.onEach {
+        if (!_hasLoadedInitialMedia.value) {
+            _hasLoadedInitialMedia.value = true
+        }
     }.stateIn(
         scope = viewModelScope,
-        started = SharingStarted.WhileSubscribed(5000),
-        initialValue = VaultUiState(hasMediaPermission = repository.hasMediaPermission())
+        started = SharingStarted.Eagerly,
+        initialValue = VaultUiState(
+            hasMediaPermission = repository.hasMediaPermission(),
+            hasLoadedInitialMedia = false
+        )
     )
 
     private fun computeOnThisDayMemories(items: List<ScreenshotEntity>): List<OnThisDayMemory> {

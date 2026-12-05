@@ -272,6 +272,10 @@ class ShareLinkManager(
                 return listOf(primary)
             }
 
+            if (primary == ResolvedShareBackend.LITTERBOX) {
+                return listOf(ResolvedShareBackend.LITTERBOX, ResolvedShareBackend.GOFILE_IO)
+            }
+
             val startIdx = UNENCRYPTED_FALLBACK_ORDER.indexOf(primary).coerceAtLeast(0)
             return UNENCRYPTED_FALLBACK_ORDER
                 .subList(startIdx, UNENCRYPTED_FALLBACK_ORDER.size)

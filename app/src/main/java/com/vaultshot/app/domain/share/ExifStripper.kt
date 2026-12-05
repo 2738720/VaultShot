@@ -3,6 +3,7 @@ package com.vaultshot.app.domain.share
 import android.content.ClipData
 import android.content.Context
 import android.content.Intent
+import android.graphics.BitmapFactory
 import android.net.Uri
 import android.provider.OpenableColumns
 import android.webkit.MimeTypeMap
@@ -193,7 +194,13 @@ object ExifStripper {
             FileInputStream(sourceFile).use { input ->
                 FileOutputStream(destFile).use { output ->
                     input.copyTo(output, BUFFER_SIZE)
+                    output.flush()
+                    runCatching { output.fd.sync() }
                 }
+            }
+            if (!destFile.exists() || destFile.length() <= 0L || !isValidImageFile(destFile)) {
+                runCatching { destFile.delete() }
+                return sourceFile
             }
             if (stripSensitiveAttributes(destFile)) {
                 destFile
@@ -263,6 +270,8 @@ object ExifStripper {
                         FileInputStream(srcFile).use { input ->
                             FileOutputStream(destFile).use { output ->
                                 input.copyTo(output, BUFFER_SIZE)
+                                output.flush()
+                                runCatching { output.fd.sync() }
                             }
                         }
                         true
@@ -274,13 +283,15 @@ object ExifStripper {
                     resolver.openInputStream(uri)?.use { input ->
                         FileOutputStream(destFile).use { output ->
                             input.copyTo(output, BUFFER_SIZE)
+                            output.flush()
+                            runCatching { output.fd.sync() }
                         }
                         true
                     } ?: false
                 }
             }
 
-            if (!copied || !destFile.exists() || destFile.length() <= 0L) {
+            if (!copied || !destFile.exists() || destFile.length() <= 0L || !isValidImageFile(destFile)) {
                 runCatching { destFile.delete() }
                 return null
             }
@@ -440,18 +451,38 @@ object ExifStripper {
         return ext in SUPPORTED_IMAGE_EXTENSIONS
     }
 
+    internal fun isValidImageFile(file: File): Boolean {
+        if (!file.exists() || !file.isFile || file.length() <= 0L) return false
+        val detectedMime = MediaUploadSource.resolveActualMimeType(
+            explicitMime = null,
+            fileName = null,
+            fallbackMime = "",
+            openInputStream = { FileInputStream(file) }
+        )
+        if (detectedMime !in SUPPORTED_IMAGE_MIME_TYPES) return false
+        val options = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeFile(file.absolutePath, options)
+        return options.outWidth > 0 && options.outHeight > 0
+    }
+
     internal fun stripSensitiveAttributes(file: File): Boolean {
+        if (!isValidImageFile(file)) return false
         return runCatching {
             val exif = ExifInterface(file.absolutePath)
-            val orientation = exif.getAttribute(ExifInterface.TAG_ORIENTATION)
-            SENSITIVE_EXIF_TAGS.forEach { tag ->
-                exif.setAttribute(tag, null)
+            val hasSensitiveTag = SENSITIVE_EXIF_TAGS.any { tag ->
+                exif.getAttribute(tag) != null
             }
-            if (!orientation.isNullOrBlank()) {
-                exif.setAttribute(ExifInterface.TAG_ORIENTATION, orientation)
+            if (hasSensitiveTag) {
+                val orientation = exif.getAttribute(ExifInterface.TAG_ORIENTATION)
+                SENSITIVE_EXIF_TAGS.forEach { tag ->
+                    exif.setAttribute(tag, null)
+                }
+                if (!orientation.isNullOrBlank()) {
+                    exif.setAttribute(ExifInterface.TAG_ORIENTATION, orientation)
+                }
+                exif.saveAttributes()
             }
-            exif.saveAttributes()
-            true
+            file.exists() && file.length() > 0L && isValidImageFile(file)
         }.getOrDefault(false)
     }
 

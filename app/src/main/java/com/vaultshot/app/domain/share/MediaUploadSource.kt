@@ -24,7 +24,8 @@ data class ResolvedUploadFile(
     val mimeType: String,
     val sizeBytes: Long,
     val openInputStream: () -> InputStream,
-    val cleanup: () -> Unit = {}
+    val cleanup: () -> Unit = {},
+    val file: File? = null
 )
 
 object MediaUploadSource {
@@ -61,7 +62,8 @@ object MediaUploadSource {
                         parentTempDir.delete()
                     }
                 }
-            }
+            },
+            file = zipFile
         )
     }
 
@@ -110,7 +112,7 @@ object MediaUploadSource {
     ): ResolvedUploadFile {
         if (stripExif && !entity.isVideo) {
             val cleaned = ExifStripper.stripEntityToTempFile(context, entity)
-            if (cleaned != null) {
+            if (cleaned != null && cleaned.file.exists() && cleaned.file.length() > 0L) {
                 val actualMime = resolveActualMimeType(
                     explicitMime = cleaned.mimeType,
                     fileName = cleaned.displayName,
@@ -123,7 +125,8 @@ object MediaUploadSource {
                     mimeType = actualMime,
                     sizeBytes = cleaned.file.length(),
                     openInputStream = { BufferedInputStream(FileInputStream(cleaned.file), BUFFER_SIZE) },
-                    cleanup = { cleaned.file.delete() }
+                    cleanup = { cleaned.file.delete() },
+                    file = cleaned.file
                 )
             }
         }
@@ -134,8 +137,8 @@ object MediaUploadSource {
         if (uri.scheme == "file" || (uri.scheme.isNullOrBlank() && entity.effectiveMediaUri.startsWith("/"))) {
             val filePath = if (uri.scheme == "file") uri.path else entity.effectiveMediaUri
             val file = File(filePath ?: throw IOException("Invalid Lockbox file path"))
-            if (!file.exists() || !file.isFile) {
-                throw IOException("Media file not found: ${entity.displayName}")
+            if (!file.exists() || !file.isFile || file.length() <= 0L) {
+                throw IOException("Media file not found or empty: ${entity.displayName}")
             }
             val rawName = entity.displayName.ifBlank { file.name }
             val detectedMime = resolveActualMimeType(
@@ -153,30 +156,26 @@ object MediaUploadSource {
                 displayName = safeName,
                 mimeType = detectedMime,
                 sizeBytes = file.length(),
-                openInputStream = { BufferedInputStream(FileInputStream(file), BUFFER_SIZE) }
+                openInputStream = { BufferedInputStream(FileInputStream(file), BUFFER_SIZE) },
+                file = file
             )
         }
 
         val resolver = context.contentResolver
         var resolvedName = entity.displayName
-        var resolvedSize = -1L
 
         runCatching {
             resolver.query(
                 uri,
-                arrayOf(OpenableColumns.DISPLAY_NAME, OpenableColumns.SIZE),
+                arrayOf(OpenableColumns.DISPLAY_NAME),
                 null,
                 null,
                 null
             )?.use { cursor ->
                 if (cursor.moveToFirst()) {
                     val nameIdx = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
-                    val sizeIdx = cursor.getColumnIndex(OpenableColumns.SIZE)
                     if (nameIdx >= 0) {
                         cursor.getString(nameIdx)?.takeIf { it.isNotBlank() }?.let { resolvedName = it }
-                    }
-                    if (sizeIdx >= 0 && !cursor.isNull(sizeIdx)) {
-                        resolvedSize = cursor.getLong(sizeIdx)
                     }
                 }
             }
@@ -196,28 +195,7 @@ object MediaUploadSource {
         )
         val safeName = ensureExtensionMatchesMime(candidateName, mime)
 
-        if (resolvedSize <= 0L) {
-            resolvedSize = runCatching {
-                resolver.openAssetFileDescriptor(uri, "r")?.use { afd ->
-                    afd.length.takeIf { it > 0L } ?: -1L
-                } ?: -1L
-            }.getOrDefault(-1L)
-        }
-
-        if (resolvedSize > 0L) {
-            return ResolvedUploadFile(
-                displayName = safeName,
-                mimeType = mime,
-                sizeBytes = resolvedSize,
-                openInputStream = {
-                    val stream = resolver.openInputStream(uri)
-                        ?: throw IOException("Unable to open ${entity.displayName}")
-                    BufferedInputStream(stream, BUFFER_SIZE)
-                }
-            )
-        }
-
-        // Unknown content:// length — spool once to temp file so Content-Length / ECE size is exact
+        // Spool content:// URI to a temp file and flush/close before reading so size and bytes are exact
         val tempExt = extensionForMimeType(mime) ?: fallbackExt
         val tempFile = createTempFile(context, "upload_", ".$tempExt")
         try {
@@ -226,7 +204,12 @@ object MediaUploadSource {
             input.use { src ->
                 FileOutputStream(tempFile).use { dst ->
                     src.copyTo(dst, BUFFER_SIZE)
+                    dst.flush()
+                    runCatching { dst.fd.sync() }
                 }
+            }
+            if (!tempFile.exists() || tempFile.length() <= 0L) {
+                throw IOException("Prepared upload file is empty: ${entity.displayName}")
             }
             val finalMime = resolveActualMimeType(
                 explicitMime = mime,
@@ -240,7 +223,8 @@ object MediaUploadSource {
                 mimeType = finalMime,
                 sizeBytes = tempFile.length(),
                 openInputStream = { BufferedInputStream(FileInputStream(tempFile), BUFFER_SIZE) },
-                cleanup = { tempFile.delete() }
+                cleanup = { tempFile.delete() },
+                file = tempFile
             )
         } catch (t: Throwable) {
             tempFile.delete()
@@ -293,6 +277,10 @@ object MediaUploadSource {
                         resolved.cleanup()
                     }
                 }
+                zos.flush()
+            }
+            if (!zipFile.exists() || zipFile.length() <= 0L) {
+                throw IOException("Failed to create share zip archive")
             }
             return zipFile
         } catch (t: Throwable) {
@@ -421,6 +409,7 @@ object MediaUploadSource {
             val systemMime = runCatching { MimeTypeMap.getSingleton().getMimeTypeFromExtension(ext) }.getOrNull()
             normalizeSpecificMimeType(systemMime)?.let { return it }
         }
+        if (fallbackMime.isBlank()) return ""
         return normalizeSpecificMimeType(fallbackMime) ?: "image/jpeg"
     }
 

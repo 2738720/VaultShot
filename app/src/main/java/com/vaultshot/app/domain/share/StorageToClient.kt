@@ -15,12 +15,12 @@ import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.jsonObject
+import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.MediaType.Companion.toMediaTypeOrNull
 import okhttp3.MultipartBody
 import okhttp3.OkHttpClient
 import okhttp3.Request
-import okhttp3.RequestBody
-import okio.BufferedSink
+import okhttp3.RequestBody.Companion.asRequestBody
 
 /**
  * 1-step ShareX endpoint client for `https://storage.to/api/sharex/upload`.
@@ -90,7 +90,6 @@ class StorageToClient(
             )
         )
 
-        val totalBytes = payload.sizeBytes.coerceAtLeast(1L)
         val resolvedMimeType = MediaUploadSource.resolveActualMimeType(
             explicitMime = payload.mimeType,
             fileName = payload.displayName,
@@ -101,54 +100,50 @@ class StorageToClient(
             fileName = payload.displayName,
             mimeType = resolvedMimeType
         )
-        val mediaType = resolvedMimeType.toMediaTypeOrNull() ?: "image/jpeg".toMediaTypeOrNull()
-        val fileBody = object : RequestBody() {
-            override fun contentType() = mediaType
-            override fun contentLength() = payload.sizeBytes
+        val mediaType = resolvedMimeType.toMediaTypeOrNull() ?: "image/jpeg".toMediaType()
 
-            override fun writeTo(sink: BufferedSink) {
-                var sent = 0L
-                val buffer = ByteArray(STREAM_BUFFER_BYTES)
-                payload.openInputStream().use { input ->
-                    while (true) {
-                        coroutineCtx.ensureActive()
-                        val read = input.read(buffer)
-                        if (read <= 0) break
-                        sink.write(buffer, 0, read)
-                        sent += read
-                        val frac = (0.20f + 0.74f * (sent.toFloat() / totalBytes.toFloat())).coerceIn(0.20f, 0.94f)
-                        onProgress(
-                            ShareUploadProgress(
-                                stage = "Uploading to Quick Preview (storage.to)…",
-                                fraction = frac,
-                                currentItem = itemCount,
-                                totalItems = itemCount
-                            )
-                        )
-                    }
+        val (shareUrl, actualBytes) = withResolvedUploadFile(
+            context = context,
+            payload = payload,
+            fileName = uploadFileName
+        ) { uploadFile ->
+            val requestBody = ProgressRequestBody(
+                delegate = uploadFile.asRequestBody(mediaType),
+                coroutineContext = coroutineCtx
+            ) { sent, total ->
+                val frac = (0.20f + 0.74f * (sent.toFloat() / total.coerceAtLeast(1L).toFloat()))
+                    .coerceIn(0.20f, 0.94f)
+                onProgress(
+                    ShareUploadProgress(
+                        stage = "Uploading to Quick Preview (storage.to)…",
+                        fraction = frac,
+                        currentItem = itemCount,
+                        totalItems = itemCount
+                    )
+                )
+            }
+
+            val multipartBody = MultipartBody.Builder()
+                .setType(MultipartBody.FORM)
+                .addFormDataPart("file", uploadFileName, requestBody)
+                .build()
+
+            val request = Request.Builder()
+                .url(SHAREX_UPLOAD_URL)
+                .header("Accept", "application/json")
+                .post(multipartBody)
+                .build()
+
+            val url = httpClient.newCall(request).execute().use { response ->
+                val raw = response.body?.string().orEmpty()
+                if (!response.isSuccessful) {
+                    val msg = extractErrorMessage(raw) ?: "HTTP ${response.code}"
+                    throw IOException("storage.to upload failed (HTTP ${response.code}): $msg")
                 }
+                parseUrlFromResponse(raw)
+                    ?: throw IOException("storage.to did not return a url in response")
             }
-        }
-
-        val multipartBody = MultipartBody.Builder()
-            .setType(MultipartBody.FORM)
-            .addFormDataPart("file", uploadFileName, fileBody)
-            .build()
-
-        val request = Request.Builder()
-            .url(SHAREX_UPLOAD_URL)
-            .header("Accept", "application/json")
-            .post(multipartBody)
-            .build()
-
-        val shareUrl = httpClient.newCall(request).execute().use { response ->
-            val raw = response.body?.string().orEmpty()
-            if (!response.isSuccessful) {
-                val msg = extractErrorMessage(raw) ?: "HTTP ${response.code}"
-                throw IOException("storage.to upload failed (HTTP ${response.code}): $msg")
-            }
-            parseUrlFromResponse(raw)
-                ?: throw IOException("storage.to did not return a url in response")
+            url to uploadFile.length()
         }
 
         onProgress(
@@ -166,7 +161,7 @@ class StorageToClient(
             itemCount = itemCount,
             expiryLabel = "Expires in 3 days",
             isEncrypted = false,
-            totalBytes = payload.sizeBytes
+            totalBytes = actualBytes
         )
     }
 
@@ -211,7 +206,6 @@ class StorageToClient(
     companion object {
         const val SHAREX_UPLOAD_URL = "https://storage.to/api/sharex/upload"
         private const val PUBLIC_BASE_URL = "https://storage.to"
-        private const val STREAM_BUFFER_BYTES = 32 * 1024
 
         fun defaultOkHttpClient(): OkHttpClient = OkHttpClient.Builder()
             .connectTimeout(30, TimeUnit.SECONDS)

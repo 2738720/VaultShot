@@ -3,18 +3,19 @@ package com.vaultshot.app.domain.share
 import android.content.Context
 import com.vaultshot.app.data.local.ScreenshotEntity
 import java.io.IOException
+import java.net.SocketTimeoutException
 import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
+import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.MediaType.Companion.toMediaTypeOrNull
 import okhttp3.MultipartBody
 import okhttp3.OkHttpClient
 import okhttp3.Protocol
 import okhttp3.Request
-import okhttp3.RequestBody
-import okio.BufferedSink
+import okhttp3.RequestBody.Companion.asRequestBody
 
 /**
  * Client for `https://litterbox.catbox.moe/resources/internals/api.php` (up to 1 GB, 72h expiry).
@@ -77,7 +78,6 @@ class LitterboxClient(
             )
         )
 
-        val totalBytes = payload.sizeBytes.coerceAtLeast(1L)
         val resolvedMimeType = MediaUploadSource.resolveActualMimeType(
             explicitMime = payload.mimeType,
             fileName = payload.displayName,
@@ -88,59 +88,63 @@ class LitterboxClient(
             fileName = payload.displayName,
             mimeType = resolvedMimeType
         )
-        val mediaType = resolvedMimeType.toMediaTypeOrNull() ?: "application/octet-stream".toMediaTypeOrNull()
-        val fileBody = object : RequestBody() {
-            override fun contentType() = mediaType
-            override fun contentLength() = payload.sizeBytes
+        val mediaType = resolvedMimeType.toMediaTypeOrNull() ?: "application/octet-stream".toMediaType()
 
-            override fun writeTo(sink: BufferedSink) {
-                var sent = 0L
-                val buffer = ByteArray(STREAM_BUFFER_BYTES)
-                payload.openInputStream().use { input ->
-                    while (true) {
-                        coroutineCtx.ensureActive()
-                        val read = input.read(buffer)
-                        if (read <= 0) break
-                        sink.write(buffer, 0, read)
-                        sent += read
-                        val frac = (0.20f + 0.74f * (sent.toFloat() / totalBytes.toFloat())).coerceIn(0.20f, 0.94f)
-                        onProgress(
-                            ShareUploadProgress(
-                                stage = "Uploading to Large Files (litterbox.catbox.moe)…",
-                                fraction = frac,
-                                currentItem = itemCount,
-                                totalItems = itemCount
-                            )
+        val (plainUrl, actualBytes) = withResolvedUploadFile(
+            context = context,
+            payload = payload,
+            fileName = uploadFileName
+        ) { uploadFile ->
+            val requestBody = ProgressRequestBody(
+                delegate = uploadFile.asRequestBody(mediaType),
+                coroutineContext = coroutineCtx
+            ) { sent, total ->
+                val frac = (0.20f + 0.74f * (sent.toFloat() / total.coerceAtLeast(1L).toFloat()))
+                    .coerceIn(0.20f, 0.94f)
+                onProgress(
+                    ShareUploadProgress(
+                        stage = "Uploading to Large Files (litterbox.catbox.moe)…",
+                        fraction = frac,
+                        currentItem = itemCount,
+                        totalItems = itemCount
+                    )
+                )
+            }
+
+            val multipartBody = MultipartBody.Builder()
+                .setType(MultipartBody.FORM)
+                .addFormDataPart("reqtype", "fileupload")
+                .addFormDataPart("time", DEFAULT_TIME_LIMIT)
+                .addFormDataPart("fileToUpload", uploadFileName, requestBody)
+                .build()
+
+            val request = Request.Builder()
+                .url(UPLOAD_URL)
+                .header("User-Agent", BROWSER_USER_AGENT)
+                .header("Connection", "close")
+                .post(multipartBody)
+                .build()
+
+            val url = try {
+                httpClient.newCall(request).execute().use { response ->
+                    val raw = response.body?.string()?.trim().orEmpty()
+                    if (!response.isSuccessful) {
+                        throw IOException(
+                            "litterbox.catbox.moe upload failed (HTTP ${response.code})${if (raw.isNotBlank()) ": ${raw.take(160)}" else ""}"
                         )
                     }
+                    parsePlainTextUrl(raw)
+                        ?: throw IOException(
+                            "litterbox.catbox.moe did not return a valid URL${if (raw.isNotBlank()) ": ${raw.take(160)}" else ""}"
+                        )
                 }
-            }
-        }
-
-        val multipartBody = MultipartBody.Builder()
-            .setType(MultipartBody.FORM)
-            .addFormDataPart("reqtype", "fileupload")
-            .addFormDataPart("time", DEFAULT_TIME_LIMIT)
-            .addFormDataPart("fileToUpload", uploadFileName, fileBody)
-            .build()
-
-        val request = Request.Builder()
-            .url(UPLOAD_URL)
-            .header("User-Agent", BROWSER_USER_AGENT)
-            .post(multipartBody)
-            .build()
-
-        val plainUrl = httpClient.newCall(request).execute().use { response ->
-            val raw = response.body?.string()?.trim().orEmpty()
-            if (!response.isSuccessful) {
+            } catch (e: SocketTimeoutException) {
                 throw IOException(
-                    "litterbox.catbox.moe upload failed (HTTP ${response.code})${if (raw.isNotBlank()) ": ${raw.take(160)}" else ""}"
+                    "litterbox.catbox.moe timed out waiting for server response. Try again or use Extended Link (gofile.io).",
+                    e
                 )
             }
-            parsePlainTextUrl(raw)
-                ?: throw IOException(
-                    "litterbox.catbox.moe did not return a valid URL${if (raw.isNotBlank()) ": ${raw.take(160)}" else ""}"
-                )
+            url to uploadFile.length()
         }
 
         onProgress(
@@ -158,7 +162,7 @@ class LitterboxClient(
             itemCount = itemCount,
             expiryLabel = "Expires in 3 days",
             isEncrypted = false,
-            totalBytes = payload.sizeBytes
+            totalBytes = actualBytes
         )
     }
 
@@ -176,7 +180,9 @@ class LitterboxClient(
         const val DEFAULT_TIME_LIMIT = "72h"
         const val BROWSER_USER_AGENT =
             "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Mobile Safari/537.36"
-        private const val STREAM_BUFFER_BYTES = 32 * 1024
+        const val CONNECT_TIMEOUT_SECONDS = 20L
+        const val WRITE_TIMEOUT_SECONDS = 60L
+        const val READ_TIMEOUT_SECONDS = 30L
 
         fun defaultOkHttpClient(): OkHttpClient = OkHttpClient.Builder()
             .protocols(listOf(Protocol.HTTP_1_1))
@@ -192,9 +198,9 @@ class LitterboxClient(
                 }
                 chain.proceed(requestWithUa)
             }
-            .connectTimeout(30, TimeUnit.SECONDS)
-            .readTimeout(180, TimeUnit.SECONDS)
-            .writeTimeout(300, TimeUnit.SECONDS)
+            .connectTimeout(CONNECT_TIMEOUT_SECONDS, TimeUnit.SECONDS)
+            .writeTimeout(WRITE_TIMEOUT_SECONDS, TimeUnit.SECONDS)
+            .readTimeout(READ_TIMEOUT_SECONDS, TimeUnit.SECONDS)
             .build()
     }
 }

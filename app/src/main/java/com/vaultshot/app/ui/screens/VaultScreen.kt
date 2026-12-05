@@ -223,6 +223,7 @@ fun VaultScreen(
     modifier: Modifier = Modifier
 ) {
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
+    val hasLoadedInitialMedia by viewModel.hasLoadedInitialMedia.collectAsStateWithLifecycle()
     val shareLinkState by viewModel.shareLinkState.collectAsStateWithLifecycle()
     val deviceFolders by viewModel.deviceFolders.collectAsStateWithLifecycle()
     val isLoadingFolders by viewModel.isLoadingFolders.collectAsStateWithLifecycle()
@@ -1628,7 +1629,8 @@ fun VaultScreen(
             }
 
             AnimatedVisibility(
-                visible = !uiState.settings.isCloudAiConfigured &&
+                visible = hasLoadedInitialMedia &&
+                    !uiState.settings.isCloudAiConfigured &&
                     !uiState.settings.dismissedVaultAiBanner &&
                     !uiState.isMultiSelectMode &&
                     (uiState.settings.hasCompletedInitialSetup || uiState.totalVaultCount > 0)
@@ -1700,8 +1702,26 @@ fun VaultScreen(
             Spacer(modifier = Modifier.height(2.dp))
 
             when {
+                !hasLoadedInitialMedia -> {
+                    Box(
+                        modifier = Modifier
+                            .weight(1f)
+                            .fillMaxWidth(),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.testTag("vault_initial_loading_indicator"),
+                            color = MaterialTheme.colorScheme.primary
+                        )
+                    }
+                }
+
                 uiState.totalVaultCount == 0 && !uiState.indexingProgress.isRunning -> {
-                    if (uiState.hasMediaPermission && !uiState.settings.hasCompletedInitialSetup) {
+                    if (hasLoadedInitialMedia &&
+                        uiState.screenshots.isEmpty() &&
+                        uiState.hasMediaPermission &&
+                        !uiState.settings.hasCompletedInitialSetup
+                    ) {
                         InitialIndexingSetupState(
                             isCloudAiConfigured = uiState.settings.isCloudAiConfigured,
                             providerLabel = uiState.settings.aiProviderDisplayLabel,

@@ -3,6 +3,7 @@ package com.vaultshot.app.domain.share
 import android.content.Context
 import com.vaultshot.app.data.local.ScreenshotEntity
 import java.io.ByteArrayOutputStream
+import java.io.FileInputStream
 import java.io.IOException
 import java.io.InputStream
 import java.security.SecureRandom
@@ -35,6 +36,7 @@ import okhttp3.Request
 import okhttp3.Response
 import okhttp3.WebSocket
 import okhttp3.WebSocketListener
+import okio.Buffer
 import okio.ByteString.Companion.toByteString
 
 /**
@@ -45,7 +47,8 @@ import okio.ByteString.Companion.toByteString
  */
 class SendVisEeClient(
     private val context: Context,
-    private val httpClient: OkHttpClient = defaultOkHttpClient()
+    private val httpClient: OkHttpClient = defaultOkHttpClient(),
+    private val webSocketUrl: String = WEBSOCKET_URL
 ) {
     private val json = Json {
         ignoreUnknownKeys = true
@@ -105,41 +108,60 @@ class SendVisEeClient(
             )
         )
 
-        val secretKey = SendCrypto.generateSecretKey()
-        val keyFragment = SendCrypto.base64UrlEncodeNoPad(secretKey)
-        val encryptedMetadataB64 = SendCrypto.encryptMetadata(
-            secretKey = secretKey,
+        val resolvedMimeType = MediaUploadSource.resolveActualMimeType(
+            explicitMime = payload.mimeType,
             fileName = payload.displayName,
-            sizeBytes = payload.sizeBytes,
-            mimeType = payload.mimeType
+            fallbackMime = "application/octet-stream",
+            openInputStream = payload.openInputStream
+        ).ifBlank { "application/octet-stream" }
+        val uploadFileName = MediaUploadSource.ensureExtensionMatchesMime(
+            fileName = payload.displayName,
+            mimeType = resolvedMimeType
         )
-        val authHeader = SendCrypto.deriveAuthHeader(secretKey)
-        val encryptKey = SendCrypto.deriveEncryptKey(secretKey)
 
-        val metadataJson = buildJsonObject {
-            put("fileMetadata", encryptedMetadataB64)
-            put("authorization", authHeader)
-            put("timeLimit", expiry.seconds)
-            put("dlimit", DEFAULT_DOWNLOAD_LIMIT)
-        }.toString()
+        val (fileId, keyFragment, exactSize) = withResolvedUploadFile(
+            context = context,
+            payload = payload,
+            fileName = uploadFileName
+        ) { uploadFile ->
+            val fileSize = uploadFile.length()
+            val secretKey = SendCrypto.generateSecretKey()
+            val fragment = SendCrypto.base64UrlEncodeNoPad(secretKey)
+            val encryptedMetadataB64 = SendCrypto.encryptMetadata(
+                secretKey = secretKey,
+                fileName = uploadFileName,
+                sizeBytes = fileSize,
+                mimeType = resolvedMimeType
+            )
+            val authHeader = SendCrypto.deriveAuthHeader(secretKey)
+            val encryptKey = SendCrypto.deriveEncryptKey(secretKey)
 
-        val fileId = uploadViaWebSocket(
-            metadataJson = metadataJson,
-            encryptKey = encryptKey,
-            plaintextSize = payload.sizeBytes,
-            openPlaintextStream = payload.openInputStream,
-            onProgress = { uploadFrac ->
-                val scaled = (0.26f + 0.70f * uploadFrac).coerceIn(0.26f, 0.96f)
-                onProgress(
-                    ShareUploadProgress(
-                        stage = "Encrypting & uploading privately…",
-                        fraction = scaled,
-                        currentItem = itemCount,
-                        totalItems = itemCount
+            val metadataJson = buildJsonObject {
+                put("fileMetadata", encryptedMetadataB64)
+                put("authorization", authHeader)
+                put("timeLimit", expiry.seconds)
+                put("dlimit", DEFAULT_DOWNLOAD_LIMIT)
+            }.toString()
+
+            val uploadedId = uploadViaWebSocket(
+                metadataJson = metadataJson,
+                encryptKey = encryptKey,
+                plaintextSize = fileSize,
+                openPlaintextStream = { FileInputStream(uploadFile) },
+                onProgress = { uploadFrac ->
+                    val scaled = (0.26f + 0.70f * uploadFrac).coerceIn(0.26f, 0.96f)
+                    onProgress(
+                        ShareUploadProgress(
+                            stage = "Encrypting & uploading privately…",
+                            fraction = scaled,
+                            currentItem = itemCount,
+                            totalItems = itemCount
+                        )
                     )
-                )
-            }
-        )
+                }
+            )
+            Triple(uploadedId, fragment, fileSize)
+        }
 
         onProgress(
             ShareUploadProgress(
@@ -158,7 +180,7 @@ class SendVisEeClient(
             itemCount = itemCount,
             expiryLabel = "Expires in ${expiry.label.lowercase()}",
             isEncrypted = true,
-            totalBytes = payload.sizeBytes
+            totalBytes = exactSize
         )
     }
 
@@ -174,7 +196,7 @@ class SendVisEeClient(
         val socketErrors = Channel<Throwable>(Channel.CONFLATED)
 
         val request = Request.Builder()
-            .url(WEBSOCKET_URL)
+            .url(webSocketUrl)
             .header("Origin", PUBLIC_BASE_URL)
             .build()
 
@@ -228,30 +250,21 @@ class SendVisEeClient(
             val header = SendCrypto.createEceHeader(eceSalt, ECE_RECORD_SIZE)
             val (cek, baseNonce) = SendCrypto.deriveEceKeyAndNonce(encryptKey, eceSalt)
 
-            val frameBuffer = ByteArrayOutputStream(WS_BINARY_FRAME_SIZE * 2)
-            frameBuffer.write(header)
+            val sendBuffer = Buffer()
+            sendBuffer.write(header)
 
-            suspend fun flushFullBinaryFrames(forceAll: Boolean) {
-                val allBytes = frameBuffer.toByteArray()
-                frameBuffer.reset()
-                var offset = 0
-                while (offset + WS_BINARY_FRAME_SIZE <= allBytes.size) {
+            suspend fun flushBinaryFrames(forceAll: Boolean) {
+                while (sendBuffer.size >= WS_BINARY_FRAME_SIZE) {
                     waitForBackpressure(ws)
-                    val frame = allBytes.copyOfRange(offset, offset + WS_BINARY_FRAME_SIZE)
-                    if (!ws.send(frame.toByteString())) {
+                    val frame = sendBuffer.readByteString(WS_BINARY_FRAME_SIZE.toLong())
+                    if (!ws.send(frame)) {
                         throw IOException("Failed to send encrypted binary frame to send.vis.ee")
                     }
-                    offset += WS_BINARY_FRAME_SIZE
                 }
-                if (offset < allBytes.size) {
-                    val remainder = allBytes.copyOfRange(offset, allBytes.size)
-                    if (forceAll) {
-                        waitForBackpressure(ws)
-                        if (!ws.send(remainder.toByteString())) {
-                            throw IOException("Failed to send final encrypted binary frame to send.vis.ee")
-                        }
-                    } else {
-                        frameBuffer.write(remainder)
+                if (forceAll && sendBuffer.size > 0L) {
+                    waitForBackpressure(ws)
+                    if (!ws.send(sendBuffer.readByteString())) {
+                        throw IOException("Failed to send final encrypted binary frame to send.vis.ee")
                     }
                 }
             }
@@ -271,8 +284,8 @@ class SendVisEeClient(
                         plaintext = ByteArray(0),
                         isLast = true
                     )
-                    frameBuffer.write(encrypted)
-                    flushFullBinaryFrames(forceAll = true)
+                    sendBuffer.write(encrypted)
+                    flushBinaryFrames(forceAll = true)
                 } else {
                     while (currentBuf.isNotEmpty()) {
                         coroutineCtx.ensureActive()
@@ -286,8 +299,8 @@ class SendVisEeClient(
                             plaintext = currentBuf,
                             isLast = isLast
                         )
-                        frameBuffer.write(encrypted)
-                        flushFullBinaryFrames(forceAll = isLast)
+                        sendBuffer.write(encrypted)
+                        flushBinaryFrames(forceAll = isLast)
 
                         sentPlaintext += currentBuf.size
                         seq += 1L
@@ -295,6 +308,10 @@ class SendVisEeClient(
                         currentBuf = nextBuf
                     }
                 }
+            }
+
+            if (sentPlaintext != plaintextSize) {
+                throw IOException("Encrypted payload size mismatch ($sentPlaintext != $plaintextSize)")
             }
 
             // Send single-byte binary frame [0x00] for EOF
@@ -308,12 +325,12 @@ class SendVisEeClient(
             ackObj.stringField("error")?.let { err ->
                 throw IOException("send.vis.ee upload rejected: $err")
             }
-            val ok = (ackObj["ok"] as? JsonPrimitive)?.booleanOrNull ?: true
-            if (!ok) {
-                throw IOException("send.vis.ee did not confirm upload completion")
-            }
             if (fileId == null) {
                 fileId = extractFileId(ackObj)
+            }
+            val ok = (ackObj["ok"] as? JsonPrimitive)?.booleanOrNull == true || extractFileId(ackObj) != null
+            if (!ok) {
+                throw IOException("send.vis.ee did not confirm upload completion")
             }
 
             return fileId ?: throw IOException("send.vis.ee did not return a file ID")
@@ -365,7 +382,7 @@ class SendVisEeClient(
         var offset = 0
         while (offset < targetSize) {
             val read = input.read(buf, offset, targetSize - offset)
-            if (read <= 0) break
+            if (read < 0) break
             offset += read
         }
         return if (offset == targetSize) buf else buf.copyOf(offset)
