@@ -38,7 +38,6 @@ import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.ErrorOutline
 import androidx.compose.material.icons.rounded.Link
 import androidx.compose.material.icons.rounded.Lock
-import androidx.compose.material.icons.rounded.PhotoLibrary
 import androidx.compose.material.icons.rounded.Schedule
 import androidx.compose.material.icons.rounded.Security
 import androidx.compose.material.icons.rounded.Share
@@ -125,12 +124,12 @@ fun ShareLinkBottomSheet(
 
     val expiryOptions = when (selectedMode) {
         SharingMode.AUTO, SharingMode.PRIVATE_ENCRYPTED -> ShareExpiryOption.entries
-        SharingMode.QUICK_PREVIEW, SharingMode.LARGE_FILES -> listOf(ShareExpiryOption.THREE_DAYS)
+        SharingMode.LARGE_FILES -> listOf(ShareExpiryOption.THREE_DAYS)
         SharingMode.EXTENDED_LINK -> listOf(ShareExpiryOption.SEVEN_DAYS)
     }
     val effectiveExpiry = when (selectedMode) {
         SharingMode.AUTO, SharingMode.PRIVATE_ENCRYPTED -> selectedExpiry
-        SharingMode.QUICK_PREVIEW, SharingMode.LARGE_FILES -> ShareExpiryOption.THREE_DAYS
+        SharingMode.LARGE_FILES -> ShareExpiryOption.THREE_DAYS
         SharingMode.EXTENDED_LINK -> ShareExpiryOption.SEVEN_DAYS
     }
 
@@ -371,8 +370,6 @@ fun ShareLinkBottomSheet(
                                     )
                                     SharingMode.PRIVATE_ENCRYPTED ->
                                         stringResource(R.string.share_link_status_encrypted)
-                                    SharingMode.QUICK_PREVIEW ->
-                                        stringResource(R.string.share_link_status_preview)
                                     SharingMode.EXTENDED_LINK ->
                                         stringResource(R.string.share_link_status_extended)
                                     SharingMode.LARGE_FILES ->
@@ -780,7 +777,6 @@ private fun ShareLinkResultContent(
 private fun modeTitle(mode: SharingMode): String = when (mode) {
     SharingMode.AUTO -> stringResource(R.string.share_link_mode_auto_title)
     SharingMode.PRIVATE_ENCRYPTED -> stringResource(R.string.share_link_mode_encrypted_title)
-    SharingMode.QUICK_PREVIEW -> stringResource(R.string.share_link_mode_preview_title)
     SharingMode.EXTENDED_LINK -> stringResource(R.string.share_link_mode_extended_title)
     SharingMode.LARGE_FILES -> stringResource(R.string.share_link_mode_large_title)
 }
@@ -789,7 +785,6 @@ private fun modeTitle(mode: SharingMode): String = when (mode) {
 private fun modeSubtitle(mode: SharingMode): String = when (mode) {
     SharingMode.AUTO -> stringResource(R.string.share_link_mode_auto_subtitle)
     SharingMode.PRIVATE_ENCRYPTED -> stringResource(R.string.share_link_mode_encrypted_subtitle)
-    SharingMode.QUICK_PREVIEW -> stringResource(R.string.share_link_mode_preview_subtitle)
     SharingMode.EXTENDED_LINK -> stringResource(R.string.share_link_mode_extended_subtitle)
     SharingMode.LARGE_FILES -> stringResource(R.string.share_link_mode_large_subtitle)
 }
@@ -797,14 +792,12 @@ private fun modeSubtitle(mode: SharingMode): String = when (mode) {
 private fun modeIcon(mode: SharingMode): ImageVector = when (mode) {
     SharingMode.AUTO -> Icons.Rounded.AutoAwesome
     SharingMode.PRIVATE_ENCRYPTED -> Icons.Rounded.Lock
-    SharingMode.QUICK_PREVIEW -> Icons.Rounded.PhotoLibrary
     SharingMode.EXTENDED_LINK -> Icons.Rounded.Schedule
     SharingMode.LARGE_FILES -> Icons.Rounded.CloudUpload
 }
 
 private fun backendIcon(backend: ResolvedShareBackend): ImageVector = when (backend) {
     ResolvedShareBackend.SEND_VIS_EE -> Icons.Rounded.Shield
-    ResolvedShareBackend.STORAGE_TO -> Icons.Rounded.PhotoLibrary
     ResolvedShareBackend.GOFILE_IO -> Icons.Rounded.Schedule
     ResolvedShareBackend.LITTERBOX -> Icons.Rounded.CloudUpload
 }

@@ -1,6 +1,8 @@
 package com.vaultshot.app
 
+import com.vaultshot.app.domain.crop.CropRect
 import com.vaultshot.app.domain.crop.SmartCropEngine
+import com.vaultshot.app.domain.crop.SmartCropOption
 import com.vaultshot.app.domain.studio.AiPhotoEditor
 import com.vaultshot.app.domain.studio.PhotoStudioProcessor
 import org.junit.Assert.assertEquals
@@ -92,12 +94,16 @@ class SmartCropAndAiEditorTest {
         val options = SmartCropEngine.parseVisionCropsJson(raw)
         assertEquals(2, options.size)
         assertEquals("Best Crop", options[0].label)
-        assertEquals(listOf(80, 50, 910, 950), options[0].box0To1000)
-        assertEquals(0.05f, options[0].rect.left, 0.001f)
-        assertEquals(0.08f, options[0].rect.top, 0.001f)
-        assertEquals(0.95f, options[0].rect.right, 0.001f)
-        assertEquals(0.91f, options[0].rect.bottom, 0.001f)
+        assertEquals(listOf(50, 20, 940, 980), options[0].box0To1000)
+        assertEquals(0.02f, options[0].rect.left, 0.001f)
+        assertEquals(0.05f, options[0].rect.top, 0.001f)
+        assertEquals(0.98f, options[0].rect.right, 0.001f)
+        assertEquals(0.94f, options[0].rect.bottom, 0.001f)
         assertEquals("Tight Subject", options[1].label)
+        assertEquals(0.19f, options[1].rect.left, 0.001f)
+        assertEquals(0.15f, options[1].rect.top, 0.001f)
+        assertEquals(0.81f, options[1].rect.right, 0.001f)
+        assertEquals(0.82f, options[1].rect.bottom, 0.001f)
     }
 
     @Test
@@ -108,11 +114,35 @@ class SmartCropAndAiEditorTest {
 
         val options = SmartCropEngine.parseVisionCropsJson(raw)
         assertEquals(1, options.size)
-        assertEquals(0.2f, options[0].rect.left, 0.001f)
-        assertEquals(0.1f, options[0].rect.top, 0.001f)
-        assertEquals(0.9f, options[0].rect.right, 0.001f)
-        assertEquals(0.85f, options[0].rect.bottom, 0.001f)
-        assertEquals(listOf(100, 200, 850, 900), options[0].box0To1000)
+        assertEquals(0.17f, options[0].rect.left, 0.001f)
+        assertEquals(0.07f, options[0].rect.top, 0.001f)
+        assertEquals(0.93f, options[0].rect.right, 0.001f)
+        assertEquals(0.88f, options[0].rect.bottom, 0.001f)
+        assertEquals(listOf(70, 170, 880, 930), options[0].box0To1000)
+    }
+
+    @Test
+    fun `parseVisionCropsJson skips safety buffer on full-width crops and clamps non-edge buffer to 0_to_100`() {
+        val fullWidthScreenshot = """
+            {"crops": [{"label": "Best Crop", "left": 1, "top": 7, "right": 99, "bottom": 92}]}
+        """.trimIndent()
+        val screenshotOptions = SmartCropEngine.parseVisionCropsJson(fullWidthScreenshot)
+        assertEquals(1, screenshotOptions.size)
+        assertEquals(0.01f, screenshotOptions[0].rect.left, 0.001f)
+        assertEquals(0.07f, screenshotOptions[0].rect.top, 0.001f)
+        assertEquals(0.99f, screenshotOptions[0].rect.right, 0.001f)
+        assertEquals(0.92f, screenshotOptions[0].rect.bottom, 0.001f)
+
+        val nearEdgeSubject = """
+            {"crops": [{"label": "Best Crop", "left": 0, "top": 2.5, "right": 97.5, "bottom": 99}]}
+        """.trimIndent()
+        val subjectOptions = SmartCropEngine.parseVisionCropsJson(nearEdgeSubject)
+        assertEquals(1, subjectOptions.size)
+        // left (0) and bottom (99) are edge sides -> unchanged; top (2.5) and right (97.5) clamp to 0 and 100
+        assertEquals(0.0f, subjectOptions[0].rect.left, 0.001f)
+        assertEquals(0.0f, subjectOptions[0].rect.top, 0.001f)
+        assertEquals(1.0f, subjectOptions[0].rect.right, 0.001f)
+        assertEquals(0.99f, subjectOptions[0].rect.bottom, 0.001f)
     }
 
     @Test
@@ -136,6 +166,55 @@ class SmartCropAndAiEditorTest {
         // Full-frame foreground >94% area should return null
         val fullMask = FloatArray(w * h) { 0.9f }
         assertNull(SmartCropEngine.extractSubjectBoundsFromMask(fullMask, w, h, threshold = 0.5f))
+    }
+
+    @Test
+    fun `mergeVisionAndSubjectOptions appends distinct Subject after Best Crop and skips near-duplicates`() {
+        val visionBest = SmartCropOption(
+            id = "ai_0",
+            label = "Best Crop",
+            rect = CropRect(0.05f, 0.08f, 0.95f, 0.92f),
+            box0To1000 = listOf(80, 50, 920, 950)
+        )
+        val distinctSubject = SmartCropOption(
+            id = "mlkit_subject",
+            label = "Best Crop",
+            rect = CropRect(0.25f, 0.20f, 0.72f, 0.78f),
+            box0To1000 = listOf(200, 250, 780, 720)
+        )
+
+        val merged = SmartCropEngine.mergeVisionAndSubjectOptions(
+            parsedOptions = listOf(visionBest),
+            subjectOption = distinctSubject
+        )
+        assertEquals(2, merged.size)
+        assertEquals("Best Crop", merged[0].label)
+        assertEquals("ai_0", merged[0].id)
+        assertEquals("Subject", merged[1].label)
+        assertEquals("mlkit_subject", merged[1].id)
+        assertEquals(distinctSubject.rect, merged[1].rect)
+
+        // Near-duplicate subject (IoU > 0.88f) should not be appended
+        val nearDuplicateSubject = SmartCropOption(
+            id = "mlkit_subject",
+            label = "Best Crop",
+            rect = CropRect(0.06f, 0.09f, 0.94f, 0.91f),
+            box0To1000 = listOf(90, 60, 910, 940)
+        )
+        assertTrue(visionBest.rect.iou(nearDuplicateSubject.rect) > 0.88f)
+        val deduped = SmartCropEngine.mergeVisionAndSubjectOptions(
+            parsedOptions = listOf(visionBest),
+            subjectOption = nearDuplicateSubject
+        )
+        assertEquals(1, deduped.size)
+        assertEquals("Best Crop", deduped[0].label)
+
+        // Null subject returns Vision AI options unchanged
+        val noSubject = SmartCropEngine.mergeVisionAndSubjectOptions(
+            parsedOptions = listOf(visionBest),
+            subjectOption = null
+        )
+        assertEquals(1, noSubject.size)
     }
 
     @Test

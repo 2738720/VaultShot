@@ -12,7 +12,10 @@ import kotlin.coroutines.resumeWithException
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.roundToInt
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.SerializationException
@@ -27,7 +30,8 @@ import kotlinx.serialization.json.doubleOrNull
 /**
  * Universal AI Smart Crop Engine:
  * - Primary Engine: Resizes image to max 1024px on long edge and queries the user's configured
- *   Vision AI for 1..2 spatial crop regions using explicit `left`, `top`, `right`, `bottom` (0..100) percentages.
+ *   Vision AI for 1..2 spatial crop regions using explicit `left`, `top`, `right`, `bottom` (0..100) percentages,
+ *   while running ML Kit Subject Segmentation concurrently and appending a `"Subject"` chip if distinct.
  * - Offline / No-Key Fallback: Uses ML Kit Subject Segmentation to isolate the foreground
  *   subject with 10% padding (with a safe full-frame fallback if no subject is isolated).
  */
@@ -41,6 +45,9 @@ object SmartCropEngine {
     private const val MIN_AI_CROP_FRACTION = 0.15f // 15% minimum width/height for AI crop percentages
     private const val MAX_AI_CROP_OPTIONS = 2
     private const val SUBJECT_PAD_FRACTION = 0.10f
+    private const val SUBJECT_DISTINCT_IOU_THRESHOLD = 0.88f
+    private const val EDGE_THRESHOLD_PCT = 2.0
+    private const val SAFETY_BUFFER_PCT = 3.0
 
     private val json = Json {
         ignoreUnknownKeys = true
@@ -61,6 +68,8 @@ object SmartCropEngine {
         {"crops": [{"label": "Best Crop", "left": 10, "top": 12, "right": 90, "bottom": 88}]}
 
         Rules:
+        - Err on the side of slightly looser framing (5–8% breathing room around the entire main subject) rather than clipping any part of an object, rim, lid, or text.
+        - For app screenshots, NEVER slice a UI card, text line, or header in half—align the top and bottom edges cleanly on empty gaps between sections/cards.
         - The first entry MUST be the primary recommended crop labeled "Best Crop".
         - Optional 2nd entry (only if genuinely distinct and clearly useful) should use a concise 1-3 word label such as "Tight Subject", "Card Only", "Portrait 4:5", or "16:9 Wide".
         - Every crop MUST include numeric percentage keys "left", "top", "right", "bottom" in 0..100 with left < right, top < bottom, (right - left) >= 15, and (bottom - top) >= 15.
@@ -74,36 +83,57 @@ object SmartCropEngine {
         isOnline: Boolean
     ): SmartCropAnalysis {
         var fallbackNote: String? = null
+        var precomputedSubjectOption: SmartCropOption? = null
+        var hasPrecomputedSubject = false
 
-        // Primary Engine: Vision AI Spatial Detection when API key is configured and online
+        // Primary Engine: Vision AI Spatial Detection when API key is configured and online,
+        // running ML Kit Subject Segmentation concurrently for zero added wait time.
         if (cloudAiConfig.isConfigured && isOnline) {
-            val jpegBytes = withContext(Dispatchers.Default) {
-                CloudAiClient.encodeBitmapToJpeg(
-                    bitmap = bitmap,
-                    maxDimensionPx = VISION_MAX_LONG_EDGE_PX,
-                    quality = VISION_JPEG_QUALITY
+            val (visionOutcome, subjectOption) = coroutineScope {
+                val visionDeferred = async {
+                    val jpegBytes = withContext(Dispatchers.Default) {
+                        CloudAiClient.encodeBitmapToJpeg(
+                            bitmap = bitmap,
+                            maxDimensionPx = VISION_MAX_LONG_EDGE_PX,
+                            quality = VISION_JPEG_QUALITY
+                        )
+                    }
+                    if (jpegBytes == null) {
+                        null to null
+                    } else {
+                        val aiResult = cloudAiClient.completeMultimodalJson(
+                            config = cloudAiConfig,
+                            systemInstruction = VISION_SYSTEM_INSTRUCTION,
+                            prompt = "Analyze this ${bitmap.width}x${bitmap.height} image and return the strict JSON {\"crops\": [{\"label\": \"Best Crop\", \"left\": ..., \"top\": ..., \"right\": ..., \"bottom\": ...}]} crop options using 0..100 percentage coordinates.",
+                            jpegBytes = jpegBytes,
+                            maxOutputTokens = 512
+                        )
+                        val parsedOptions = aiResult.getOrNull()?.let { raw ->
+                            runCatching { parseVisionCropsJson(raw) }
+                                .onFailure { Log.w(TAG, "Vision AI crop JSON parse failed: ${it.message}") }
+                                .getOrNull()
+                        }
+                        parsedOptions to aiResult
+                    }
+                }
+                val mlKitDeferred = async {
+                    detectSubjectCropWithMlKit(bitmap)
+                }
+                visionDeferred.await() to mlKitDeferred.await()
+            }
+
+            val (parsedOptions, aiResult) = visionOutcome
+            precomputedSubjectOption = subjectOption
+            hasPrecomputedSubject = true
+
+            if (!parsedOptions.isNullOrEmpty()) {
+                return SmartCropAnalysis(
+                    options = mergeVisionAndSubjectOptions(parsedOptions, subjectOption),
+                    usedVisionAi = true,
+                    engineLabel = "${cloudAiConfig.providerDisplayLabel} Vision"
                 )
             }
-            if (jpegBytes != null) {
-                val aiResult = cloudAiClient.completeMultimodalJson(
-                    config = cloudAiConfig,
-                    systemInstruction = VISION_SYSTEM_INSTRUCTION,
-                    prompt = "Analyze this ${bitmap.width}x${bitmap.height} image and return the strict JSON {\"crops\": [{\"label\": \"Best Crop\", \"left\": ..., \"top\": ..., \"right\": ..., \"bottom\": ...}]} crop options using 0..100 percentage coordinates.",
-                    jpegBytes = jpegBytes,
-                    maxOutputTokens = 512
-                )
-                val parsedOptions = aiResult.getOrNull()?.let { raw ->
-                    runCatching { parseVisionCropsJson(raw) }
-                        .onFailure { Log.w(TAG, "Vision AI crop JSON parse failed: ${it.message}") }
-                        .getOrNull()
-                }
-                if (!parsedOptions.isNullOrEmpty()) {
-                    return SmartCropAnalysis(
-                        options = parsedOptions,
-                        usedVisionAi = true,
-                        engineLabel = "${cloudAiConfig.providerDisplayLabel} Vision"
-                    )
-                }
+            if (aiResult != null) {
                 fallbackNote = aiResult.exceptionOrNull()?.message
                     ?.let { "Vision AI unavailable — using on-device subject crop" }
                     ?: "Vision AI returned no crop — using on-device subject crop"
@@ -112,8 +142,12 @@ object SmartCropEngine {
             fallbackNote = "Offline — using on-device ML Kit Subject Segmentation"
         }
 
-        // Offline / No-Key Fallback: ML Kit Subject Segmentation with 10% padding
-        val subjectOption = detectSubjectCropWithMlKit(bitmap)
+        // Offline / No-Key / Vision-Failure Fallback: ML Kit Subject Segmentation with 10% padding
+        val subjectOption = if (hasPrecomputedSubject) {
+            precomputedSubjectOption
+        } else {
+            detectSubjectCropWithMlKit(bitmap)
+        }
         if (subjectOption != null) {
             return SmartCropAnalysis(
                 options = listOf(subjectOption),
@@ -137,6 +171,19 @@ object SmartCropEngine {
             engineLabel = if (cloudAiConfig.isConfigured && !isOnline) "Offline Fallback" else "On-Device Ready",
             fallbackNote = fallbackNote
         )
+    }
+
+    internal fun mergeVisionAndSubjectOptions(
+        parsedOptions: List<SmartCropOption>,
+        subjectOption: SmartCropOption?
+    ): List<SmartCropOption> {
+        if (subjectOption == null) return parsedOptions
+        val isDistinct = parsedOptions.none { it.rect.iou(subjectOption.rect) > SUBJECT_DISTINCT_IOU_THRESHOLD }
+        return if (isDistinct) {
+            parsedOptions + subjectOption.copy(id = "mlkit_subject", label = "Subject")
+        } else {
+            parsedOptions
+        }
     }
 
     /**
@@ -180,11 +227,33 @@ object SmartCropEngine {
                 rawCoords.any { it > 0.0 && it < 1.0 }
             val scale = if (looksNormalized01) 100.0 else 1.0
 
+            val scaledLeft = rawLeft * scale
+            val scaledTop = rawTop * scale
+            val scaledRight = rawRight * scale
+            val scaledBottom = rawBottom * scale
+            if (!scaledLeft.isFinite() || !scaledTop.isFinite() || !scaledRight.isFinite() || !scaledBottom.isFinite()) {
+                continue
+            }
+            val clampedLeft = scaledLeft.coerceIn(0.0, 100.0)
+            val clampedTop = scaledTop.coerceIn(0.0, 100.0)
+            val clampedRight = scaledRight.coerceIn(0.0, 100.0)
+            val clampedBottom = scaledBottom.coerceIn(0.0, 100.0)
+            if (clampedLeft >= clampedRight || clampedTop >= clampedBottom) {
+                continue
+            }
+
+            val buffered = applySafetyBuffer(
+                leftPct = clampedLeft,
+                topPct = clampedTop,
+                rightPct = clampedRight,
+                bottomPct = clampedBottom
+            )
+
             val rect = validateAndClampPercentRect(
-                rawLeft = rawLeft * scale,
-                rawTop = rawTop * scale,
-                rawRight = rawRight * scale,
-                rawBottom = rawBottom * scale
+                rawLeft = buffered[0],
+                rawTop = buffered[1],
+                rawRight = buffered[2],
+                rawBottom = buffered[3]
             ) ?: continue
 
             // Skip near-duplicate boxes
@@ -218,6 +287,49 @@ object SmartCropEngine {
             throw SerializationException("Vision AI response contained no valid crop boxes.")
         }
         return results
+    }
+
+    /**
+     * Expands each non-edge side by +3% (clamped to 0..100) for non-full-width crops
+     * (`left > 2` or `right < 98`) so minor Vision AI coordinate drift never clips object edges.
+     */
+    internal fun applySafetyBuffer(
+        leftPct: Double,
+        topPct: Double,
+        rightPct: Double,
+        bottomPct: Double
+    ): DoubleArray {
+        val clampedLeft = leftPct.coerceIn(0.0, 100.0)
+        val clampedTop = topPct.coerceIn(0.0, 100.0)
+        val clampedRight = rightPct.coerceIn(0.0, 100.0)
+        val clampedBottom = bottomPct.coerceIn(0.0, 100.0)
+
+        val isNonFullWidth = clampedLeft > EDGE_THRESHOLD_PCT || clampedRight < (100.0 - EDGE_THRESHOLD_PCT)
+        if (!isNonFullWidth) {
+            return doubleArrayOf(clampedLeft, clampedTop, clampedRight, clampedBottom)
+        }
+
+        val bufferedLeft = if (clampedLeft > EDGE_THRESHOLD_PCT) {
+            (clampedLeft - SAFETY_BUFFER_PCT).coerceIn(0.0, 100.0)
+        } else {
+            clampedLeft
+        }
+        val bufferedTop = if (clampedTop > EDGE_THRESHOLD_PCT) {
+            (clampedTop - SAFETY_BUFFER_PCT).coerceIn(0.0, 100.0)
+        } else {
+            clampedTop
+        }
+        val bufferedRight = if (clampedRight < 100.0 - EDGE_THRESHOLD_PCT) {
+            (clampedRight + SAFETY_BUFFER_PCT).coerceIn(0.0, 100.0)
+        } else {
+            clampedRight
+        }
+        val bufferedBottom = if (clampedBottom < 100.0 - EDGE_THRESHOLD_PCT) {
+            (clampedBottom + SAFETY_BUFFER_PCT).coerceIn(0.0, 100.0)
+        } else {
+            clampedBottom
+        }
+        return doubleArrayOf(bufferedLeft, bufferedTop, bufferedRight, bufferedBottom)
     }
 
     /**
@@ -362,8 +474,10 @@ object SmartCropEngine {
                     rect = finalRect,
                     box0To1000 = gridBox
                 )
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Exception) {
-                Log.w(TAG, "ML Kit Subject Segmentation fallback failed: ${e.message}")
+                Log.w(TAG, "ML Kit Subject Segmentation failed: ${e.message}")
                 null
             } finally {
                 runCatching { segmenter.close() }

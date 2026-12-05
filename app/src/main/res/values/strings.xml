@@ -112,14 +112,11 @@
     <string name="share_link_mode_auto_subtitle">Picks the best host by privacy, file size, and expiry.</string>
     <string name="share_link_mode_encrypted_title">Private Encrypted (send.vis.ee)</string>
     <string name="share_link_mode_encrypted_subtitle">End-to-end encrypted on-device. Best for sensitive files.</string>
-    <string name="share_link_mode_preview_title">Quick Preview (storage.to)</string>
-    <string name="share_link_mode_preview_subtitle">Clean web preview page (up to 25 MB, 3 days).</string>
     <string name="share_link_mode_extended_title">Extended Link (gofile.io)</string>
     <string name="share_link_mode_extended_subtitle">Up to 100 MB, lasts 7 days.</string>
     <string name="share_link_mode_large_title">Large Files (litterbox.catbox.moe)</string>
     <string name="share_link_mode_large_subtitle">Big videos &amp; zips up to 1 GB (3 days).</string>
     <string name="share_link_status_encrypted">End-to-end encrypted on-device — key stays in your link</string>
-    <string name="share_link_status_preview">Clean web preview page on storage.to (up to 25 MB, 3 days)</string>
     <string name="share_link_status_extended">Hosted on gofile.io (up to 100 MB, lasts 7 days)</string>
     <string name="share_link_status_large">Hosted on litterbox.catbox.moe (up to 1 GB, 3 days)</string>
     <string name="share_link_expiry_label">Expires after</string>

@@ -134,7 +134,6 @@ class SendVisEeClient(
                 mimeType = resolvedMimeType
             )
             val authHeader = SendCrypto.deriveAuthHeader(secretKey)
-            val encryptKey = SendCrypto.deriveEncryptKey(secretKey)
 
             val metadataJson = buildJsonObject {
                 put("fileMetadata", encryptedMetadataB64)
@@ -145,7 +144,7 @@ class SendVisEeClient(
 
             val uploadedId = uploadViaWebSocket(
                 metadataJson = metadataJson,
-                encryptKey = encryptKey,
+                secretKey = secretKey,
                 plaintextSize = fileSize,
                 openPlaintextStream = { FileInputStream(uploadFile) },
                 onProgress = { uploadFrac ->
@@ -186,7 +185,7 @@ class SendVisEeClient(
 
     private suspend fun uploadViaWebSocket(
         metadataJson: String,
-        encryptKey: ByteArray,
+        secretKey: ByteArray,
         plaintextSize: Long,
         openPlaintextStream: () -> InputStream,
         onProgress: (Float) -> Unit
@@ -248,7 +247,7 @@ class SendVisEeClient(
             // Stream encrypted ECE content (21-byte header + chunked AES-GCM records) in 64 KB binary frames
             val eceSalt = SendCrypto.generateSecretKey()
             val header = SendCrypto.createEceHeader(eceSalt, ECE_RECORD_SIZE)
-            val (cek, baseNonce) = SendCrypto.deriveEceKeyAndNonce(encryptKey, eceSalt)
+            val (cek, baseNonce) = SendCrypto.deriveEceKeyAndNonce(secretKey, eceSalt)
 
             val sendBuffer = Buffer()
             sendBuffer.write(header)
@@ -548,11 +547,11 @@ object SendCrypto {
 
     /**
      * Derives the 16-byte CEK and 12-byte baseNonce using RFC 8188 `aes128gcm` HKDF-SHA256
-     * with `ikm = encryptKey` and `salt = eceSalt`.
+     * with `ikm = secretKey` and `salt = eceSalt`.
      */
-    fun deriveEceKeyAndNonce(encryptKey: ByteArray, eceSalt: ByteArray): Pair<ByteArray, ByteArray> {
-        val cek = hkdfSha256(encryptKey, eceSalt, ECE_KEY_INFO, 16)
-        val baseNonce = hkdfSha256(encryptKey, eceSalt, ECE_NONCE_INFO, 12)
+    fun deriveEceKeyAndNonce(secretKey: ByteArray, eceSalt: ByteArray): Pair<ByteArray, ByteArray> {
+        val cek = hkdfSha256(secretKey, eceSalt, ECE_KEY_INFO, 16)
+        val baseNonce = hkdfSha256(secretKey, eceSalt, ECE_NONCE_INFO, 12)
         return cek to baseNonce
     }
 
@@ -588,9 +587,8 @@ object SendCrypto {
         plaintext: ByteArray,
         eceSalt: ByteArray = generateSecretKey()
     ): ByteArray {
-        val encryptKey = deriveEncryptKey(secretKey)
         val header = createEceHeader(eceSalt, SendVisEeClient.ECE_RECORD_SIZE)
-        val (cek, baseNonce) = deriveEceKeyAndNonce(encryptKey, eceSalt)
+        val (cek, baseNonce) = deriveEceKeyAndNonce(secretKey, eceSalt)
 
         val out = ByteArrayOutputStream(header.size + plaintext.size + 64)
         out.write(header)
@@ -623,8 +621,7 @@ object SendCrypto {
             (fullEncryptedBytes[19].toInt() and 0xFF)
         val idLen = fullEncryptedBytes[20].toInt() and 0xFF
         var offset = 21 + idLen
-        val encryptKey = deriveEncryptKey(secretKey)
-        val (cek, nonceBase) = deriveEceKeyAndNonce(encryptKey, salt)
+        val (cek, nonceBase) = deriveEceKeyAndNonce(secretKey, salt)
 
         val out = ByteArrayOutputStream()
         var seq = 0L

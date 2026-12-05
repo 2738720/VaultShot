@@ -14,12 +14,10 @@ import com.vaultshot.app.domain.share.SensitivityDetector
 import com.vaultshot.app.domain.share.ShareExpiryOption
 import com.vaultshot.app.domain.share.ShareLinkManager
 import com.vaultshot.app.domain.share.SharingMode
-import com.vaultshot.app.domain.share.StorageToClient
 import java.io.BufferedInputStream
 import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
 import java.io.DataInputStream
-import java.io.File
 import java.io.IOException
 import java.net.ServerSocket
 import java.net.SocketTimeoutException
@@ -231,12 +229,11 @@ class ShareLinkFeatureTest {
     @Test
     fun sendCrypto_multiChunkEceEncryptDecryptRoundTrip() {
         val secretKey = SendCrypto.generateSecretKey()
-        val encryptKey = SendCrypto.deriveEncryptKey(secretKey)
         val salt = SendCrypto.generateSecretKey()
         val plaintext = Random(99).nextBytes(150_000) // spans 3 ECE records (> 2 * 65519)
 
         val header = SendCrypto.createEceHeader(salt)
-        val (cek, nonceBase) = SendCrypto.deriveEceKeyAndNonce(encryptKey, salt)
+        val (cek, nonceBase) = SendCrypto.deriveEceKeyAndNonce(secretKey, salt)
 
         val fullStream = ByteArrayOutputStream()
         fullStream.write(header)
@@ -262,15 +259,32 @@ class ShareLinkFeatureTest {
     @Test
     fun sendCrypto_emptyPayloadEceRoundTrip() {
         val secretKey = SendCrypto.generateSecretKey()
-        val encryptKey = SendCrypto.deriveEncryptKey(secretKey)
         val salt = SendCrypto.generateSecretKey()
         val header = SendCrypto.createEceHeader(salt)
-        val (cek, nonceBase) = SendCrypto.deriveEceKeyAndNonce(encryptKey, salt)
+        val (cek, nonceBase) = SendCrypto.deriveEceKeyAndNonce(secretKey, salt)
         val record = SendCrypto.encryptEceRecord(cek, nonceBase, 0L, ByteArray(0), isLast = true)
 
         val payload = header + record
         val decrypted = SendCrypto.decryptEcePayload(secretKey, payload)
         assertEquals(0, decrypted.size)
+    }
+
+    @Test
+    fun sendCrypto_eceUsesRawSecretKeyInsteadOfDerivedEncryptKey() {
+        val secretKey = SendCrypto.generateSecretKey()
+        val salt = SendCrypto.generateSecretKey()
+        val plaintext = "VaultShot E2EE RFC 8188 verification".toByteArray(Charsets.UTF_8)
+
+        val encrypted = SendCrypto.encryptEcePayload(secretKey, plaintext, salt)
+        assertArrayEquals(plaintext, SendCrypto.decryptEcePayload(secretKey, encrypted))
+
+        val (rawCek, rawNonce) = SendCrypto.deriveEceKeyAndNonce(secretKey, salt)
+        val (derivedCek, derivedNonce) = SendCrypto.deriveEceKeyAndNonce(
+            SendCrypto.deriveEncryptKey(secretKey),
+            salt
+        )
+        assertFalse(rawCek.contentEquals(derivedCek))
+        assertFalse(rawNonce.contentEquals(derivedNonce))
     }
 
     @Test
@@ -310,9 +324,9 @@ class ShareLinkFeatureTest {
             )
         )
 
-        // 3. Non-sensitive with size <= 25 MB (and not 7-day expiry) routes to storage.to
+        // 3. Non-sensitive standard share <= 100 MB (e.g. 10 MB) routes to gofile.io
         assertEquals(
-            ResolvedShareBackend.STORAGE_TO,
+            ResolvedShareBackend.GOFILE_IO,
             ShareLinkManager.resolveBackend(
                 mode = SharingMode.AUTO,
                 sensitivity = normal,
@@ -361,10 +375,9 @@ class ShareLinkFeatureTest {
             )
         )
 
-        // Non-sensitive <= 25 MB Auto upload falls back storage.to -> gofile.io -> litterbox.catbox.moe
+        // Non-sensitive <= 100 MB Auto upload routes to gofile.io with fallback to litterbox.catbox.moe
         assertEquals(
             listOf(
-                ResolvedShareBackend.STORAGE_TO,
                 ResolvedShareBackend.GOFILE_IO,
                 ResolvedShareBackend.LITTERBOX
             ),
@@ -392,6 +405,27 @@ class ShareLinkFeatureTest {
     }
 
     @Test
+    fun shareLinkManager_exposesOnlySupportedSharingModesAndBackends() {
+        assertEquals(
+            listOf(
+                SharingMode.AUTO,
+                SharingMode.PRIVATE_ENCRYPTED,
+                SharingMode.EXTENDED_LINK,
+                SharingMode.LARGE_FILES
+            ),
+            SharingMode.entries
+        )
+        assertEquals(
+            listOf(
+                ResolvedShareBackend.SEND_VIS_EE,
+                ResolvedShareBackend.GOFILE_IO,
+                ResolvedShareBackend.LITTERBOX
+            ),
+            ResolvedShareBackend.entries
+        )
+    }
+
+    @Test
     fun shareLinkManager_liveAutoHelperTextMatchesExamples() {
         val mb = 1024L * 1024L
         val sensitive = SelectionSensitivityResult(isSensitive = true)
@@ -409,7 +443,7 @@ class ShareLinkFeatureTest {
         )
 
         assertEquals(
-            "Photo (3.2 MB) → Quick Preview",
+            "Photo (3.2 MB) → Extended Link",
             ShareLinkManager.buildAutoStatusText(
                 sensitivity = normal,
                 totalBytes = (3.2 * mb).toLong(),
@@ -446,48 +480,6 @@ class ShareLinkFeatureTest {
     fun mediaUploadSource_zipFileNameFollowsYyyyMmDdFormat() {
         val zipName = MediaUploadSource.buildShareZipFileName()
         assertTrue(zipName.matches(Regex("""^VaultShot_Share_\d{8}\.zip$""")))
-    }
-
-    @Test
-    fun storageToClient_sendsActualMimeTypeOnMultipartFilePartInsteadOfOctetStream() = runBlocking {
-        val context = RuntimeEnvironment.getApplication()
-        val pngBytes = byteArrayOf(
-            0x89.toByte(), 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A,
-            0x00, 0x00, 0x00, 0x0D, 0x49, 0x48, 0x44, 0x52
-        )
-        var capturedRequest: Request? = null
-        var capturedPartContentType: String? = null
-
-        val testHttpClient = OkHttpClient.Builder()
-            .addInterceptor { chain ->
-                val req = chain.request()
-                capturedRequest = req
-                val multipart = req.body as? MultipartBody
-                val firstPart = multipart?.part(0)
-                capturedPartContentType = firstPart?.body?.contentType()?.toString()
-                Response.Builder()
-                    .request(req)
-                    .protocol(Protocol.HTTP_1_1)
-                    .code(200)
-                    .message("OK")
-                    .body("""{"url":"https://storage.to/abc123"}""".toResponseBody("application/json".toMediaType()))
-                    .build()
-            }
-            .build()
-
-        val client = StorageToClient(context = context, httpClient = testHttpClient)
-        val payload = ResolvedUploadFile(
-            displayName = "screenshot.png",
-            mimeType = "application/octet-stream",
-            sizeBytes = pngBytes.size.toLong(),
-            openInputStream = { ByteArrayInputStream(pngBytes) }
-        )
-
-        val result = client.uploadPayload(payload = payload, itemCount = 1) {}
-        assertEquals("https://storage.to/abc123", result.url)
-        assertNotNull(capturedRequest)
-        assertEquals("https://storage.to/api/sharex/upload", capturedRequest?.url?.toString())
-        assertEquals("image/png", capturedPartContentType)
     }
 
     @Test
@@ -575,66 +567,6 @@ class ShareLinkFeatureTest {
         assertEquals("https://gofile.io/d/vShot77", result.url)
         assertEquals(ResolvedShareBackend.GOFILE_IO, result.backend)
         assertEquals("gofile.io", result.backend.hostName)
-    }
-
-    @Test
-    fun storageToClient_writesExactUnmodifiedBytesAndMatchesContentLength() = runBlocking {
-        val context = RuntimeEnvironment.getApplication()
-        val payloadBytes = byteArrayOf(
-            0x89.toByte(), 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A,
-            0x00, 0x00, 0x00, 0x0D, 0x49, 0x48, 0x44, 0x52
-        ) + Random(123).nextBytes(72_500)
-        val tempFile = File(context.cacheDir, "storage_test_${System.nanoTime()}.png").apply {
-            writeBytes(payloadBytes)
-        }
-        var capturedContentDisposition: String? = null
-        var capturedContentLength: Long = -1L
-        var writtenBytes = ByteArray(0)
-        val progressEvents = mutableListOf<Float>()
-
-        val testHttpClient = StorageToClient.defaultOkHttpClient().newBuilder()
-            .addInterceptor { chain ->
-                val req = chain.request()
-                val multipart = req.body as MultipartBody
-                assertEquals(1, multipart.size)
-                val part = multipart.part(0)
-                capturedContentDisposition = part.headers?.get("Content-Disposition")
-                capturedContentLength = part.body.contentLength()
-                val buffer = Buffer()
-                part.body.writeTo(buffer)
-                writtenBytes = buffer.readByteArray()
-                Response.Builder()
-                    .request(req)
-                    .protocol(Protocol.HTTP_1_1)
-                    .code(200)
-                    .message("OK")
-                    .body("""{"url":"https://storage.to/cleanImg"}""".toResponseBody("application/json".toMediaType()))
-                    .build()
-            }
-            .build()
-
-        try {
-            val client = StorageToClient(context = context, httpClient = testHttpClient)
-            val payload = ResolvedUploadFile(
-                displayName = "clean_shot.png",
-                mimeType = "image/png",
-                sizeBytes = tempFile.length(),
-                openInputStream = { tempFile.inputStream() },
-                file = tempFile
-            )
-            val result = client.uploadPayload(payload = payload, itemCount = 1) { progress ->
-                progressEvents += progress.fraction
-            }
-            assertEquals("https://storage.to/cleanImg", result.url)
-            assertTrue(capturedContentDisposition?.contains("""name="file"""") == true)
-            assertTrue(capturedContentDisposition?.contains("""filename="clean_shot.png"""") == true)
-            assertEquals(payloadBytes.size.toLong(), capturedContentLength)
-            assertEquals(payloadBytes.size, writtenBytes.size)
-            assertArrayEquals(payloadBytes, writtenBytes)
-            assertTrue(progressEvents.any { it in 0.20f..0.94f })
-        } finally {
-            tempFile.delete()
-        }
     }
 
     @Test

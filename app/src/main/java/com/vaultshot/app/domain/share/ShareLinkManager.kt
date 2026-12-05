@@ -10,11 +10,11 @@ import kotlin.math.roundToInt
 
 class ShareLinkManager(
     context: Context,
-    preferences: VaultPreferences
+    @Suppress("UNUSED_PARAMETER")
+    preferences: VaultPreferences? = null
 ) {
     private val appContext = context.applicationContext
     private val sendVisEeClient = SendVisEeClient(appContext)
-    private val storageToClient = StorageToClient(appContext, preferences)
     private val goFileClient = GoFileClient(appContext)
     private val litterboxClient = LitterboxClient(appContext)
 
@@ -181,12 +181,6 @@ class ShareLinkManager(
                     expiry = expiry,
                     onProgress = onProgress
                 )
-            ResolvedShareBackend.STORAGE_TO ->
-                storageToClient.uploadPayload(
-                    payload = payload,
-                    itemCount = itemCount,
-                    onProgress = onProgress
-                )
             ResolvedShareBackend.GOFILE_IO ->
                 goFileClient.uploadPayload(
                     payload = payload,
@@ -203,13 +197,11 @@ class ShareLinkManager(
     }
 
     companion object {
-        const val MAX_STORAGE_TO_BYTES = 25L * 1024L * 1024L      // 25 MB
         const val MAX_GOFILE_BYTES = 100L * 1024L * 1024L         // 100 MB
         const val MAX_TMPFILE_BYTES = MAX_GOFILE_BYTES            // 100 MB (legacy alias)
         const val MAX_LITTERBOX_BYTES = 1024L * 1024L * 1024L     // 1 GB
 
         private val UNENCRYPTED_FALLBACK_ORDER = listOf(
-            ResolvedShareBackend.STORAGE_TO,
             ResolvedShareBackend.GOFILE_IO,
             ResolvedShareBackend.LITTERBOX
         )
@@ -217,25 +209,20 @@ class ShareLinkManager(
         /**
          * Smart Auto routing in exact priority order:
          * 1. Sensitive item flagged by [SensitivityDetector] -> `send.vis.ee`
-         * 2. Selected expiry is 7 days and size <= 100 MB -> `gofile.io`
-         * 3. Size <= 25 MB -> `storage.to`
-         * 4. Size <= 100 MB -> `gofile.io`
-         * 5. Else (up to 1 GB) -> `litterbox.catbox.moe`
+         * 2. Standard shares up to 100 MB -> `gofile.io`
+         * 3. Large files (> 100 MB up to 1 GB) -> `litterbox.catbox.moe`
          */
         fun resolveBackend(
             mode: SharingMode,
             sensitivity: SelectionSensitivityResult,
             totalBytes: Long = 0L,
+            @Suppress("UNUSED_PARAMETER")
             expiry: ShareExpiryOption = ShareExpiryOption.THREE_DAYS
         ): ResolvedShareBackend {
             return when (mode) {
                 SharingMode.AUTO -> {
                     when {
                         sensitivity.isSensitive -> ResolvedShareBackend.SEND_VIS_EE
-                        expiry == ShareExpiryOption.SEVEN_DAYS && totalBytes <= MAX_GOFILE_BYTES ->
-                            ResolvedShareBackend.GOFILE_IO
-                        totalBytes <= MAX_STORAGE_TO_BYTES ->
-                            ResolvedShareBackend.STORAGE_TO
                         totalBytes <= MAX_GOFILE_BYTES ->
                             ResolvedShareBackend.GOFILE_IO
                         else ->
@@ -243,7 +230,6 @@ class ShareLinkManager(
                     }
                 }
                 SharingMode.PRIVATE_ENCRYPTED -> ResolvedShareBackend.SEND_VIS_EE
-                SharingMode.QUICK_PREVIEW -> ResolvedShareBackend.STORAGE_TO
                 SharingMode.EXTENDED_LINK -> ResolvedShareBackend.GOFILE_IO
                 SharingMode.LARGE_FILES -> ResolvedShareBackend.LITTERBOX
             }
@@ -253,8 +239,8 @@ class ShareLinkManager(
          * Returns the ordered candidate backends for an upload.
          * - Sensitive items on Auto NEVER fall back to an unencrypted host.
          * - Explicit (non-Auto) modes only attempt the explicitly chosen host.
-         * - Non-sensitive Auto uploads start at the primary host and fall back along
-         *   `storage.to` -> `gofile.io` -> `litterbox.catbox.moe` for eligible file sizes.
+         * - Non-sensitive Auto uploads start at `gofile.io` and fall back to
+         *   `litterbox.catbox.moe` (or start at `litterbox.catbox.moe` > 100 MB).
          */
         fun buildCandidateBackends(
             mode: SharingMode,
@@ -285,7 +271,6 @@ class ShareLinkManager(
 
         fun isEligibleUnencryptedHost(backend: ResolvedShareBackend, totalBytes: Long): Boolean {
             return when (backend) {
-                ResolvedShareBackend.STORAGE_TO -> totalBytes <= MAX_STORAGE_TO_BYTES
                 ResolvedShareBackend.GOFILE_IO -> totalBytes <= MAX_GOFILE_BYTES
                 ResolvedShareBackend.LITTERBOX -> totalBytes <= MAX_LITTERBOX_BYTES
                 ResolvedShareBackend.SEND_VIS_EE -> false
@@ -296,8 +281,8 @@ class ShareLinkManager(
          * Formats live helper text shown directly below the Sharing Mode dropdown when Auto is selected.
          * Examples:
          * - "Sensitive info detected → Private Encrypted"
-         * - "Photo (3.2 MB) → Quick Preview"
          * - "7-day expiry → Extended Link"
+         * - "Photo (3.2 MB) → Extended Link"
          * - "Large video (180 MB) → Large Files"
          */
         fun buildAutoStatusText(
@@ -316,14 +301,6 @@ class ShareLinkManager(
 
             val sizeLabel = formatSizeLabel(totalBytes)
             return when {
-                totalBytes <= MAX_STORAGE_TO_BYTES -> {
-                    val subject = when {
-                        itemCount <= 1 && hasVideo -> "Video"
-                        itemCount <= 1 -> "Photo"
-                        else -> "$itemCount items"
-                    }
-                    "$subject ($sizeLabel) → Quick Preview"
-                }
                 totalBytes <= MAX_GOFILE_BYTES -> {
                     val subject = when {
                         itemCount <= 1 && hasVideo -> "Video"

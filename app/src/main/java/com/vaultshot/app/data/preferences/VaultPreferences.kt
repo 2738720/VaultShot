@@ -12,7 +12,6 @@ import androidx.datastore.preferences.core.stringSetPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import com.vaultshot.app.data.local.ScreenshotEntity
 import com.vaultshot.app.domain.media.DeviceMediaFolder
-import java.security.SecureRandom
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
@@ -494,7 +493,6 @@ class VaultPreferences(private val context: Context) {
         val SMART_AI_INDEXING_ENABLED = booleanPreferencesKey("smart_ai_indexing_enabled")
         val DISMISSED_VAULT_AI_BANNER = booleanPreferencesKey("dismissed_vault_ai_banner")
         val HAS_SEEN_SWIPE_LOCK_TIP = booleanPreferencesKey("has_seen_swipe_lock_tip")
-        val STORAGE_TO_VISITOR_TOKEN = stringPreferencesKey("storage_to_visitor_token")
         val SPACE_SAVER_OPTIMIZED_SIGNATURES = stringSetPreferencesKey("space_saver_optimized_signatures")
 
         val CLOUD_BACKUP_PROVIDER = stringPreferencesKey("cloud_backup_provider")
@@ -778,29 +776,6 @@ class VaultPreferences(private val context: Context) {
             val current = prefs[Keys.SPACE_SAVER_OPTIMIZED_SIGNATURES] ?: emptySet()
             prefs[Keys.SPACE_SAVER_OPTIMIZED_SIGNATURES] = (current + signature).toList().takeLast(1500).toSet()
         }
-    }
-
-    suspend fun getOrCreateStorageToVisitorToken(): String {
-        val current = context.vaultDataStore.data.first()[Keys.STORAGE_TO_VISITOR_TOKEN]
-        if (!current.isNullOrBlank()) return current
-
-        var generated = ""
-        context.vaultDataStore.edit { prefs ->
-            val existing = prefs[Keys.STORAGE_TO_VISITOR_TOKEN]
-            if (!existing.isNullOrBlank()) {
-                generated = existing
-            } else {
-                generated = generateVisitorToken()
-                prefs[Keys.STORAGE_TO_VISITOR_TOKEN] = generated
-            }
-        }
-        return generated
-    }
-
-    private fun generateVisitorToken(): String {
-        val bytes = ByteArray(16)
-        SecureRandom().nextBytes(bytes)
-        return bytes.joinToString(separator = "") { b -> "%02x".format(b) }
     }
 
     suspend fun setCloudBackupProvider(provider: CloudBackupProviderType) {

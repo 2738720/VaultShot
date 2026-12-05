@@ -5,7 +5,6 @@ import android.graphics.Bitmap
 enum class SharingMode {
     AUTO,
     PRIVATE_ENCRYPTED,
-    QUICK_PREVIEW,
     EXTENDED_LINK,
     LARGE_FILES
 }
@@ -20,12 +19,6 @@ enum class ResolvedShareBackend(
         displayName = "Private Encrypted",
         hostName = "send.vis.ee",
         isEncrypted = true,
-        defaultExpiryLabel = "Expires in 3 days"
-    ),
-    STORAGE_TO(
-        displayName = "Quick Preview",
-        hostName = "storage.to",
-        isEncrypted = false,
         defaultExpiryLabel = "Expires in 3 days"
     ),
     GOFILE_IO(
@@ -49,13 +42,12 @@ enum class ResolvedShareBackend(
 
 enum class ShareExpiryOption(
     val label: String,
-    val seconds: Long,
-    val storageToDays: Int
+    val seconds: Long
 ) {
-    ONE_HOUR("1 Hour", 3_600L, 1),
-    ONE_DAY("24 Hours", 86_400L, 1),
-    THREE_DAYS("3 Days", 259_200L, 3),
-    SEVEN_DAYS("7 Days", 604_800L, 7)
+    ONE_HOUR("1 Hour", 3_600L),
+    ONE_DAY("24 Hours", 86_400L),
+    THREE_DAYS("3 Days", 259_200L),
+    SEVEN_DAYS("7 Days", 604_800L)
 }
 
 data class ShareUploadProgress(
