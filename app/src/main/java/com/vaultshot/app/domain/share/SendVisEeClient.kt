@@ -3,8 +3,6 @@ package com.vaultshot.app.domain.share
 import android.content.Context
 import com.vaultshot.app.data.local.ScreenshotEntity
 import java.io.ByteArrayOutputStream
-import java.io.File
-import java.io.FileInputStream
 import java.io.IOException
 import java.io.InputStream
 import java.security.SecureRandom
@@ -22,9 +20,11 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.booleanOrNull
+import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.jsonObject
@@ -38,8 +38,8 @@ import okhttp3.WebSocketListener
 import okio.ByteString.Companion.toByteString
 
 /**
- * Client for `https://send.vis.ee` implementing Firefox Send v3 client-side
- * AES-GCM + ECE (`aes128gcm`, RFC 8188) encryption over `wss://send.vis.ee/api/ws`.
+ * Client for `https://send.vis.ee` implementing exact Firefox Send v3 client-side
+ * AES-128-GCM + ECE (`aes128gcm`, RFC 8188) encryption over `wss://send.vis.ee/api/ws`.
  *
  * The 16-byte secret key is kept exclusively in the URL `#fragment` and never sent to the server.
  */
@@ -62,125 +62,109 @@ class SendVisEeClient(
             throw IllegalArgumentException("No items selected to upload")
         }
 
-        var tempZipFile: File? = null
-        var singleResolved: ResolvedUploadFile? = null
+        val payload = MediaUploadSource.prepareUploadPayload(
+            context = context,
+            items = items,
+            stripExif = stripExif
+        ) { done, total ->
+            onProgress(
+                ShareUploadProgress(
+                    stage = "Packaging $done of $total into ${MediaUploadSource.buildShareZipFileName()}…",
+                    fraction = (0.06f + 0.16f * (done.toFloat() / total.coerceAtLeast(1))).coerceIn(0.06f, 0.22f),
+                    currentItem = done,
+                    totalItems = total
+                )
+            )
+        }
 
         try {
-            val uploadName: String
-            val uploadMime: String
-            val uploadSize: Long
-            val openStream: () -> InputStream
-
-            if (items.size >= 2) {
-                onProgress(
-                    ShareUploadProgress(
-                        stage = "Packaging ${items.size} items into encrypted archive…",
-                        fraction = 0.06f,
-                        currentItem = 0,
-                        totalItems = items.size
-                    )
-                )
-                val zipFile = MediaUploadSource.createZipArchive(
-                    context = context,
-                    items = items,
-                    stripExif = stripExif
-                ) { done, total ->
-                    onProgress(
-                        ShareUploadProgress(
-                            stage = "Packaging $done of $total…",
-                            fraction = (0.06f + 0.16f * (done.toFloat() / total.coerceAtLeast(1))).coerceIn(0.06f, 0.22f),
-                            currentItem = done,
-                            totalItems = total
-                        )
-                    )
-                }
-                tempZipFile = zipFile
-                uploadName = "VaultShot_${items.size}_items.zip"
-                uploadMime = "application/zip"
-                uploadSize = zipFile.length()
-                openStream = { FileInputStream(zipFile).buffered(ECE_PLAINTEXT_CHUNK_BYTES) }
-            } else {
-                val resolved = MediaUploadSource.resolveFile(context, items.first(), stripExif = stripExif)
-                singleResolved = resolved
-                uploadName = resolved.displayName
-                uploadMime = resolved.mimeType
-                uploadSize = resolved.sizeBytes
-                openStream = resolved.openInputStream
-            }
-
-            currentCoroutineContext().ensureActive()
-            onProgress(
-                ShareUploadProgress(
-                    stage = "Generating encryption keys…",
-                    fraction = 0.24f,
-                    currentItem = 1,
-                    totalItems = items.size
-                )
-            )
-
-            val secretKey = SendCrypto.generateSecretKey()
-            val keyFragment = SendCrypto.base64UrlEncodeNoPad(secretKey)
-            val encryptedMetadataB64 = SendCrypto.encryptMetadata(
-                secretKey = secretKey,
-                fileName = uploadName,
-                sizeBytes = uploadSize,
-                mimeType = uploadMime
-            )
-            val authHeader = SendCrypto.deriveAuthHeader(secretKey)
-
-            val metadataJson = buildJsonObject {
-                put("fileMetadata", encryptedMetadataB64)
-                put("authorization", authHeader)
-                put("timeLimit", expiry.seconds)
-                put("dlimit", DEFAULT_DOWNLOAD_LIMIT)
-            }.toString()
-
-            val fileId = uploadViaWebSocket(
-                metadataJson = metadataJson,
-                secretKey = secretKey,
-                plaintextSize = uploadSize,
-                openPlaintextStream = openStream,
-                onProgress = { uploadFrac ->
-                    val scaled = (0.26f + 0.70f * uploadFrac).coerceIn(0.26f, 0.96f)
-                    onProgress(
-                        ShareUploadProgress(
-                            stage = "Encrypting & uploading privately…",
-                            fraction = scaled,
-                            currentItem = items.size,
-                            totalItems = items.size
-                        )
-                    )
-                }
-            )
-
-            onProgress(
-                ShareUploadProgress(
-                    stage = "Finalizing encrypted link…",
-                    fraction = 0.98f,
-                    currentItem = items.size,
-                    totalItems = items.size
-                )
-            )
-
-            val shareUrl = "$PUBLIC_BASE_URL/download/$fileId/#$keyFragment"
-
-            ShareLinkResult(
-                url = shareUrl,
-                backend = ResolvedShareBackend.SEND_VIS_EE,
+            uploadPayload(
+                payload = payload,
                 itemCount = items.size,
-                expiryLabel = "Expires in ${expiry.label.lowercase()}",
-                isEncrypted = true,
-                totalBytes = uploadSize
+                expiry = expiry,
+                onProgress = onProgress
             )
         } finally {
-            runCatching { singleResolved?.cleanup() }
-            runCatching { tempZipFile?.delete() }
+            runCatching { payload.cleanup() }
         }
+    }
+
+    suspend fun uploadPayload(
+        payload: ResolvedUploadFile,
+        itemCount: Int,
+        expiry: ShareExpiryOption,
+        onProgress: (ShareUploadProgress) -> Unit
+    ): ShareLinkResult = withContext(Dispatchers.IO) {
+        currentCoroutineContext().ensureActive()
+        onProgress(
+            ShareUploadProgress(
+                stage = "Generating encryption keys…",
+                fraction = 0.24f,
+                currentItem = 1,
+                totalItems = itemCount
+            )
+        )
+
+        val secretKey = SendCrypto.generateSecretKey()
+        val keyFragment = SendCrypto.base64UrlEncodeNoPad(secretKey)
+        val encryptedMetadataB64 = SendCrypto.encryptMetadata(
+            secretKey = secretKey,
+            fileName = payload.displayName,
+            sizeBytes = payload.sizeBytes,
+            mimeType = payload.mimeType
+        )
+        val authHeader = SendCrypto.deriveAuthHeader(secretKey)
+        val encryptKey = SendCrypto.deriveEncryptKey(secretKey)
+
+        val metadataJson = buildJsonObject {
+            put("fileMetadata", encryptedMetadataB64)
+            put("authorization", authHeader)
+            put("timeLimit", expiry.seconds)
+            put("dlimit", DEFAULT_DOWNLOAD_LIMIT)
+        }.toString()
+
+        val fileId = uploadViaWebSocket(
+            metadataJson = metadataJson,
+            encryptKey = encryptKey,
+            plaintextSize = payload.sizeBytes,
+            openPlaintextStream = payload.openInputStream,
+            onProgress = { uploadFrac ->
+                val scaled = (0.26f + 0.70f * uploadFrac).coerceIn(0.26f, 0.96f)
+                onProgress(
+                    ShareUploadProgress(
+                        stage = "Encrypting & uploading privately…",
+                        fraction = scaled,
+                        currentItem = itemCount,
+                        totalItems = itemCount
+                    )
+                )
+            }
+        )
+
+        onProgress(
+            ShareUploadProgress(
+                stage = "Finalizing encrypted link…",
+                fraction = 0.98f,
+                currentItem = itemCount,
+                totalItems = itemCount
+            )
+        )
+
+        val shareUrl = "$PUBLIC_BASE_URL/download/$fileId/#$keyFragment"
+
+        ShareLinkResult(
+            url = shareUrl,
+            backend = ResolvedShareBackend.SEND_VIS_EE,
+            itemCount = itemCount,
+            expiryLabel = "Expires in ${expiry.label.lowercase()}",
+            isEncrypted = true,
+            totalBytes = payload.sizeBytes
+        )
     }
 
     private suspend fun uploadViaWebSocket(
         metadataJson: String,
-        secretKey: ByteArray,
+        encryptKey: ByteArray,
         plaintextSize: Long,
         openPlaintextStream: () -> InputStream,
         onProgress: (Float) -> Unit
@@ -237,17 +221,39 @@ class SendVisEeClient(
                 throw IOException("send.vis.ee error: $err")
             }
 
-            val fileId = extractFileId(initObj)
-                ?: throw IOException("send.vis.ee did not return a file ID")
+            var fileId = extractFileId(initObj)
 
-            // Stream encrypted ECE content (21-byte header + chunked AES-GCM records + 0x00 EOF)
-            val salt = SendCrypto.generateSecretKey()
-            val header = SendCrypto.createEceHeader(salt)
-            val (cek, nonceBase) = SendCrypto.deriveEceKeyAndNonce(secretKey, salt)
+            // Stream encrypted ECE content (21-byte header + chunked AES-GCM records) in 64 KB binary frames
+            val eceSalt = SendCrypto.generateSecretKey()
+            val header = SendCrypto.createEceHeader(eceSalt, ECE_RECORD_SIZE)
+            val (cek, baseNonce) = SendCrypto.deriveEceKeyAndNonce(encryptKey, eceSalt)
 
-            waitForBackpressure(ws)
-            if (!ws.send(header.toByteString())) {
-                throw IOException("Failed to stream encryption header")
+            val frameBuffer = ByteArrayOutputStream(WS_BINARY_FRAME_SIZE * 2)
+            frameBuffer.write(header)
+
+            suspend fun flushFullBinaryFrames(forceAll: Boolean) {
+                val allBytes = frameBuffer.toByteArray()
+                frameBuffer.reset()
+                var offset = 0
+                while (offset + WS_BINARY_FRAME_SIZE <= allBytes.size) {
+                    waitForBackpressure(ws)
+                    val frame = allBytes.copyOfRange(offset, offset + WS_BINARY_FRAME_SIZE)
+                    if (!ws.send(frame.toByteString())) {
+                        throw IOException("Failed to send encrypted binary frame to send.vis.ee")
+                    }
+                    offset += WS_BINARY_FRAME_SIZE
+                }
+                if (offset < allBytes.size) {
+                    val remainder = allBytes.copyOfRange(offset, allBytes.size)
+                    if (forceAll) {
+                        waitForBackpressure(ws)
+                        if (!ws.send(remainder.toByteString())) {
+                            throw IOException("Failed to send final encrypted binary frame to send.vis.ee")
+                        }
+                    } else {
+                        frameBuffer.write(remainder)
+                    }
+                }
             }
 
             val coroutineCtx = currentCoroutineContext()
@@ -258,18 +264,15 @@ class SendVisEeClient(
             openPlaintextStream().use { input ->
                 var currentBuf = readExactlyOrEof(input, ECE_PLAINTEXT_CHUNK_BYTES)
                 if (currentBuf.isEmpty()) {
-                    // Empty payload still gets a single final ECE record with 0x02 delimiter
                     val encrypted = SendCrypto.encryptEceRecord(
                         cek = cek,
-                        nonceBase = nonceBase,
+                        nonceBase = baseNonce,
                         seq = 0L,
                         plaintext = ByteArray(0),
                         isLast = true
                     )
-                    waitForBackpressure(ws)
-                    if (!ws.send(encrypted.toByteString())) {
-                        throw IOException("Failed to send encrypted data")
-                    }
+                    frameBuffer.write(encrypted)
+                    flushFullBinaryFrames(forceAll = true)
                 } else {
                     while (currentBuf.isNotEmpty()) {
                         coroutineCtx.ensureActive()
@@ -278,16 +281,13 @@ class SendVisEeClient(
 
                         val encrypted = SendCrypto.encryptEceRecord(
                             cek = cek,
-                            nonceBase = nonceBase,
+                            nonceBase = baseNonce,
                             seq = seq,
                             plaintext = currentBuf,
                             isLast = isLast
                         )
-
-                        waitForBackpressure(ws)
-                        if (!ws.send(encrypted.toByteString())) {
-                            throw IOException("Failed to send encrypted chunk")
-                        }
+                        frameBuffer.write(encrypted)
+                        flushFullBinaryFrames(forceAll = isLast)
 
                         sentPlaintext += currentBuf.size
                         seq += 1L
@@ -297,7 +297,7 @@ class SendVisEeClient(
                 }
             }
 
-            // Send 1-byte EOF marker expected by Firefox Send WebSocket server
+            // Send single-byte binary frame [0x00] for EOF
             waitForBackpressure(ws)
             if (!ws.send(byteArrayOf(0x00).toByteString())) {
                 throw IOException("Failed to complete encrypted upload")
@@ -312,8 +312,11 @@ class SendVisEeClient(
             if (!ok) {
                 throw IOException("send.vis.ee did not confirm upload completion")
             }
+            if (fileId == null) {
+                fileId = extractFileId(ackObj)
+            }
 
-            return fileId
+            return fileId ?: throw IOException("send.vis.ee did not return a file ID")
         } catch (c: CancellationException) {
             ws.cancel()
             throw c
@@ -381,9 +384,10 @@ class SendVisEeClient(
         private const val WEBSOCKET_URL = "wss://send.vis.ee/api/ws"
         private const val DEFAULT_DOWNLOAD_LIMIT = 5
         private const val MAX_WS_QUEUE_BYTES = 1_048_576L
+        const val WS_BINARY_FRAME_SIZE = 65_536
         const val ECE_RECORD_SIZE = 65_536
         const val ECE_TAG_SIZE = 16
-        const val ECE_PLAINTEXT_CHUNK_BYTES = ECE_RECORD_SIZE - 1 - ECE_TAG_SIZE
+        const val ECE_PLAINTEXT_CHUNK_BYTES = ECE_RECORD_SIZE - 17
 
         fun defaultOkHttpClient(): OkHttpClient = OkHttpClient.Builder()
             .connectTimeout(30, TimeUnit.SECONDS)
@@ -395,15 +399,16 @@ class SendVisEeClient(
 }
 
 /**
- * Pure JVM + `javax.crypto` implementation of Firefox Send v3 key derivation,
- * metadata AES-GCM encryption, and RFC 8188 (`aes128gcm`) chunked encryption.
+ * Exact Firefox Send v3 key derivation (HKDF-SHA256 for `authentication`, `metadata`, `encryption`),
+ * metadata AES-128-GCM encryption with `manifest.files`, and RFC 8188 (`aes128gcm`) ECE encryption.
  */
 object SendCrypto {
     private val secureRandom = SecureRandom()
     private val json = Json { ignoreUnknownKeys = true }
 
-    private val METADATA_INFO = "metadata".toByteArray(Charsets.UTF_8)
     private val AUTH_INFO = "authentication".toByteArray(Charsets.UTF_8)
+    private val METADATA_INFO = "metadata".toByteArray(Charsets.UTF_8)
+    private val ENCRYPTION_INFO = "encryption".toByteArray(Charsets.UTF_8)
     private val ECE_KEY_INFO = "Content-Encoding: aes128gcm\u0000".toByteArray(Charsets.UTF_8)
     private val ECE_NONCE_INFO = "Content-Encoding: nonce\u0000".toByteArray(Charsets.UTF_8)
 
@@ -438,14 +443,46 @@ object SendCrypto {
         return result
     }
 
-    fun deriveMetaKey(secretKey: ByteArray): ByteArray =
-        hkdfSha256(secretKey, ByteArray(32), METADATA_INFO, 16)
-
     fun deriveAuthKey(secretKey: ByteArray): ByteArray =
-        hkdfSha256(secretKey, ByteArray(32), AUTH_INFO, 64)
+        hkdfSha256(secretKey, ByteArray(0), AUTH_INFO, 64)
+
+    fun deriveMetaKey(secretKey: ByteArray): ByteArray =
+        hkdfSha256(secretKey, ByteArray(0), METADATA_INFO, 16)
+
+    fun deriveEncryptKey(secretKey: ByteArray): ByteArray =
+        hkdfSha256(secretKey, ByteArray(0), ENCRYPTION_INFO, 16)
 
     fun deriveAuthHeader(secretKey: ByteArray): String =
         "send-v1 ${base64UrlEncodeNoPad(deriveAuthKey(secretKey))}"
+
+    fun buildMetadataJsonString(
+        fileName: String,
+        sizeBytes: Long,
+        mimeType: String
+    ): String {
+        return buildJsonObject {
+            put("name", fileName)
+            put("size", sizeBytes)
+            put("type", mimeType)
+            put(
+                "manifest",
+                buildJsonObject {
+                    put(
+                        "files",
+                        buildJsonArray {
+                            add(
+                                buildJsonObject {
+                                    put("name", fileName)
+                                    put("size", sizeBytes)
+                                    put("type", mimeType)
+                                }
+                            )
+                        }
+                    )
+                }
+            )
+        }.toString()
+    }
 
     fun encryptMetadata(
         secretKey: ByteArray,
@@ -453,12 +490,7 @@ object SendCrypto {
         sizeBytes: Long,
         mimeType: String
     ): String {
-        val metaJson = buildJsonObject {
-            put("name", fileName)
-            put("size", sizeBytes)
-            put("type", mimeType)
-        }.toString()
-
+        val metaJson = buildMetadataJsonString(fileName, sizeBytes, mimeType)
         val metaKey = deriveMetaKey(secretKey)
         val cipher = Cipher.getInstance("AES/GCM/NoPadding")
         cipher.init(Cipher.ENCRYPT_MODE, SecretKeySpec(metaKey, "AES"), GCMParameterSpec(128, ByteArray(12)))
@@ -466,16 +498,22 @@ object SendCrypto {
         return base64UrlEncodeNoPad(ciphertext)
     }
 
-    fun decryptMetadata(secretKey: ByteArray, encryptedMetadataB64: String): Triple<String, Long, String> {
+    fun decryptMetadataJson(secretKey: ByteArray, encryptedMetadataB64: String): JsonObject {
         val metaKey = deriveMetaKey(secretKey)
         val ciphertext = base64UrlDecode(encryptedMetadataB64)
         val cipher = Cipher.getInstance("AES/GCM/NoPadding")
         cipher.init(Cipher.DECRYPT_MODE, SecretKeySpec(metaKey, "AES"), GCMParameterSpec(128, ByteArray(12)))
         val plaintext = String(cipher.doFinal(ciphertext), Charsets.UTF_8)
-        val obj = json.parseToJsonElement(plaintext).jsonObject
+        return json.parseToJsonElement(plaintext).jsonObject
+    }
+
+    fun decryptMetadata(secretKey: ByteArray, encryptedMetadataB64: String): Triple<String, Long, String> {
+        val obj = decryptMetadataJson(secretKey, encryptedMetadataB64)
         val name = (obj["name"] as? JsonPrimitive)?.contentOrNull.orEmpty()
         val size = (obj["size"] as? JsonPrimitive)?.longOrNull ?: 0L
         val type = (obj["type"] as? JsonPrimitive)?.contentOrNull.orEmpty()
+        val manifestFiles = (obj["manifest"] as? JsonObject)?.get("files") as? JsonArray
+        require(!manifestFiles.isNullOrEmpty()) { "Missing manifest.files in decrypted metadata" }
         return Triple(name, size, type)
     }
 
@@ -491,10 +529,14 @@ object SendCrypto {
         return header
     }
 
-    fun deriveEceKeyAndNonce(secretKey: ByteArray, salt: ByteArray): Pair<ByteArray, ByteArray> {
-        val cek = hkdfSha256(secretKey, salt, ECE_KEY_INFO, 16)
-        val nonceBase = hkdfSha256(secretKey, salt, ECE_NONCE_INFO, 12)
-        return cek to nonceBase
+    /**
+     * Derives the 16-byte CEK and 12-byte baseNonce using RFC 8188 `aes128gcm` HKDF-SHA256
+     * with `ikm = encryptKey` and `salt = eceSalt`.
+     */
+    fun deriveEceKeyAndNonce(encryptKey: ByteArray, eceSalt: ByteArray): Pair<ByteArray, ByteArray> {
+        val cek = hkdfSha256(encryptKey, eceSalt, ECE_KEY_INFO, 16)
+        val baseNonce = hkdfSha256(encryptKey, eceSalt, ECE_NONCE_INFO, 12)
+        return cek to baseNonce
     }
 
     fun computeRecordIv(nonceBase: ByteArray, seq: Long): ByteArray {
@@ -524,6 +566,37 @@ object SendCrypto {
         return cipher.doFinal(padded)
     }
 
+    fun encryptEcePayload(
+        secretKey: ByteArray,
+        plaintext: ByteArray,
+        eceSalt: ByteArray = generateSecretKey()
+    ): ByteArray {
+        val encryptKey = deriveEncryptKey(secretKey)
+        val header = createEceHeader(eceSalt, SendVisEeClient.ECE_RECORD_SIZE)
+        val (cek, baseNonce) = deriveEceKeyAndNonce(encryptKey, eceSalt)
+
+        val out = ByteArrayOutputStream(header.size + plaintext.size + 64)
+        out.write(header)
+
+        if (plaintext.isEmpty()) {
+            out.write(encryptEceRecord(cek, baseNonce, 0L, ByteArray(0), isLast = true))
+            return out.toByteArray()
+        }
+
+        var offset = 0
+        var seq = 0L
+        val chunkLimit = SendVisEeClient.ECE_PLAINTEXT_CHUNK_BYTES
+        while (offset < plaintext.size) {
+            val end = minOf(offset + chunkLimit, plaintext.size)
+            val slice = plaintext.copyOfRange(offset, end)
+            val isLast = end >= plaintext.size
+            out.write(encryptEceRecord(cek, baseNonce, seq, slice, isLast))
+            offset = end
+            seq++
+        }
+        return out.toByteArray()
+    }
+
     fun decryptEcePayload(secretKey: ByteArray, fullEncryptedBytes: ByteArray): ByteArray {
         require(fullEncryptedBytes.size >= 21) { "Invalid ECE payload" }
         val salt = fullEncryptedBytes.copyOfRange(0, 16)
@@ -533,7 +606,8 @@ object SendCrypto {
             (fullEncryptedBytes[19].toInt() and 0xFF)
         val idLen = fullEncryptedBytes[20].toInt() and 0xFF
         var offset = 21 + idLen
-        val (cek, nonceBase) = deriveEceKeyAndNonce(secretKey, salt)
+        val encryptKey = deriveEncryptKey(secretKey)
+        val (cek, nonceBase) = deriveEceKeyAndNonce(encryptKey, salt)
 
         val out = ByteArrayOutputStream()
         var seq = 0L

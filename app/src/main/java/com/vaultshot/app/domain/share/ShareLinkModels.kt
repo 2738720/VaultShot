@@ -4,13 +4,42 @@ import android.graphics.Bitmap
 
 enum class SharingMode {
     AUTO,
-    QUICK_GALLERY,
-    PRIVATE_ENCRYPTED
+    PRIVATE_ENCRYPTED,
+    QUICK_PREVIEW,
+    EXTENDED_LINK,
+    LARGE_FILES
 }
 
-enum class ResolvedShareBackend {
-    STORAGE_TO,
-    SEND_VIS_EE
+enum class ResolvedShareBackend(
+    val displayName: String,
+    val hostName: String,
+    val isEncrypted: Boolean,
+    val defaultExpiryLabel: String
+) {
+    SEND_VIS_EE(
+        displayName = "Private Encrypted",
+        hostName = "send.vis.ee",
+        isEncrypted = true,
+        defaultExpiryLabel = "Expires in 3 days"
+    ),
+    STORAGE_TO(
+        displayName = "Quick Preview",
+        hostName = "storage.to",
+        isEncrypted = false,
+        defaultExpiryLabel = "Expires in 3 days"
+    ),
+    TMPFILE_LINK(
+        displayName = "Extended Link",
+        hostName = "tmpfile.link",
+        isEncrypted = false,
+        defaultExpiryLabel = "Expires in 7 days"
+    ),
+    LITTERBOX(
+        displayName = "Large Files",
+        hostName = "litterbox.catbox.moe",
+        isEncrypted = false,
+        defaultExpiryLabel = "Expires in 3 days"
+    )
 }
 
 enum class ShareExpiryOption(

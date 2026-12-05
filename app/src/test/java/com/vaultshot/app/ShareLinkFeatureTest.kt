@@ -1,12 +1,23 @@
 package com.vaultshot.app
 
 import com.vaultshot.app.data.local.ScreenshotEntity
+import com.vaultshot.app.domain.share.MediaUploadSource
+import com.vaultshot.app.domain.share.ResolvedShareBackend
+import com.vaultshot.app.domain.share.SelectionSensitivityResult
 import com.vaultshot.app.domain.share.SendCrypto
 import com.vaultshot.app.domain.share.SendVisEeClient
 import com.vaultshot.app.domain.share.SensitivityCategory
 import com.vaultshot.app.domain.share.SensitivityDetector
+import com.vaultshot.app.domain.share.ShareExpiryOption
+import com.vaultshot.app.domain.share.ShareLinkManager
+import com.vaultshot.app.domain.share.SharingMode
 import java.io.ByteArrayOutputStream
 import kotlin.random.Random
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.longOrNull
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -148,8 +159,19 @@ class ShareLinkFeatureTest {
     }
 
     @Test
-    fun sendCrypto_metadataEncryptDecryptRoundTrip() {
+    fun sendCrypto_derivesThreeDistinctKeysAndIncludesManifestInMetadata() {
         val secretKey = SendCrypto.generateSecretKey()
+        assertEquals(16, secretKey.size)
+        assertEquals(22, SendCrypto.base64UrlEncodeNoPad(secretKey).length)
+
+        val authKey = SendCrypto.deriveAuthKey(secretKey)
+        val metaKey = SendCrypto.deriveMetaKey(secretKey)
+        val encryptKey = SendCrypto.deriveEncryptKey(secretKey)
+        assertEquals(64, authKey.size)
+        assertEquals(16, metaKey.size)
+        assertEquals(16, encryptKey.size)
+        assertFalse(metaKey.contentEquals(encryptKey))
+
         val encrypted = SendCrypto.encryptMetadata(
             secretKey = secretKey,
             fileName = "secret_bundle.zip",
@@ -163,16 +185,26 @@ class ShareLinkFeatureTest {
         assertEquals("secret_bundle.zip", name)
         assertEquals(123_456L, size)
         assertEquals("application/zip", type)
+
+        val rawJson = SendCrypto.decryptMetadataJson(secretKey, encrypted)
+        val manifest = rawJson["manifest"] as JsonObject
+        val files = manifest["files"] as JsonArray
+        assertEquals(1, files.size)
+        val firstFile = files[0] as JsonObject
+        assertEquals("secret_bundle.zip", (firstFile["name"] as JsonPrimitive).contentOrNull)
+        assertEquals(123_456L, (firstFile["size"] as JsonPrimitive).longOrNull)
+        assertEquals("application/zip", (firstFile["type"] as JsonPrimitive).contentOrNull)
     }
 
     @Test
     fun sendCrypto_multiChunkEceEncryptDecryptRoundTrip() {
         val secretKey = SendCrypto.generateSecretKey()
+        val encryptKey = SendCrypto.deriveEncryptKey(secretKey)
         val salt = SendCrypto.generateSecretKey()
         val plaintext = Random(99).nextBytes(150_000) // spans 3 ECE records (> 2 * 65519)
 
         val header = SendCrypto.createEceHeader(salt)
-        val (cek, nonceBase) = SendCrypto.deriveEceKeyAndNonce(secretKey, salt)
+        val (cek, nonceBase) = SendCrypto.deriveEceKeyAndNonce(encryptKey, salt)
 
         val fullStream = ByteArrayOutputStream()
         fullStream.write(header)
@@ -198,13 +230,189 @@ class ShareLinkFeatureTest {
     @Test
     fun sendCrypto_emptyPayloadEceRoundTrip() {
         val secretKey = SendCrypto.generateSecretKey()
+        val encryptKey = SendCrypto.deriveEncryptKey(secretKey)
         val salt = SendCrypto.generateSecretKey()
         val header = SendCrypto.createEceHeader(salt)
-        val (cek, nonceBase) = SendCrypto.deriveEceKeyAndNonce(secretKey, salt)
+        val (cek, nonceBase) = SendCrypto.deriveEceKeyAndNonce(encryptKey, salt)
         val record = SendCrypto.encryptEceRecord(cek, nonceBase, 0L, ByteArray(0), isLast = true)
 
         val payload = header + record
         val decrypted = SendCrypto.decryptEcePayload(secretKey, payload)
         assertEquals(0, decrypted.size)
+    }
+
+    @Test
+    fun shareLinkManager_smartAutoRoutingPriorityOrder() {
+        val mb = 1024L * 1024L
+        val sensitive = SelectionSensitivityResult(isSensitive = true, reason = "OTP detected")
+        val normal = SelectionSensitivityResult(isSensitive = false)
+
+        // 1. Sensitive item always routes to send.vis.ee regardless of size or expiry
+        assertEquals(
+            ResolvedShareBackend.SEND_VIS_EE,
+            ShareLinkManager.resolveBackend(
+                mode = SharingMode.AUTO,
+                sensitivity = sensitive,
+                totalBytes = 3 * mb,
+                expiry = ShareExpiryOption.THREE_DAYS
+            )
+        )
+        assertEquals(
+            ResolvedShareBackend.SEND_VIS_EE,
+            ShareLinkManager.resolveBackend(
+                mode = SharingMode.AUTO,
+                sensitivity = sensitive,
+                totalBytes = 50 * mb,
+                expiry = ShareExpiryOption.SEVEN_DAYS
+            )
+        )
+
+        // 2. Non-sensitive with 7-day expiry and size <= 100 MB routes to tmpfile.link
+        assertEquals(
+            ResolvedShareBackend.TMPFILE_LINK,
+            ShareLinkManager.resolveBackend(
+                mode = SharingMode.AUTO,
+                sensitivity = normal,
+                totalBytes = 5 * mb,
+                expiry = ShareExpiryOption.SEVEN_DAYS
+            )
+        )
+
+        // 3. Non-sensitive with size <= 25 MB (and not 7-day expiry) routes to storage.to
+        assertEquals(
+            ResolvedShareBackend.STORAGE_TO,
+            ShareLinkManager.resolveBackend(
+                mode = SharingMode.AUTO,
+                sensitivity = normal,
+                totalBytes = 10 * mb,
+                expiry = ShareExpiryOption.THREE_DAYS
+            )
+        )
+
+        // 4. Non-sensitive with 25 MB < size <= 100 MB routes to tmpfile.link
+        assertEquals(
+            ResolvedShareBackend.TMPFILE_LINK,
+            ShareLinkManager.resolveBackend(
+                mode = SharingMode.AUTO,
+                sensitivity = normal,
+                totalBytes = 60 * mb,
+                expiry = ShareExpiryOption.THREE_DAYS
+            )
+        )
+
+        // 5. Non-sensitive with size > 100 MB (up to 1 GB) routes to litterbox.catbox.moe
+        assertEquals(
+            ResolvedShareBackend.LITTERBOX,
+            ShareLinkManager.resolveBackend(
+                mode = SharingMode.AUTO,
+                sensitivity = normal,
+                totalBytes = 180 * mb,
+                expiry = ShareExpiryOption.THREE_DAYS
+            )
+        )
+    }
+
+    @Test
+    fun shareLinkManager_autoFallbackChainAndNeverFallbackWhenSensitive() {
+        val mb = 1024L * 1024L
+        val sensitive = SelectionSensitivityResult(isSensitive = true, reason = "Lockbox")
+        val normal = SelectionSensitivityResult(isSensitive = false)
+
+        // Sensitive Auto upload NEVER falls back to unencrypted providers
+        assertEquals(
+            listOf(ResolvedShareBackend.SEND_VIS_EE),
+            ShareLinkManager.buildCandidateBackends(
+                mode = SharingMode.AUTO,
+                sensitivity = sensitive,
+                totalBytes = 4 * mb,
+                expiry = ShareExpiryOption.THREE_DAYS
+            )
+        )
+
+        // Non-sensitive <= 25 MB Auto upload falls back storage.to -> tmpfile.link -> litterbox.catbox.moe
+        assertEquals(
+            listOf(
+                ResolvedShareBackend.STORAGE_TO,
+                ResolvedShareBackend.TMPFILE_LINK,
+                ResolvedShareBackend.LITTERBOX
+            ),
+            ShareLinkManager.buildCandidateBackends(
+                mode = SharingMode.AUTO,
+                sensitivity = normal,
+                totalBytes = 4 * mb,
+                expiry = ShareExpiryOption.THREE_DAYS
+            )
+        )
+
+        // Non-sensitive 60 MB Auto upload falls back tmpfile.link -> litterbox.catbox.moe
+        assertEquals(
+            listOf(
+                ResolvedShareBackend.TMPFILE_LINK,
+                ResolvedShareBackend.LITTERBOX
+            ),
+            ShareLinkManager.buildCandidateBackends(
+                mode = SharingMode.AUTO,
+                sensitivity = normal,
+                totalBytes = 60 * mb,
+                expiry = ShareExpiryOption.THREE_DAYS
+            )
+        )
+    }
+
+    @Test
+    fun shareLinkManager_liveAutoHelperTextMatchesExamples() {
+        val mb = 1024L * 1024L
+        val sensitive = SelectionSensitivityResult(isSensitive = true)
+        val normal = SelectionSensitivityResult(isSensitive = false)
+
+        assertEquals(
+            "Sensitive info detected → Private Encrypted",
+            ShareLinkManager.buildAutoStatusText(
+                sensitivity = sensitive,
+                totalBytes = (3.2 * mb).toLong(),
+                expiry = ShareExpiryOption.THREE_DAYS,
+                itemCount = 1,
+                hasVideo = false
+            )
+        )
+
+        assertEquals(
+            "Photo (3.2 MB) → Quick Preview",
+            ShareLinkManager.buildAutoStatusText(
+                sensitivity = normal,
+                totalBytes = (3.2 * mb).toLong(),
+                expiry = ShareExpiryOption.THREE_DAYS,
+                itemCount = 1,
+                hasVideo = false
+            )
+        )
+
+        assertEquals(
+            "7-day expiry → Extended Link",
+            ShareLinkManager.buildAutoStatusText(
+                sensitivity = normal,
+                totalBytes = (3.2 * mb).toLong(),
+                expiry = ShareExpiryOption.SEVEN_DAYS,
+                itemCount = 1,
+                hasVideo = false
+            )
+        )
+
+        assertEquals(
+            "Large video (180 MB) → Large Files",
+            ShareLinkManager.buildAutoStatusText(
+                sensitivity = normal,
+                totalBytes = 180 * mb,
+                expiry = ShareExpiryOption.THREE_DAYS,
+                itemCount = 1,
+                hasVideo = true
+            )
+        )
+    }
+
+    @Test
+    fun mediaUploadSource_zipFileNameFollowsYyyyMmDdFormat() {
+        val zipName = MediaUploadSource.buildShareZipFileName()
+        assertTrue(zipName.matches(Regex("""^VaultShot_Share_\d{8}\.zip$""")))
     }
 }

@@ -1639,6 +1639,7 @@ fun DetailScreen(
             itemCount = 1,
             sensitivity = sensitivity,
             uiState = shareLinkState,
+            items = shareItems,
             onCreateLink = { mode, expiry, stripExif ->
                 viewModel.startShareLink(
                     items = shareItems,
@@ -1688,10 +1689,10 @@ private fun DetailBottomActionBar(
         verticalAlignment = Alignment.CenterVertically
     ) {
         BottomActionItem(
-            icon = Icons.Rounded.Tune,
-            label = "Edit",
-            onClick = if (isVideo) onEditVideo else onEditPhoto,
-            testTag = if (isVideo) "detail_edit_video_button" else "detail_edit_photo_button",
+            icon = Icons.Rounded.ContentCopy,
+            label = "Copy",
+            onClick = onCopy,
+            testTag = "detail_copy_media_button",
             modifier = Modifier.weight(1f)
         )
         BottomActionItem(
@@ -1702,17 +1703,17 @@ private fun DetailBottomActionBar(
             modifier = Modifier.weight(1f)
         )
         BottomActionItem(
+            icon = Icons.Rounded.Tune,
+            label = "Edit",
+            onClick = if (isVideo) onEditVideo else onEditPhoto,
+            testTag = if (isVideo) "detail_edit_video_button" else "detail_edit_photo_button",
+            modifier = Modifier.weight(1f)
+        )
+        BottomActionItem(
             icon = Icons.Rounded.AutoAwesome,
             label = "Ask AI",
             onClick = onAskAi,
             testTag = "detail_ask_ai_button",
-            modifier = Modifier.weight(1f)
-        )
-        BottomActionItem(
-            icon = Icons.Rounded.Info,
-            label = "Info",
-            onClick = onInfo,
-            testTag = "detail_info_button",
             modifier = Modifier.weight(1f)
         )
         BottomActionItem(
@@ -1747,6 +1748,16 @@ private fun DetailBottomActionBar(
                     modifier = Modifier.padding(horizontal = 4.dp, vertical = 4.dp)
                 )
 
+                MoreSheetActionRow(
+                    icon = Icons.Rounded.Info,
+                    title = "Info",
+                    subtitle = "View metadata, OCR text, tags & file details",
+                    testTag = "detail_info_button",
+                    onClick = {
+                        showMoreSheet = false
+                        onInfo()
+                    }
+                )
                 MoreSheetActionRow(
                     icon = Icons.Rounded.Link,
                     title = "Share Link",
@@ -1785,16 +1796,6 @@ private fun DetailBottomActionBar(
                     onClick = {
                         showMoreSheet = false
                         onTranslate()
-                    }
-                )
-                MoreSheetActionRow(
-                    icon = Icons.Rounded.ContentCopy,
-                    title = "Copy Image",
-                    subtitle = "Copy media directly to your clipboard",
-                    testTag = "detail_copy_media_button",
-                    onClick = {
-                        showMoreSheet = false
-                        onCopy()
                     }
                 )
             }

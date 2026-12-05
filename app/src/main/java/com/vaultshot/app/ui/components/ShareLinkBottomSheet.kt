@@ -33,16 +33,19 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.Check
+import androidx.compose.material.icons.rounded.CloudUpload
 import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.ErrorOutline
 import androidx.compose.material.icons.rounded.Link
 import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.PhotoLibrary
+import androidx.compose.material.icons.rounded.Schedule
 import androidx.compose.material.icons.rounded.Security
 import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material.icons.rounded.Shield
 import androidx.compose.material3.BottomSheetDefaults
 import androidx.compose.material3.Button
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ExposedDropdownMenuBox
 import androidx.compose.material3.ExposedDropdownMenuDefaults
@@ -60,9 +63,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.rememberModalBottomSheetState
-import androidx.compose.ui.draw.clip
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -70,6 +71,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -81,9 +83,12 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.vaultshot.app.R
+import com.vaultshot.app.data.local.ScreenshotEntity
+import com.vaultshot.app.domain.share.MediaUploadSource
 import com.vaultshot.app.domain.share.ResolvedShareBackend
 import com.vaultshot.app.domain.share.SelectionSensitivityResult
 import com.vaultshot.app.domain.share.ShareExpiryOption
+import com.vaultshot.app.domain.share.ShareLinkManager
 import com.vaultshot.app.domain.share.ShareLinkUiState
 import com.vaultshot.app.domain.share.SharingMode
 import kotlin.math.roundToInt
@@ -97,6 +102,9 @@ fun ShareLinkBottomSheet(
     onCreateLink: (SharingMode, ShareExpiryOption, Boolean) -> Unit,
     onCancelUpload: () -> Unit,
     onResetToConfigure: () -> Unit,
+    items: List<ScreenshotEntity> = emptyList(),
+    totalBytesOverride: Long? = null,
+    hasVideoOverride: Boolean? = null,
     onLinkCopied: (String) -> Unit = {},
     onDismiss: () -> Unit
 ) {
@@ -108,15 +116,30 @@ fun ShareLinkBottomSheet(
     var modeMenuExpanded by remember { mutableStateOf(false) }
     var copiedFeedback by remember { mutableStateOf(false) }
 
-    val resolvedBackend = when (selectedMode) {
-        SharingMode.AUTO -> if (sensitivity.isSensitive) {
-            ResolvedShareBackend.SEND_VIS_EE
-        } else {
-            ResolvedShareBackend.STORAGE_TO
-        }
-        SharingMode.QUICK_GALLERY -> ResolvedShareBackend.STORAGE_TO
-        SharingMode.PRIVATE_ENCRYPTED -> ResolvedShareBackend.SEND_VIS_EE
+    val totalBytes = remember(items, totalBytesOverride) {
+        totalBytesOverride ?: MediaUploadSource.estimateTotalBytes(context, items)
     }
+    val hasVideo = remember(items, hasVideoOverride) {
+        hasVideoOverride ?: items.any { it.isVideo }
+    }
+
+    val expiryOptions = when (selectedMode) {
+        SharingMode.AUTO, SharingMode.PRIVATE_ENCRYPTED -> ShareExpiryOption.entries
+        SharingMode.QUICK_PREVIEW, SharingMode.LARGE_FILES -> listOf(ShareExpiryOption.THREE_DAYS)
+        SharingMode.EXTENDED_LINK -> listOf(ShareExpiryOption.SEVEN_DAYS)
+    }
+    val effectiveExpiry = when (selectedMode) {
+        SharingMode.AUTO, SharingMode.PRIVATE_ENCRYPTED -> selectedExpiry
+        SharingMode.QUICK_PREVIEW, SharingMode.LARGE_FILES -> ShareExpiryOption.THREE_DAYS
+        SharingMode.EXTENDED_LINK -> ShareExpiryOption.SEVEN_DAYS
+    }
+
+    val resolvedBackend = ShareLinkManager.resolveBackend(
+        mode = selectedMode,
+        sensitivity = sensitivity,
+        totalBytes = totalBytes,
+        expiry = effectiveExpiry
+    )
 
     val isUploading = uiState is ShareLinkUiState.Uploading
 
@@ -155,10 +178,12 @@ fun ShareLinkBottomSheet(
                         color = MaterialTheme.colorScheme.onSurface
                     )
                     Text(
-                        text = if (itemCount == 1) {
-                            "1 item selected"
-                        } else {
-                            "$itemCount items selected"
+                        text = buildString {
+                            append(if (itemCount == 1) "1 item selected" else "$itemCount items selected")
+                            if (totalBytes > 0L) {
+                                append(" • ")
+                                append(ShareLinkManager.formatSizeLabel(totalBytes))
+                            }
                         },
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
@@ -335,22 +360,26 @@ fun ShareLinkBottomSheet(
                                     }
                                 }
 
-                                // Single subtle status/helper line directly below dropdown
+                                // Live helper text directly below the dropdown
                                 val statusText = when (selectedMode) {
-                                    SharingMode.AUTO -> if (sensitivity.isSensitive) {
-                                        stringResource(R.string.share_link_status_auto_sensitive)
-                                    } else {
-                                        stringResource(R.string.share_link_status_auto_normal)
-                                    }
-                                    SharingMode.QUICK_GALLERY ->
-                                        stringResource(R.string.share_link_status_gallery)
+                                    SharingMode.AUTO -> ShareLinkManager.buildAutoStatusText(
+                                        sensitivity = sensitivity,
+                                        totalBytes = totalBytes,
+                                        expiry = effectiveExpiry,
+                                        itemCount = itemCount,
+                                        hasVideo = hasVideo
+                                    )
                                     SharingMode.PRIVATE_ENCRYPTED ->
                                         stringResource(R.string.share_link_status_encrypted)
+                                    SharingMode.QUICK_PREVIEW ->
+                                        stringResource(R.string.share_link_status_preview)
+                                    SharingMode.EXTENDED_LINK ->
+                                        stringResource(R.string.share_link_status_extended)
+                                    SharingMode.LARGE_FILES ->
+                                        stringResource(R.string.share_link_status_large)
                                 }
                                 val statusTint = when {
-                                    selectedMode == SharingMode.AUTO && sensitivity.isSensitive ->
-                                        MaterialTheme.colorScheme.primary
-                                    selectedMode == SharingMode.PRIVATE_ENCRYPTED ->
+                                    resolvedBackend == ResolvedShareBackend.SEND_VIS_EE ->
                                         MaterialTheme.colorScheme.primary
                                     else ->
                                         MaterialTheme.colorScheme.onSurfaceVariant
@@ -363,11 +392,7 @@ fun ShareLinkBottomSheet(
                                         .testTag("share_link_mode_status_line")
                                 ) {
                                     Icon(
-                                        imageVector = if (resolvedBackend == ResolvedShareBackend.SEND_VIS_EE) {
-                                            Icons.Rounded.Shield
-                                        } else {
-                                            Icons.Rounded.PhotoLibrary
-                                        },
+                                        imageVector = backendIcon(resolvedBackend),
                                         contentDescription = null,
                                         tint = statusTint,
                                         modifier = Modifier.size(14.dp)
@@ -393,16 +418,6 @@ fun ShareLinkBottomSheet(
                                         .horizontalScroll(rememberScrollState()),
                                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                                 ) {
-                                    val expiryOptions = if (resolvedBackend == ResolvedShareBackend.STORAGE_TO) {
-                                        listOf(ShareExpiryOption.THREE_DAYS)
-                                    } else {
-                                        ShareExpiryOption.entries
-                                    }
-                                    val effectiveExpiry = if (resolvedBackend == ResolvedShareBackend.STORAGE_TO) {
-                                        ShareExpiryOption.THREE_DAYS
-                                    } else {
-                                        selectedExpiry
-                                    }
                                     expiryOptions.forEach { option ->
                                         FilterChip(
                                             selected = effectiveExpiry == option,
@@ -571,11 +586,6 @@ fun ShareLinkBottomSheet(
                                 Button(
                                     onClick = {
                                         copiedFeedback = false
-                                        val effectiveExpiry = if (resolvedBackend == ResolvedShareBackend.STORAGE_TO) {
-                                            ShareExpiryOption.THREE_DAYS
-                                        } else {
-                                            selectedExpiry
-                                        }
                                         onCreateLink(selectedMode, effectiveExpiry, stripExif)
                                     },
                                     shape = RoundedCornerShape(14.dp),
@@ -645,14 +655,15 @@ private fun ShareLinkResultContent(
                     horizontalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
                     Icon(
-                        imageVector = if (result.isEncrypted) Icons.Rounded.Lock else Icons.Rounded.PhotoLibrary,
+                        imageVector = backendIcon(result.backend),
                         contentDescription = null,
                         tint = MaterialTheme.colorScheme.primary,
                         modifier = Modifier.size(15.dp)
                     )
                     Text(
                         text = buildString {
-                            append(if (result.isEncrypted) "Private Encrypted" else "Quick Gallery")
+                            append(result.backend.displayName)
+                            append(" (${result.backend.hostName})")
                             append(" • ")
                             append(result.expiryLabel)
                         },
@@ -768,21 +779,34 @@ private fun ShareLinkResultContent(
 @Composable
 private fun modeTitle(mode: SharingMode): String = when (mode) {
     SharingMode.AUTO -> stringResource(R.string.share_link_mode_auto_title)
-    SharingMode.QUICK_GALLERY -> stringResource(R.string.share_link_mode_gallery_title)
     SharingMode.PRIVATE_ENCRYPTED -> stringResource(R.string.share_link_mode_encrypted_title)
+    SharingMode.QUICK_PREVIEW -> stringResource(R.string.share_link_mode_preview_title)
+    SharingMode.EXTENDED_LINK -> stringResource(R.string.share_link_mode_extended_title)
+    SharingMode.LARGE_FILES -> stringResource(R.string.share_link_mode_large_title)
 }
 
 @Composable
 private fun modeSubtitle(mode: SharingMode): String = when (mode) {
     SharingMode.AUTO -> stringResource(R.string.share_link_mode_auto_subtitle)
-    SharingMode.QUICK_GALLERY -> stringResource(R.string.share_link_mode_gallery_subtitle)
     SharingMode.PRIVATE_ENCRYPTED -> stringResource(R.string.share_link_mode_encrypted_subtitle)
+    SharingMode.QUICK_PREVIEW -> stringResource(R.string.share_link_mode_preview_subtitle)
+    SharingMode.EXTENDED_LINK -> stringResource(R.string.share_link_mode_extended_subtitle)
+    SharingMode.LARGE_FILES -> stringResource(R.string.share_link_mode_large_subtitle)
 }
 
 private fun modeIcon(mode: SharingMode): ImageVector = when (mode) {
     SharingMode.AUTO -> Icons.Rounded.AutoAwesome
-    SharingMode.QUICK_GALLERY -> Icons.Rounded.PhotoLibrary
     SharingMode.PRIVATE_ENCRYPTED -> Icons.Rounded.Lock
+    SharingMode.QUICK_PREVIEW -> Icons.Rounded.PhotoLibrary
+    SharingMode.EXTENDED_LINK -> Icons.Rounded.Schedule
+    SharingMode.LARGE_FILES -> Icons.Rounded.CloudUpload
+}
+
+private fun backendIcon(backend: ResolvedShareBackend): ImageVector = when (backend) {
+    ResolvedShareBackend.SEND_VIS_EE -> Icons.Rounded.Shield
+    ResolvedShareBackend.STORAGE_TO -> Icons.Rounded.PhotoLibrary
+    ResolvedShareBackend.TMPFILE_LINK -> Icons.Rounded.Schedule
+    ResolvedShareBackend.LITTERBOX -> Icons.Rounded.CloudUpload
 }
 
 private fun copyUrlToClipboard(context: Context, url: String) {

@@ -2284,6 +2284,7 @@ fun VaultScreen(
             itemCount = itemsToShare.size,
             sensitivity = sensitivity,
             uiState = shareLinkState,
+            items = itemsToShare,
             onCreateLink = { mode, expiry, stripExif ->
                 viewModel.startShareLink(
                     items = itemsToShare,
@@ -2501,7 +2502,7 @@ private fun MultiSelectTopActionBar(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 6.dp, vertical = 6.dp),
+                .padding(horizontal = 4.dp, vertical = 4.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween
         ) {
@@ -2511,7 +2512,9 @@ private fun MultiSelectTopActionBar(
             ) {
                 IconButton(
                     onClick = onCancel,
-                    modifier = Modifier.testTag("vault_multiselect_cancel_button")
+                    modifier = Modifier
+                        .size(44.dp)
+                        .testTag("vault_multiselect_cancel_button")
                 ) {
                     Icon(
                         imageVector = Icons.Rounded.Close,
@@ -2530,33 +2533,25 @@ private fun MultiSelectTopActionBar(
                 horizontalArrangement = Arrangement.End
             ) {
                 IconButton(
-                    onClick = onToggleFavorite,
+                    onClick = onCopy,
                     enabled = !isDeleting,
-                    modifier = Modifier.testTag("vault_multiselect_favorite_button")
+                    modifier = Modifier
+                        .size(44.dp)
+                        .testTag("vault_multiselect_copy_button")
                 ) {
                     Icon(
-                        imageVector = if (allSelectedFavorited) {
-                            Icons.Filled.Favorite
-                        } else {
-                            Icons.Outlined.FavoriteBorder
-                        },
-                        contentDescription = if (allSelectedFavorited) {
-                            stringResource(R.string.favorite_remove_desc)
-                        } else {
-                            stringResource(R.string.favorite_add_desc)
-                        },
-                        tint = if (allSelectedFavorited) {
-                            Color(0xFFFF4D6D)
-                        } else {
-                            MaterialTheme.colorScheme.primary
-                        }
+                        imageVector = Icons.Rounded.ContentCopy,
+                        contentDescription = "Copy",
+                        tint = MaterialTheme.colorScheme.primary
                     )
                 }
 
                 IconButton(
                     onClick = onShare,
                     enabled = !isSharing && !isDeleting,
-                    modifier = Modifier.testTag("vault_multiselect_share_button")
+                    modifier = Modifier
+                        .size(44.dp)
+                        .testTag("vault_multiselect_share_button")
                 ) {
                     if (isSharing) {
                         CircularProgressIndicator(
@@ -2575,7 +2570,9 @@ private fun MultiSelectTopActionBar(
                 IconButton(
                     onClick = onShareLink,
                     enabled = !isDeleting,
-                    modifier = Modifier.testTag("vault_multiselect_share_link_button")
+                    modifier = Modifier
+                        .size(44.dp)
+                        .testTag("vault_multiselect_share_link_button")
                 ) {
                     Icon(
                         imageVector = Icons.Rounded.Link,
@@ -2584,30 +2581,73 @@ private fun MultiSelectTopActionBar(
                     )
                 }
 
+                IconButton(
+                    onClick = onDelete,
+                    enabled = !isDeleting,
+                    modifier = Modifier
+                        .size(44.dp)
+                        .testTag("vault_multiselect_delete_button")
+                ) {
+                    if (isDeleting) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(18.dp),
+                            strokeWidth = 2.dp
+                        )
+                    } else {
+                        Icon(
+                            imageVector = Icons.Rounded.DeleteOutline,
+                            contentDescription = "Move to Trash",
+                            tint = MaterialTheme.colorScheme.error
+                        )
+                    }
+                }
+
                 Box {
                     IconButton(
                         onClick = { showMoreMenu = true },
                         enabled = !isDeleting,
-                        modifier = Modifier.testTag("vault_multiselect_more_button")
+                        modifier = Modifier
+                            .size(44.dp)
+                            .testTag("vault_multiselect_more_button")
                     ) {
-                        if (isDeleting) {
-                            CircularProgressIndicator(
-                                modifier = Modifier.size(18.dp),
-                                strokeWidth = 2.dp
-                            )
-                        } else {
-                            Icon(
-                                imageVector = Icons.Rounded.MoreVert,
-                                contentDescription = "More actions",
-                                tint = MaterialTheme.colorScheme.onSurface
-                            )
-                        }
+                        Icon(
+                            imageVector = Icons.Rounded.MoreVert,
+                            contentDescription = "More actions",
+                            tint = MaterialTheme.colorScheme.onSurface
+                        )
                     }
 
                     DropdownMenu(
                         expanded = showMoreMenu,
                         onDismissRequest = { showMoreMenu = false }
                     ) {
+                        DropdownMenuItem(
+                            text = { Text("Favorite") },
+                            leadingIcon = {
+                                Icon(
+                                    imageVector = if (allSelectedFavorited) {
+                                        Icons.Filled.Favorite
+                                    } else {
+                                        Icons.Outlined.FavoriteBorder
+                                    },
+                                    contentDescription = if (allSelectedFavorited) {
+                                        stringResource(R.string.favorite_remove_desc)
+                                    } else {
+                                        stringResource(R.string.favorite_add_desc)
+                                    },
+                                    tint = if (allSelectedFavorited) {
+                                        Color(0xFFFF4D6D)
+                                    } else {
+                                        MaterialTheme.colorScheme.onSurfaceVariant
+                                    }
+                                )
+                            },
+                            onClick = {
+                                showMoreMenu = false
+                                onToggleFavorite()
+                            },
+                            modifier = Modifier.testTag("vault_multiselect_favorite_button")
+                        )
                         DropdownMenuItem(
                             text = { Text("AI Compare") },
                             leadingIcon = {
@@ -2626,20 +2666,6 @@ private fun MultiSelectTopActionBar(
                                 onCompare()
                             },
                             modifier = Modifier.testTag("vault_compare_button")
-                        )
-                        DropdownMenuItem(
-                            text = { Text("Copy Images") },
-                            leadingIcon = {
-                                Icon(
-                                    imageVector = Icons.Rounded.ContentCopy,
-                                    contentDescription = null
-                                )
-                            },
-                            onClick = {
-                                showMoreMenu = false
-                                onCopy()
-                            },
-                            modifier = Modifier.testTag("vault_multiselect_copy_button")
                         )
                         DropdownMenuItem(
                             text = { Text("Move to Lockbox") },
@@ -2682,29 +2708,6 @@ private fun MultiSelectTopActionBar(
                                 onArchive()
                             },
                             modifier = Modifier.testTag("vault_multiselect_archive_button")
-                        )
-                        HorizontalDivider(
-                            color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)
-                        )
-                        DropdownMenuItem(
-                            text = {
-                                Text(
-                                    text = "Move to Trash",
-                                    color = MaterialTheme.colorScheme.error
-                                )
-                            },
-                            leadingIcon = {
-                                Icon(
-                                    imageVector = Icons.Rounded.DeleteOutline,
-                                    contentDescription = null,
-                                    tint = MaterialTheme.colorScheme.error
-                                )
-                            },
-                            onClick = {
-                                showMoreMenu = false
-                                onDelete()
-                            },
-                            modifier = Modifier.testTag("vault_multiselect_delete_button")
                         )
                     }
                 }

@@ -12,6 +12,9 @@ import java.io.FileInputStream
 import java.io.FileOutputStream
 import java.io.IOException
 import java.io.InputStream
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 import java.util.UUID
 import java.util.zip.ZipEntry
 import java.util.zip.ZipOutputStream
@@ -28,6 +31,77 @@ object MediaUploadSource {
 
     private const val SHARE_TEMP_DIR = "share_temp"
     private const val BUFFER_SIZE = 32 * 1024
+
+    fun prepareUploadPayload(
+        context: Context,
+        items: List<ScreenshotEntity>,
+        stripExif: Boolean = false,
+        onZipProgress: (completed: Int, total: Int) -> Unit = { _, _ -> }
+    ): ResolvedUploadFile {
+        require(items.isNotEmpty()) { "No items selected to upload" }
+        if (items.size == 1) {
+            return resolveFile(context, items.first(), stripExif = stripExif)
+        }
+        val zipFile = createZipArchive(
+            context = context,
+            items = items,
+            stripExif = stripExif,
+            onProgress = onZipProgress
+        )
+        val parentTempDir = zipFile.parentFile
+        return ResolvedUploadFile(
+            displayName = zipFile.name,
+            mimeType = "application/zip",
+            sizeBytes = zipFile.length(),
+            openInputStream = { BufferedInputStream(FileInputStream(zipFile), BUFFER_SIZE) },
+            cleanup = {
+                runCatching { zipFile.delete() }
+                runCatching {
+                    if (parentTempDir != null && parentTempDir.name.startsWith("zip_")) {
+                        parentTempDir.delete()
+                    }
+                }
+            }
+        )
+    }
+
+    fun estimateTotalBytes(context: Context?, items: List<ScreenshotEntity>): Long {
+        if (items.isEmpty()) return 0L
+        return items.sumOf { item ->
+            when {
+                item.fileSizeBytes > 0L -> item.fileSizeBytes
+                context != null -> resolveItemSizeBytes(context, item)
+                else -> 0L
+            }
+        }
+    }
+
+    fun resolveItemSizeBytes(context: Context, entity: ScreenshotEntity): Long {
+        if (entity.fileSizeBytes > 0L) return entity.fileSizeBytes
+        return runCatching {
+            val uri = Uri.parse(entity.effectiveMediaUri)
+            if (uri.scheme == "file") {
+                val f = File(uri.path ?: return@runCatching 0L)
+                return@runCatching if (f.exists()) f.length() else 0L
+            }
+            val resolver = context.contentResolver
+            var size = -1L
+            resolver.query(uri, arrayOf(OpenableColumns.SIZE), null, null, null)?.use { c ->
+                if (c.moveToFirst()) {
+                    val idx = c.getColumnIndex(OpenableColumns.SIZE)
+                    if (idx >= 0 && !c.isNull(idx)) {
+                        size = c.getLong(idx)
+                    }
+                }
+            }
+            if (size <= 0L) {
+                size = resolver.openAssetFileDescriptor(uri, "r")?.use { afd ->
+                    afd.length.takeIf { it > 0L } ?: -1L
+                } ?: -1L
+            }
+            size.coerceAtLeast(0L)
+        }.getOrDefault(0L)
+    }
 
     fun resolveFile(
         context: Context,
@@ -138,13 +212,23 @@ object MediaUploadSource {
         }
     }
 
+    fun buildShareZipFileName(nowMillis: Long = System.currentTimeMillis()): String {
+        val dateStamp = SimpleDateFormat("yyyyMMdd", Locale.US).format(Date(nowMillis))
+        return "VaultShot_Share_${dateStamp}.zip"
+    }
+
     fun createZipArchive(
         context: Context,
         items: List<ScreenshotEntity>,
         stripExif: Boolean = false,
         onProgress: (completed: Int, total: Int) -> Unit = { _, _ -> }
     ): File {
-        val zipFile = createTempFile(context, "vaultshot_share_", ".zip")
+        val baseDir = File(context.cacheDir, SHARE_TEMP_DIR)
+        val uniqueDir = File(baseDir, "zip_${UUID.randomUUID().toString().replace("-", "").take(12)}")
+        if (!uniqueDir.exists()) {
+            uniqueDir.mkdirs()
+        }
+        val zipFile = File(uniqueDir, buildShareZipFileName())
         val usedEntryNames = HashSet<String>(items.size)
         val buffer = ByteArray(BUFFER_SIZE)
 
@@ -177,6 +261,7 @@ object MediaUploadSource {
             return zipFile
         } catch (t: Throwable) {
             zipFile.delete()
+            uniqueDir.delete()
             throw t
         }
     }
