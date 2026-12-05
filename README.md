@@ -29,7 +29,7 @@ VaultShot organizes your screenshots, photos, and videos without requiring an ac
   </tr>
   <tr>
     <td width="50%" align="center"><b>Translation</b><br/><img src="docs/screenshots/translation.png" alt="Live Translation" width="100%"/></td>
-    <td width="50%" align="center"><b>Expiring</b><br/><img src="docs/screenshots/expiring.png" alt="Expiring Deadlines" width="100%"/></td>
+    <td width="50%" align="center"><b>Cleanup</b><br/><img src="docs/screenshots/cleanup.png" alt="Cleanup Tools" width="100%"/></td>
   </tr>
   <tr>
     <td width="50%" align="center"><b>Lockbox</b><br/><img src="docs/screenshots/lockbox.png" alt="Secure Lockbox" width="100%"/></td>
