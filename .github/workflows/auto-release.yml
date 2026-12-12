@@ -102,12 +102,14 @@ jobs:
 
       - name: Compute next semantic version
         run: |
-          git fetch --tags --force
+          git fetch --prune --prune-tags --tags --force
           BASE_VERSION=$(grep -E '^\s*versionName\s*=' app/build.gradle.kts | head -n 1 | sed -E 's/.*"([^"]+)".*/\1/')
+          BASE_VERSION_CODE=$(grep -E '^\s*versionCode\s*=' app/build.gradle.kts | head -n 1 | grep -oE '[0-9]+' | tail -n 1)
           if [ -z "$BASE_VERSION" ]; then
             echo "Failed to extract base versionName from app/build.gradle.kts"
             exit 1
           fi
+          BASE_VERSION_CODE="${BASE_VERSION_CODE:-76}"
           MAJOR_MINOR=$(echo "$BASE_VERSION" | awk -F. '{print $1 "." $2}')
           BASE_PATCH=$(echo "$BASE_VERSION" | awk -F. '{print $3}')
           LATEST_TAG=$(git tag --list "v${MAJOR_MINOR}.*" --sort=-v:refname | head -n 1)
@@ -126,11 +128,20 @@ jobs:
           else
             APP_VERSION="$BASE_VERSION"
           fi
-          APP_VERSION_CODE=$(( ${{ github.run_number }} + 10 ))
+          TAG_COUNT=$(git tag --list "v*" | wc -l | tr -d ' ')
+          TAG_BASED_CODE=$(( 20 + TAG_COUNT ))
+          RUN_BASED_CODE=$(( 72 + ${{ github.run_number }} ))
+          APP_VERSION_CODE="$BASE_VERSION_CODE"
+          if [ "$TAG_BASED_CODE" -gt "$APP_VERSION_CODE" ]; then
+            APP_VERSION_CODE="$TAG_BASED_CODE"
+          fi
+          if [ "$RUN_BASED_CODE" -gt "$APP_VERSION_CODE" ]; then
+            APP_VERSION_CODE="$RUN_BASED_CODE"
+          fi
           echo "APP_VERSION=$APP_VERSION" >> "$GITHUB_ENV"
           echo "APP_VERSION_CODE=$APP_VERSION_CODE" >> "$GITHUB_ENV"
           echo "PREVIOUS_TAG=$PREVIOUS_TAG" >> "$GITHUB_ENV"
-          echo "Resolved release version: v$APP_VERSION (versionCode=$APP_VERSION_CODE, latest tag: ${LATEST_TAG:-none})"
+          echo "Resolved release version: v$APP_VERSION (versionCode=$APP_VERSION_CODE, latest tag: ${LATEST_TAG:-none}, tagCount=$TAG_COUNT, runNumber=${{ github.run_number }})"
 
       - name: Set up Gradle
         uses: gradle/actions/setup-gradle@v4
