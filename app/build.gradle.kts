@@ -21,8 +21,8 @@ android {
     targetSdk = 36
     val cliVersionCode = (project.findProperty("appVersionCode") as? String)?.toIntOrNull()
     val cliVersionName = (project.findProperty("appVersionName") as? String)?.takeIf { it.isNotBlank() }
-    versionCode = cliVersionCode ?: 10
-    versionName = cliVersionName ?: "2.5.0"
+    versionCode = cliVersionCode ?: 16
+    versionName = cliVersionName ?: "2.5.6"
 
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
   }
@@ -133,6 +133,7 @@ dependencies {
   implementation(libs.androidx.media3.effect)
   implementation(libs.androidx.media3.common)
   implementation(libs.coil.compose)
+  implementation(libs.coil.video)
   implementation(libs.mlkit.text.recognition)
   implementation(libs.mlkit.barcode.scanning)
   implementation(libs.mlkit.objectDetection)

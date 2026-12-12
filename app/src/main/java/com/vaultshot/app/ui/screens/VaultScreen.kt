@@ -136,6 +136,7 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.testTag
@@ -165,6 +166,7 @@ import com.vaultshot.app.domain.export.VaultMediaExporter
 import com.vaultshot.app.domain.lockbox.BiometricAuthHelper
 import com.vaultshot.app.domain.media.MediaClipboardHelper
 import com.vaultshot.app.domain.media.MediaStoreScreenshotScanner
+import com.vaultshot.app.domain.media.VaultShotImagePipeline
 import com.vaultshot.app.domain.share.ExifStripper
 import com.vaultshot.app.ui.components.AssignCollectionsSheet
 import com.vaultshot.app.ui.components.CollectionEditorDialog
@@ -980,11 +982,18 @@ fun VaultScreen(
                                         verticalAlignment = Alignment.CenterVertically,
                                         horizontalArrangement = Arrangement.spacedBy(12.dp)
                                     ) {
+                                        val suggestionThumbPx = with(LocalDensity.current) { 48.dp.roundToPx() }
+                                        val suggestionRequest = remember(match.previewUri, suggestionThumbPx, match.isVideo) {
+                                            VaultShotImagePipeline.buildThumbnailRequest(
+                                                context = context,
+                                                uri = match.previewUri,
+                                                widthPx = suggestionThumbPx,
+                                                heightPx = suggestionThumbPx,
+                                                isVideo = match.isVideo
+                                            )
+                                        }
                                         AsyncImage(
-                                            model = ImageRequest.Builder(context)
-                                                .data(match.previewUri)
-                                                .crossfade(true)
-                                                .build(),
+                                            model = suggestionRequest,
                                             contentDescription = match.displayName,
                                             contentScale = ContentScale.Crop,
                                             onError = { errorState ->
@@ -1805,9 +1814,43 @@ fun VaultScreen(
                     ) {
                         BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
                             val isWide = maxWidth >= 680.dp
+                            val density = LocalDensity.current
+                            val prefetchCellWidthPx = remember(currentLayout, maxWidth, isWide, density) {
+                                with(density) {
+                                    when (currentLayout) {
+                                        VaultGridLayout.MASONRY_2 -> {
+                                            val cols = if (isWide) 3 else 2
+                                            ((maxWidth - 32.dp - 12.dp * (cols - 1)) / cols).toPx().toInt().coerceAtLeast(128)
+                                        }
+                                        VaultGridLayout.COMFORTABLE_3 -> {
+                                            val cols = if (isWide) 4 else 3
+                                            ((maxWidth - 20.dp - 6.dp * (cols - 1)) / cols).toPx().toInt().coerceAtLeast(128)
+                                        }
+                                        VaultGridLayout.COMPACT_4 -> {
+                                            val cols = if (isWide) 6 else 4
+                                            ((maxWidth - 4.dp - 2.dp * (cols - 1)) / cols).toPx().toInt().coerceAtLeast(96)
+                                        }
+                                        VaultGridLayout.LIST_DETAILS -> 72.dp.roundToPx()
+                                    }
+                                }
+                            }
+                            var didPrefetchInitial by rememberSaveable { mutableStateOf(false) }
+                            LaunchedEffect(hasLoadedInitialMedia, uiState.screenshots.isNotEmpty(), prefetchCellWidthPx) {
+                                if (!didPrefetchInitial && hasLoadedInitialMedia && uiState.screenshots.isNotEmpty()) {
+                                    didPrefetchInitial = true
+                                    VaultShotImagePipeline.prefetchThumbnails(
+                                        context = context,
+                                        items = uiState.screenshots,
+                                        cellWidthPx = prefetchCellWidthPx,
+                                        cellHeightPx = if (currentLayout == VaultGridLayout.MASONRY_2) 0 else prefetchCellWidthPx,
+                                        maxCount = 30
+                                    )
+                                }
+                            }
                         when (currentLayout) {
                             VaultGridLayout.MASONRY_2 -> {
                                 val columns = if (isWide) 3 else 2
+                                val cellWidthPx = prefetchCellWidthPx
                                 val masonryGridState = rememberLazyStaggeredGridState()
                                 LazyVerticalStaggeredGrid(
                                     state = masonryGridState,
@@ -1905,6 +1948,7 @@ fun VaultScreen(
                                                     }
                                                     ScreenshotMasonryCard(
                                                         item = item,
+                                                        thumbnailWidthPx = cellWidthPx,
                                                         selectionOrder = if (selectedIdx >= 0) selectedIdx + 1 else null,
                                                         inSelectionMode = uiState.isMultiSelectMode,
                                                         matchedTimestampMs = matchedTs,
@@ -1939,6 +1983,7 @@ fun VaultScreen(
 
                             VaultGridLayout.COMFORTABLE_3 -> {
                                 val columns = if (isWide) 4 else 3
+                                val cellWidthPx = prefetchCellWidthPx
                                 val comfortableGridState = rememberLazyGridState()
                                 LazyVerticalGrid(
                                     state = comfortableGridState,
@@ -2038,6 +2083,7 @@ fun VaultScreen(
                                                 SquareMediaTile(
                                                     item = item,
                                                     isCompact = false,
+                                                    thumbnailSizePx = cellWidthPx,
                                                     selectionOrder = if (selectedIdx >= 0) selectedIdx + 1 else null,
                                                     inSelectionMode = uiState.isMultiSelectMode,
                                                     matchedTimestampMs = matchedTs,
@@ -2072,6 +2118,7 @@ fun VaultScreen(
 
                             VaultGridLayout.COMPACT_4 -> {
                                 val columns = if (isWide) 6 else 4
+                                val cellWidthPx = prefetchCellWidthPx
                                 val compactGridState = rememberLazyGridState()
                                 LazyVerticalGrid(
                                     state = compactGridState,
@@ -2171,6 +2218,7 @@ fun VaultScreen(
                                                 SquareMediaTile(
                                                     item = item,
                                                     isCompact = true,
+                                                    thumbnailSizePx = cellWidthPx,
                                                     selectionOrder = if (selectedIdx >= 0) selectedIdx + 1 else null,
                                                     inSelectionMode = uiState.isMultiSelectMode,
                                                     matchedTimestampMs = matchedTs,
@@ -3028,6 +3076,7 @@ private fun MultiSelectTopActionBar(
 private fun SquareMediaTile(
     item: ScreenshotEntity,
     isCompact: Boolean,
+    thumbnailSizePx: Int = 320,
     selectionOrder: Int?,
     inSelectionMode: Boolean,
     matchedTimestampMs: Long? = null,
@@ -3042,6 +3091,15 @@ private fun SquareMediaTile(
     }
     val isSelected = selectionOrder != null
     val cornerRadius = if (isCompact) 4.dp else 10.dp
+    val thumbnailRequest = remember(item.previewUri, thumbnailSizePx, item.isVideo) {
+        VaultShotImagePipeline.buildThumbnailRequest(
+            context = context,
+            uri = item.previewUri,
+            widthPx = thumbnailSizePx,
+            heightPx = thumbnailSizePx,
+            isVideo = item.isVideo
+        )
+    }
 
     Box(
         modifier = Modifier
@@ -3056,10 +3114,7 @@ private fun SquareMediaTile(
             .testTag("screenshot_card_${item.id}")
     ) {
         AsyncImage(
-            model = ImageRequest.Builder(context)
-                .data(item.previewUri)
-                .crossfade(true)
-                .build(),
+            model = thumbnailRequest,
             contentDescription = item.aiSummary,
             contentScale = ContentScale.Crop,
             onError = { errorState ->
@@ -3279,6 +3334,7 @@ private fun SquareMediaTile(
 @Composable
 private fun ScreenshotMasonryCard(
     item: ScreenshotEntity,
+    thumbnailWidthPx: Int = 480,
     selectionOrder: Int?,
     inSelectionMode: Boolean,
     matchedTimestampMs: Long? = null,
@@ -3292,6 +3348,18 @@ private fun ScreenshotMasonryCard(
         item.expirationDateMillis?.let { DateFormatters.buildCountdown(it) }
     }
     val isSelected = selectionOrder != null
+    val thumbnailHeightPx = remember(thumbnailWidthPx, item.aspectRatio) {
+        (thumbnailWidthPx / item.aspectRatio).toInt().coerceIn(thumbnailWidthPx / 2, thumbnailWidthPx * 2)
+    }
+    val thumbnailRequest = remember(item.previewUri, thumbnailWidthPx, thumbnailHeightPx, item.isVideo) {
+        VaultShotImagePipeline.buildThumbnailRequest(
+            context = context,
+            uri = item.previewUri,
+            widthPx = thumbnailWidthPx,
+            heightPx = thumbnailHeightPx,
+            isVideo = item.isVideo
+        )
+    }
 
     Card(
         modifier = Modifier
@@ -3325,10 +3393,7 @@ private fun ScreenshotMasonryCard(
                     .background(MaterialTheme.colorScheme.surfaceContainerLowest)
             ) {
                 AsyncImage(
-                    model = ImageRequest.Builder(context)
-                        .data(item.previewUri)
-                        .crossfade(true)
-                        .build(),
+                    model = thumbnailRequest,
                     contentDescription = item.aiSummary,
                     contentScale = ContentScale.Crop,
                     onError = { errorState ->
@@ -3874,12 +3939,19 @@ private fun OnThisDayMemoriesStrip(
                         .testTag("on_this_day_card_${memory.item.id}")
                 ) {
                     Box(modifier = Modifier.fillMaxSize()) {
+                        val memoryWidthPx = with(LocalDensity.current) { 136.dp.roundToPx() }
+                        val memoryHeightPx = with(LocalDensity.current) { 172.dp.roundToPx() }
+                        val memoryRequest = remember(memory.item.previewUri, memoryWidthPx, memoryHeightPx, memory.item.isVideo) {
+                            VaultShotImagePipeline.buildThumbnailRequest(
+                                context = context,
+                                uri = memory.item.previewUri,
+                                widthPx = memoryWidthPx,
+                                heightPx = memoryHeightPx,
+                                isVideo = memory.item.isVideo
+                            )
+                        }
                         AsyncImage(
-                            model = ImageRequest.Builder(context)
-                                .data(memory.item.contentUri)
-                                .crossfade(true)
-                                .size(360)
-                                .build(),
+                            model = memoryRequest,
                             contentDescription = "Memory from $yearsLabel",
                             contentScale = ContentScale.Crop,
                             onError = { errorState ->

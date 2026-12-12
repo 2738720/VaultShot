@@ -1,6 +1,8 @@
 package com.vaultshot.app.ui.screens
 
 import android.app.Activity
+import android.net.Uri
+import android.view.LayoutInflater
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.IntentSenderRequest
 import androidx.activity.result.contract.ActivityResultContracts
@@ -82,8 +84,10 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -103,10 +107,16 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.viewinterop.AndroidView
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.media3.common.MediaItem
+import androidx.media3.common.PlaybackException
+import androidx.media3.common.Player
+import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.ui.PlayerView
 import coil.compose.AsyncImage
 import coil.request.ImageRequest
 import com.vaultshot.app.R
@@ -114,6 +124,7 @@ import com.vaultshot.app.data.local.ScreenshotEntity
 import com.vaultshot.app.domain.cleanup.DuplicateGroup
 import com.vaultshot.app.domain.cleanup.SmartCleanupCandidate
 import com.vaultshot.app.domain.cleanup.SmartCleanupGroup
+import com.vaultshot.app.domain.media.VaultShotImagePipeline
 import com.vaultshot.app.ui.navigation.LocalBottomNavContentPadding
 import com.vaultshot.app.ui.theme.SafeExpiryColor
 import com.vaultshot.app.ui.theme.SoonExpiryColor
@@ -869,11 +880,18 @@ private fun SmartJunkCandidateCard(
                     .background(MaterialTheme.colorScheme.surfaceContainerHigh)
                     .clickable(onClick = onOpenDetail)
             ) {
+                val thumbPx = with(LocalDensity.current) { 72.dp.roundToPx() }
+                val thumbRequest = remember(item.previewUri, thumbPx, item.isVideo) {
+                    VaultShotImagePipeline.buildThumbnailRequest(
+                        context = context,
+                        uri = item.previewUri,
+                        widthPx = thumbPx,
+                        heightPx = thumbPx,
+                        isVideo = item.isVideo
+                    )
+                }
                 AsyncImage(
-                    model = ImageRequest.Builder(context)
-                        .data(item.previewUri)
-                        .crossfade(true)
-                        .build(),
+                    model = thumbRequest,
                     contentDescription = item.displayName,
                     contentScale = ContentScale.Crop,
                     modifier = Modifier.fillMaxSize()
@@ -1324,11 +1342,19 @@ private fun ExactDuplicateCandidateTile(
                     .height(174.dp)
                     .background(MaterialTheme.colorScheme.surfaceContainerLowest)
             ) {
+                val dupWidthPx = with(LocalDensity.current) { 168.dp.roundToPx() }
+                val dupHeightPx = with(LocalDensity.current) { 174.dp.roundToPx() }
+                val dupRequest = remember(item.previewUri, dupWidthPx, dupHeightPx, item.isVideo) {
+                    VaultShotImagePipeline.buildThumbnailRequest(
+                        context = context,
+                        uri = item.previewUri,
+                        widthPx = dupWidthPx,
+                        heightPx = dupHeightPx,
+                        isVideo = item.isVideo
+                    )
+                }
                 AsyncImage(
-                    model = ImageRequest.Builder(context)
-                        .data(item.previewUri)
-                        .crossfade(true)
-                        .build(),
+                    model = dupRequest,
                     contentDescription = item.displayName,
                     contentScale = ContentScale.Crop,
                     modifier = Modifier.fillMaxSize()
@@ -1672,6 +1698,7 @@ private fun SwipeCleanSection(
                             folderLabel = uiState.folderLabelByItemId[nextCard.id] ?: "Vault",
                             dragOffsetX = 0f,
                             swipeThresholdPx = swipeThresholdPx,
+                            isTopCard = false,
                             onInspect = {},
                             modifier = Modifier
                                 .fillMaxSize()
@@ -1692,6 +1719,7 @@ private fun SwipeCleanSection(
                         folderLabel = uiState.folderLabelByItemId[topCard.id] ?: "Vault",
                         dragOffsetX = offsetX.value,
                         swipeThresholdPx = swipeThresholdPx,
+                        isTopCard = true,
                         onInspect = { onInspectItem(topCard) },
                         modifier = Modifier
                             .fillMaxSize()
@@ -1882,12 +1910,22 @@ private fun SwipeMediaCardContent(
     folderLabel: String,
     dragOffsetX: Float,
     swipeThresholdPx: Float,
+    isTopCard: Boolean,
     onInspect: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
     val trashAlpha = ((-dragOffsetX) / swipeThresholdPx).coerceIn(0f, 1f)
     val keepAlpha = (dragOffsetX / swipeThresholdPx).coerceIn(0f, 1f)
+    val cardPreviewRequest = remember(item.previewUri, item.isVideo) {
+        VaultShotImagePipeline.buildThumbnailRequest(
+            context = context,
+            uri = item.previewUri,
+            widthPx = 1080,
+            heightPx = 1440,
+            isVideo = item.isVideo
+        )
+    }
 
     Card(
         modifier = modifier,
@@ -1906,16 +1944,21 @@ private fun SwipeMediaCardContent(
         )
     ) {
         Box(modifier = Modifier.fillMaxSize()) {
-            // Full-bleed image/video preview
+            // Full-bleed image or decoded video poster frame (instant first-frame display)
             AsyncImage(
-                model = ImageRequest.Builder(context)
-                    .data(item.previewUri)
-                    .crossfade(true)
-                    .build(),
+                model = cardPreviewRequest,
                 contentDescription = item.displayName,
                 contentScale = ContentScale.Crop,
                 modifier = Modifier.fillMaxSize()
             )
+
+            // Active top video card auto-plays muted in a loop over the poster frame
+            if (item.isVideo && isTopCard) {
+                SwipeCleanVideoPlayer(
+                    videoUri = item.effectiveMediaUri,
+                    modifier = Modifier.fillMaxSize()
+                )
+            }
 
             // Bottom gradient legibility scrim
             Box(
@@ -2125,6 +2168,83 @@ private fun SwipeMediaCardContent(
                 )
             }
         }
+    }
+}
+
+@Composable
+private fun SwipeCleanVideoPlayer(
+    videoUri: String,
+    modifier: Modifier = Modifier
+) {
+    val context = LocalContext.current
+    val lifecycleOwner = LocalLifecycleOwner.current
+    val exoPlayer = remember(videoUri) {
+        ExoPlayer.Builder(context.applicationContext).build().apply {
+            setMediaItem(MediaItem.fromUri(Uri.parse(videoUri)))
+            repeatMode = Player.REPEAT_MODE_ONE
+            volume = 0f
+            playWhenReady = true
+            prepare()
+        }
+    }
+    var hasRenderedFirstFrame by remember(exoPlayer) { mutableStateOf(false) }
+    var hasPlaybackError by remember(exoPlayer) { mutableStateOf(false) }
+
+    DisposableEffect(exoPlayer) {
+        val listener = object : Player.Listener {
+            override fun onRenderedFirstFrame() {
+                hasRenderedFirstFrame = true
+            }
+
+            override fun onPlayerError(error: PlaybackException) {
+                hasPlaybackError = true
+            }
+        }
+        exoPlayer.addListener(listener)
+        onDispose {
+            exoPlayer.removeListener(listener)
+            exoPlayer.release()
+        }
+    }
+
+    DisposableEffect(lifecycleOwner, exoPlayer) {
+        val observer = LifecycleEventObserver { _, event ->
+            when (event) {
+                Lifecycle.Event.ON_PAUSE, Lifecycle.Event.ON_STOP -> exoPlayer.pause()
+                Lifecycle.Event.ON_RESUME -> if (!hasPlaybackError) exoPlayer.play()
+                else -> Unit
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose {
+            lifecycleOwner.lifecycle.removeObserver(observer)
+        }
+    }
+
+    if (!hasPlaybackError) {
+        AndroidView(
+            factory = { ctx ->
+                (LayoutInflater.from(ctx).inflate(
+                    R.layout.swipe_clean_texture_player_view,
+                    null,
+                    false
+                ) as PlayerView).apply {
+                    player = exoPlayer
+                    useController = false
+                }
+            },
+            update = { playerView ->
+                if (playerView.player !== exoPlayer) {
+                    playerView.player = exoPlayer
+                }
+            },
+            onRelease = { playerView ->
+                playerView.player = null
+            },
+            modifier = modifier
+                .graphicsLayer { alpha = if (hasRenderedFirstFrame) 1f else 0f }
+                .testTag("swipe_clean_video_player")
+        )
     }
 }
 

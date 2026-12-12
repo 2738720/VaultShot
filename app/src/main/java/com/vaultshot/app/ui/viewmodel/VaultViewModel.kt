@@ -231,8 +231,8 @@ class VaultViewModel(
     private val searchResultsFlow = combine(
         searchQuery,
         repository.activeScreenshots,
-        repository.visiblePersonClustersWithCover,
-        repository.activeVideoMoments
+        repository.visiblePersonClustersWithCover.onStart { emit(emptyList()) },
+        repository.activeVideoMoments.onStart { emit(emptyList()) }
     ) { query, allActive, _, _ ->
         query to allActive
     }.flatMapLatest { (query, allActive) ->
@@ -266,8 +266,8 @@ class VaultViewModel(
 
     private val collectionsBundleFlow = combine(
         selectedCollectionId,
-        repository.customCollections,
-        repository.collectionCrossRefs
+        repository.customCollections.onStart { emit(emptyList()) },
+        repository.collectionCrossRefs.onStart { emit(emptyList()) }
     ) { activeColId, collections, crossRefs ->
         Triple(activeColId, collections, crossRefs)
     }
@@ -340,7 +340,7 @@ class VaultViewModel(
         repository.aiIndexableTotalCount,
         repository.aiIndexedCount,
         repository.unindexedAiCount,
-        repository.trashedCount,
+        repository.trashedCount.onStart { emit(0) },
         repository.smartCleanupResult.onStart { emit(SmartCleanupResult()) }
     ) { indexableTotal, indexedCount, unindexedCount, trashedCount, smartCleanup ->
         AiAndTrashCounts(
@@ -361,16 +361,16 @@ class VaultViewModel(
     )
 
     private val peopleBundleFlow = combine(
-        repository.visiblePersonClustersWithCover,
-        repository.allPersonClustersWithCover,
-        repository.peopleClusterProgress,
-        repository.unscannedPeopleCount
+        repository.visiblePersonClustersWithCover.onStart { emit(emptyList()) },
+        repository.allPersonClustersWithCover.onStart { emit(emptyList()) },
+        repository.peopleClusterProgress.onStart { emit(PeopleClusterProgress()) },
+        repository.unscannedPeopleCount.onStart { emit(0) }
     ) { visible, all, progress, unscanned ->
         PeopleBundle(visible, all, progress, unscanned)
     }
 
     private val videoMomentsBundleFlow = combine(
-        repository.activeVideoMoments,
+        repository.activeVideoMoments.onStart { emit(emptyList()) },
         aiExpandedSearch
     ) { moments, expanded ->
         moments.groupBy { it.mediaId } to expanded

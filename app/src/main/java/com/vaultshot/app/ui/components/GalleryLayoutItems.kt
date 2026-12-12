@@ -34,6 +34,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.text.font.FontWeight
@@ -44,6 +45,7 @@ import coil.compose.AsyncImage
 import coil.request.ImageRequest
 import com.vaultshot.app.R
 import com.vaultshot.app.data.local.ScreenshotEntity
+import com.vaultshot.app.domain.media.VaultShotImagePipeline
 import com.vaultshot.app.ui.util.DateFormatters
 
 sealed interface GalleryGridEntry {
@@ -263,12 +265,18 @@ fun MediaListDetailsRow(
                     .clip(RoundedCornerShape(12.dp))
                     .background(MaterialTheme.colorScheme.surfaceContainerLowest)
             ) {
+                val thumbPx = with(LocalDensity.current) { 72.dp.roundToPx() }
+                val thumbRequest = remember(item.previewUri, thumbPx, item.isVideo) {
+                    VaultShotImagePipeline.buildThumbnailRequest(
+                        context = context,
+                        uri = item.previewUri,
+                        widthPx = thumbPx,
+                        heightPx = thumbPx,
+                        isVideo = item.isVideo
+                    )
+                }
                 AsyncImage(
-                    model = ImageRequest.Builder(context)
-                        .data(item.previewUri)
-                        .crossfade(true)
-                        .size(256)
-                        .build(),
+                    model = thumbRequest,
                     contentDescription = headlineText,
                     contentScale = ContentScale.Crop,
                     onError = { errorState ->

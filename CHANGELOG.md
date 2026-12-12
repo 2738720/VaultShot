@@ -1,3 +1,10 @@
+## VaultShot v2.5.6
+
+### Improvements & Fixes
+- **Fixed Video Thumbnails:** Registered Coil's `coil-video` decoder (`VideoFrameDecoder`) at a 15% frame offset with `ContentResolver.loadThumbnail` and `MediaMetadataRetriever` fallbacks, eliminating blank black video thumbnails across the Vault grid, Lockbox, and Cleanup Studio.
+- **Swipe Clean Video Playback:** Added instant poster frames and muted, looping Media3 (`ExoPlayer`) video playback on the active Swipe Clean card with automatic pause/release on swipe, backgrounding, or screen exit.
+- **Faster Cold-Start & Thumbnail Caching:** Configured a shared singleton Coil `ImageLoader` with a persistent 200 MB disk cache and 25% memory cache, constrained Vault grid thumbnails to exact cell pixel sizes, rendered cached Room items immediately on frame 1 while MediaStore sync runs in the background, and prefetched the first 30 visible thumbnails.
+
 ## VaultShot v2.5.0
 
 ### New Features

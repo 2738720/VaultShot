@@ -1,12 +1,15 @@
 package com.vaultshot.app
 
 import android.app.Application
+import coil.ImageLoader
+import coil.ImageLoaderFactory
 import com.vaultshot.app.data.local.VaultShotDatabase
 import com.vaultshot.app.data.preferences.VaultPreferences
 import com.vaultshot.app.data.repository.ScreenshotRepository
 import com.vaultshot.app.domain.ai.CloudAiClient
 import com.vaultshot.app.domain.ai.HeuristicScreenshotAnalyzer
 import com.vaultshot.app.domain.media.MediaStoreScreenshotScanner
+import com.vaultshot.app.domain.media.VaultShotImagePipeline
 import com.vaultshot.app.domain.ocr.MlKitImageLabeler
 import com.vaultshot.app.domain.ocr.MlKitOcrEngine
 import com.vaultshot.app.domain.share.ExifStripper
@@ -74,11 +77,13 @@ class AppContainer(
     val backupMediaCompressor: BackupMediaCompressor = BackupMediaCompressor(application)
 }
 
-class VaultShotApplication : Application() {
+class VaultShotApplication : Application(), ImageLoaderFactory {
     lateinit var container: AppContainer
         private set
 
     private val appScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+
+    override fun newImageLoader(): ImageLoader = VaultShotImagePipeline.createImageLoader(this)
 
     override fun onCreate() {
         super.onCreate()
