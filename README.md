@@ -10,7 +10,13 @@
 [![Kotlin](https://img.shields.io/badge/Kotlin-7F52FF?style=for-the-badge&logo=kotlin&logoColor=white)](#tech-stack)
 [![Jetpack Compose](https://img.shields.io/badge/Jetpack%20Compose-4285F4?style=for-the-badge&logo=jetpackcompose&logoColor=white)](#tech-stack)
 
-[Download Latest APK](https://github.com/2738720/VaultShot/releases/latest) · [Report a Bug](https://github.com/2738720/VaultShot/issues) · [Release Notes](RELEASE_NOTES.md)
+[Download Latest APK](https://github.com/2738720/VaultShot/releases/latest) · [Website](https://vaultshot.app/) · [Report a Bug](https://github.com/2738720/VaultShot/issues) · [Release Notes](RELEASE_NOTES.md)
+
+<br/>
+
+<a href="https://buymeacoffee.com/ovi33" target="_blank">
+  <img src="https://cdn.buymeacoffee.com/buttons/v2/default-yellow.png" alt="Buy Me A Coffee" height="50" />
+</a>
 
 </div>
 
@@ -148,6 +154,32 @@ The compiled APK will be located in `app/build/outputs/apk/`.
 - **Background Processing:** WorkManager
 - **Media Playback:** AndroidX Media3 (ExoPlayer)
 - **Networking & Serialization:** OkHttp / Ktor and Kotlinx Serialization
+
+---
+
+## Keep VaultShot Free, Ad-Free & Independent
+
+Almost every gallery and AI photo app on Android forces you into **$5–$10/month subscriptions**, locks basic cleanup tools behind paywalls, or mines your private screenshots on their servers to pay the bills.
+
+**VaultShot will never do that.** There are no ads, no trackers, no "Pro" tier paywalls, and zero investor money pulling the strings. It is built late at night by one independent student developer who just wanted a fast, private gallery that respects the user.
+
+If VaultShot saved you gigabytes of storage, helped you find an important receipt in two seconds, or replaced a paid subscription app on your phone, consider buying me a coffee. Even **$3 or $5** directly covers domain renewals (`vaultshot.app`), test devices, and late-night coffee while shipping new updates—and keeps the app 100% free for everyone else.
+
+<div align="center">
+
+<br/>
+
+<a href="https://buymeacoffee.com/ovi33" target="_blank">
+  <img src="https://cdn.buymeacoffee.com/buttons/v2/default-yellow.png" alt="Buy Me A Coffee" height="64" />
+</a>
+
+<br/>
+
+<sub>**Direct link:** <a href="https://buymeacoffee.com/ovi33">buymeacoffee.com/ovi33</a> · No account required · Every contribution goes straight back into VaultShot</sub>
+
+</div>
+
+---
 
 ## Contributing and Issues
 
