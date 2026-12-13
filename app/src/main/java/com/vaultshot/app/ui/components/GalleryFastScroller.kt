@@ -83,9 +83,10 @@ fun GalleryFastScroller(
 
             val first = visibleItems.first()
             val viewportHeight = (layoutInfo.viewportEndOffset - layoutInfo.viewportStartOffset).coerceAtLeast(1)
-            val tileItem = visibleItems.firstOrNull { it.span == 1 } ?: first
+            val minWidth = visibleItems.minOf { it.size.width }
+            val tileItem = visibleItems.firstOrNull { it.size.width <= minWidth + 4 } ?: first
             val rowHeight = tileItem.size.height.coerceAtLeast(1)
-            val cols = visibleItems.count { it.span == 1 && it.row == tileItem.row }.coerceAtLeast(1)
+            val cols = visibleItems.count { it.row == tileItem.row }.coerceAtLeast(1)
             val estimatedVisibleItems = ((viewportHeight.toFloat() / rowHeight.toFloat()) * cols).roundToInt().coerceAtLeast(1)
             val maxScrollableIndex = (totalItems - estimatedVisibleItems).coerceAtLeast(1)
             val subProgress = (-first.offset.y.toFloat() / first.size.height.coerceAtLeast(1).toFloat()).coerceIn(0f, 1f)
