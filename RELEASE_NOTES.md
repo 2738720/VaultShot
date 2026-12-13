@@ -1,3 +1,9 @@
+## What's New in VaultShot v2.5.5
+
+- **Smoother, faster scrolling:** Scrolling through large photo and video libraries is now noticeably smoother with less lag and stuttering.
+- **More responsive fast-scroll bar:** Dragging the side scrollbar to jump through your timeline now moves smoothly without freezing.
+- **Lower memory usage:** Thumbnails now use less memory while browsing, helping the app stay fast and responsive on all devices.
+
 ## What's New in VaultShot v2.5.4
 
 - **Fixed video thumbnails:** Videos now show proper preview frames instead of black boxes across the Vault grid, Lockbox, and Cleanup Studio.
@@ -71,3 +77,4 @@
 - **Accurate Expiring Tab & Badge:** Automatically purges legacy false-positive on-device expiring dates and keeps the bottom navigation Expiring badge synced directly to visible Expiring items.
 - **Settings Reliability Fix:** Fixed the AI provider selector in Settings so it always reflects your saved provider instead of resetting to Offline when opened.
 - **Instant Gallery Sync & Floating Bottom Bar:** New photos and screenshots appear immediately without waiting for AI indexing, paired with a cleaner top header, compact floating/docked bottom bar toggle, "On This Day" memories, and proper search Back-button handling.
+

@@ -103,11 +103,16 @@ object VaultShotImagePipeline {
     ): ImageRequest {
         val safeW = widthPx.coerceAtLeast(64)
         val safeH = heightPx.coerceAtLeast(64)
-        val decodeAsVideo = (isVideo && !hasImageExtension(uri)) || looksLikeVideoUri(context, uri)
+        val decodeAsVideo = if (isVideo) {
+            !hasImageExtension(uri)
+        } else {
+            hasVideoExtension(uri)
+        }
         val builder = ImageRequest.Builder(context)
             .data(uri)
             .size(Size(safeW, safeH))
             .precision(Precision.INEXACT)
+            .bitmapConfig(Bitmap.Config.RGB_565)
             .crossfade(crossfadeMs)
             .setParameter(PARAM_SOURCE_URI, uri, memoryCacheKey = null)
             .setParameter(PARAM_IS_VIDEO, decodeAsVideo, memoryCacheKey = null)

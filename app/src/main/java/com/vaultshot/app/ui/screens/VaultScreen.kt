@@ -1923,6 +1923,12 @@ fun VaultScreen(
                                         items(
                                             items = gridEntries,
                                             key = { it.key },
+                                            contentType = { entry ->
+                                                when (entry) {
+                                                    is GalleryGridEntry.DateHeader -> "date_header"
+                                                    is GalleryGridEntry.MediaItem -> if (entry.item.isVideo) "video_item" else "photo_item"
+                                                }
+                                            },
                                             span = { entry ->
                                                 if (entry is GalleryGridEntry.DateHeader) {
                                                     StaggeredGridItemSpan.FullLine
@@ -1940,7 +1946,7 @@ fun VaultScreen(
                                                 }
                                                 is GalleryGridEntry.MediaItem -> {
                                                     val item = entry.item
-                                                    val selectedIdx = uiState.selectedIds.indexOf(item.id)
+                                                    val selectedIdx = if (uiState.isMultiSelectMode) uiState.selectedIds.indexOf(item.id) else -1
                                                     val matchedTs = if (isSearching && item.isVideo) {
                                                         uiState.matchedVideoTimestamps[item.id]
                                                     } else {
@@ -2057,6 +2063,12 @@ fun VaultScreen(
                                     items(
                                         items = gridEntries,
                                         key = { it.key },
+                                        contentType = { entry ->
+                                            when (entry) {
+                                                is GalleryGridEntry.DateHeader -> "date_header"
+                                                is GalleryGridEntry.MediaItem -> if (entry.item.isVideo) "video_item" else "photo_item"
+                                            }
+                                        },
                                         span = { entry ->
                                             if (entry is GalleryGridEntry.DateHeader) {
                                                 GridItemSpan(maxLineSpan)
@@ -2074,7 +2086,7 @@ fun VaultScreen(
                                             }
                                             is GalleryGridEntry.MediaItem -> {
                                                 val item = entry.item
-                                                val selectedIdx = uiState.selectedIds.indexOf(item.id)
+                                                val selectedIdx = if (uiState.isMultiSelectMode) uiState.selectedIds.indexOf(item.id) else -1
                                                 val matchedTs = if (isSearching && item.isVideo) {
                                                     uiState.matchedVideoTimestamps[item.id]
                                                 } else {
@@ -2192,6 +2204,12 @@ fun VaultScreen(
                                     items(
                                         items = gridEntries,
                                         key = { it.key },
+                                        contentType = { entry ->
+                                            when (entry) {
+                                                is GalleryGridEntry.DateHeader -> "date_header"
+                                                is GalleryGridEntry.MediaItem -> if (entry.item.isVideo) "video_item" else "photo_item"
+                                            }
+                                        },
                                         span = { entry ->
                                             if (entry is GalleryGridEntry.DateHeader) {
                                                 GridItemSpan(maxLineSpan)
@@ -2209,7 +2227,7 @@ fun VaultScreen(
                                             }
                                             is GalleryGridEntry.MediaItem -> {
                                                 val item = entry.item
-                                                val selectedIdx = uiState.selectedIds.indexOf(item.id)
+                                                val selectedIdx = if (uiState.isMultiSelectMode) uiState.selectedIds.indexOf(item.id) else -1
                                                 val matchedTs = if (isSearching && item.isVideo) {
                                                     uiState.matchedVideoTimestamps[item.id]
                                                 } else {
@@ -2324,6 +2342,12 @@ fun VaultScreen(
                                     items(
                                         items = gridEntries,
                                         key = { it.key },
+                                        contentType = { entry ->
+                                            when (entry) {
+                                                is GalleryGridEntry.DateHeader -> "date_header"
+                                                is GalleryGridEntry.MediaItem -> if (entry.item.isVideo) "video_item" else "photo_item"
+                                            }
+                                        },
                                         span = { GridItemSpan(maxLineSpan) }
                                     ) { entry ->
                                         when (entry) {
@@ -2335,7 +2359,7 @@ fun VaultScreen(
                                             }
                                             is GalleryGridEntry.MediaItem -> {
                                                 val item = entry.item
-                                                val selectedIdx = uiState.selectedIds.indexOf(item.id)
+                                                val selectedIdx = if (uiState.isMultiSelectMode) uiState.selectedIds.indexOf(item.id) else -1
                                                 val matchedTs = if (isSearching && item.isVideo) {
                                                     uiState.matchedVideoTimestamps[item.id]
                                                 } else {
@@ -3097,7 +3121,8 @@ private fun SquareMediaTile(
             uri = item.previewUri,
             widthPx = thumbnailSizePx,
             heightPx = thumbnailSizePx,
-            isVideo = item.isVideo
+            isVideo = item.isVideo,
+            crossfadeMs = 0
         )
     }
 
@@ -3141,34 +3166,33 @@ private fun SquareMediaTile(
         }
 
         if (item.isVideo) {
-            Surface(
-                shape = RoundedCornerShape(999.dp),
-                color = Color(0xCC070B12),
+            val formattedDuration = remember(item.durationMillis) {
+                DateFormatters.formatDuration(item.durationMillis ?: 0L)
+            }
+            Row(
                 modifier = Modifier
                     .align(Alignment.BottomEnd)
                     .padding(if (isCompact) 4.dp else 6.dp)
-                    .testTag("video_duration_badge_${item.id}")
-            ) {
-                Row(
-                    modifier = Modifier.padding(
+                    .background(Color(0xCC070B12), RoundedCornerShape(999.dp))
+                    .padding(
                         horizontal = if (isCompact) 4.dp else 6.dp,
                         vertical = if (isCompact) 2.dp else 3.dp
-                    ),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(2.dp)
-                ) {
-                    Icon(
-                        imageVector = Icons.Rounded.PlayArrow,
-                        contentDescription = "Video",
-                        tint = Color.White,
-                        modifier = Modifier.size(if (isCompact) 11.dp else 12.dp)
                     )
-                    Text(
-                        text = DateFormatters.formatDuration(item.durationMillis ?: 0L),
-                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
-                        color = Color.White
-                    )
-                }
+                    .testTag("video_duration_badge_${item.id}"),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(2.dp)
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.PlayArrow,
+                    contentDescription = "Video",
+                    tint = Color.White,
+                    modifier = Modifier.size(if (isCompact) 11.dp else 12.dp)
+                )
+                Text(
+                    text = formattedDuration,
+                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                    color = Color.White
+                )
             }
         }
 
@@ -3357,7 +3381,8 @@ private fun ScreenshotMasonryCard(
             uri = item.previewUri,
             widthPx = thumbnailWidthPx,
             heightPx = thumbnailHeightPx,
-            isVideo = item.isVideo
+            isVideo = item.isVideo,
+            crossfadeMs = 0
         )
     }
 

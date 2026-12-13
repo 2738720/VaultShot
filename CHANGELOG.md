@@ -1,3 +1,9 @@
+## What's New in VaultShot v2.5.5
+
+- **Smoother, faster scrolling:** Scrolling through large photo and video libraries is now noticeably smoother with less lag and stuttering.
+- **More responsive fast-scroll bar:** Dragging the side scrollbar to jump through your timeline now moves smoothly without freezing.
+- **Lower memory usage:** Thumbnails now use less memory while browsing, helping the app stay fast and responsive on all devices.
+
 ## What's New in VaultShot v2.5.4
 
 - **Fixed video thumbnails:** Videos now show proper preview frames instead of black boxes across the Vault grid, Lockbox, and Cleanup Studio.
@@ -35,3 +41,4 @@
 - Migrated app package ID to `com.vaultshot.app` (note: installs cleanly as a fresh package alongside older builds).
 - Verified and consolidated Room database migrations for Favorites, Trash, Cloud Backup, and Smart Cleanup.
 - Cleaned up unused files, dead code, and leftover boilerplate across the project.
+

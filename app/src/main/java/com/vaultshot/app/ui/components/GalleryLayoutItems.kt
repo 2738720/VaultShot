@@ -272,7 +272,8 @@ fun MediaListDetailsRow(
                         uri = item.previewUri,
                         widthPx = thumbPx,
                         heightPx = thumbPx,
-                        isVideo = item.isVideo
+                        isVideo = item.isVideo,
+                        crossfadeMs = 0
                     )
                 }
                 AsyncImage(

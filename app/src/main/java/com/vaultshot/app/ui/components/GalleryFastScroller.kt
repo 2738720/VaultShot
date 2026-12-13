@@ -32,6 +32,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -176,6 +177,7 @@ private fun GalleryFastScrollerCore(
     var dragFraction by remember { mutableFloatStateOf(0f) }
     var isThumbVisible by remember { mutableStateOf(false) }
     var activeScrollJob by remember { mutableStateOf<Job?>(null) }
+    var lastJumpedLayoutIndex by remember { mutableIntStateOf(-1) }
 
     LaunchedEffect(isScrollInProgress, isDragging, canScrollVertically) {
         if (!canScrollVertically) {
@@ -271,6 +273,8 @@ private fun GalleryFastScrollerCore(
             } else {
                 latestHeaderItemCount + targetPhotoIndex
             }
+            if (targetLayoutIndex == lastJumpedLayoutIndex) return
+            lastJumpedLayoutIndex = targetLayoutIndex
             activeScrollJob?.cancel()
             activeScrollJob = coroutineScope.launch {
                 latestOnScrollToLayoutIndex(targetLayoutIndex)
@@ -392,9 +396,11 @@ private fun GalleryFastScrollerCore(
                             },
                             onDragEnd = {
                                 isDragging = false
+                                lastJumpedLayoutIndex = -1
                             },
                             onDragCancel = {
                                 isDragging = false
+                                lastJumpedLayoutIndex = -1
                             },
                             onVerticalDrag = { change, _ ->
                                 change.consume()

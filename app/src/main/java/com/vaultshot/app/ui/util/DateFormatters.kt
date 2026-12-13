@@ -29,12 +29,20 @@ object DateFormatters {
 
     private const val DAY_MS = 24L * 60 * 60 * 1000
 
+    private val shortDateFormat = object : ThreadLocal<SimpleDateFormat>() {
+        override fun initialValue() = SimpleDateFormat("MMM d, yyyy", Locale.US)
+    }
+
+    private val fullDateFormat = object : ThreadLocal<SimpleDateFormat>() {
+        override fun initialValue() = SimpleDateFormat("EEE, MMM d, yyyy", Locale.US)
+    }
+
     fun formatFullDate(millis: Long): String {
-        return SimpleDateFormat("EEE, MMM d, yyyy", Locale.US).format(Date(millis))
+        return fullDateFormat.get()!!.format(Date(millis))
     }
 
     fun formatShortDate(millis: Long): String {
-        return SimpleDateFormat("MMM d, yyyy", Locale.US).format(Date(millis))
+        return shortDateFormat.get()!!.format(Date(millis))
     }
 
     fun formatMonthYear(millis: Long): String {
