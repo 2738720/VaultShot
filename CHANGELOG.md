@@ -1,3 +1,9 @@
+## What's New in VaultShot v2.5.6
+
+- **Silky-smooth fast scrolling:** Thumbnails now load faster when flicking quickly through your gallery without slowing down your screen.
+- **Steady timeline scrollbar:** Dragging the side scrollbar past month headers now glides evenly without jumping or stuttering.
+- **Crisper 4-column grid:** Simplified tile rendering so dense photo grids stay fast and responsive.
+
 ## What's New in VaultShot v2.5.5
 
 - **Smoother, faster scrolling:** Scrolling through large photo and video libraries is now noticeably smoother with less lag and stuttering.
@@ -41,4 +47,5 @@
 - Migrated app package ID to `com.vaultshot.app` (note: installs cleanly as a fresh package alongside older builds).
 - Verified and consolidated Room database migrations for Favorites, Trash, Cloud Backup, and Smart Cleanup.
 - Cleaned up unused files, dead code, and leftover boilerplate across the project.
+
 

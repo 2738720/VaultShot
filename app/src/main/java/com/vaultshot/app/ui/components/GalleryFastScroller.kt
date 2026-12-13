@@ -82,9 +82,13 @@ fun GalleryFastScroller(
             if (!gridState.canScrollBackward) return@derivedStateOf 0f
 
             val first = visibleItems.first()
-            val maxScrollableIndex = (totalItems - visibleItems.size).coerceAtLeast(1)
-            val itemHeight = first.size.height.coerceAtLeast(1)
-            val subProgress = (-first.offset.y.toFloat() / itemHeight.toFloat()).coerceIn(0f, 1f)
+            val viewportHeight = (layoutInfo.viewportEndOffset - layoutInfo.viewportStartOffset).coerceAtLeast(1)
+            val tileItem = visibleItems.firstOrNull { it.span == 1 } ?: first
+            val rowHeight = tileItem.size.height.coerceAtLeast(1)
+            val cols = visibleItems.count { it.span == 1 && it.row == tileItem.row }.coerceAtLeast(1)
+            val estimatedVisibleItems = ((viewportHeight.toFloat() / rowHeight.toFloat()) * cols).roundToInt().coerceAtLeast(1)
+            val maxScrollableIndex = (totalItems - estimatedVisibleItems).coerceAtLeast(1)
+            val subProgress = (-first.offset.y.toFloat() / first.size.height.coerceAtLeast(1).toFloat()).coerceIn(0f, 1f)
             ((first.index.toFloat() + subProgress) / maxScrollableIndex.toFloat()).coerceIn(0f, 1f)
         }
     }
@@ -94,7 +98,6 @@ fun GalleryFastScroller(
         headerItemCount = headerItemCount,
         isScrollInProgress = gridState.isScrollInProgress,
         canScrollVertically = canScrollVertically,
-        firstVisibleItemIndex = gridState.firstVisibleItemIndex,
         scrollFraction = scrollFraction,
         labelForPhotoIndex = labelForPhotoIndex,
         onScrollToLayoutIndex = { index -> gridState.scrollToItem(index) },
@@ -131,7 +134,10 @@ fun GalleryFastScroller(
             if (!staggeredGridState.canScrollBackward) return@derivedStateOf 0f
 
             val first = visibleItems.minByOrNull { it.index } ?: visibleItems.first()
-            val maxScrollableIndex = (totalItems - visibleItems.size).coerceAtLeast(1)
+            val viewportHeight = (layoutInfo.viewportEndOffset - layoutInfo.viewportStartOffset).coerceAtLeast(1)
+            val avgHeight = (visibleItems.sumOf { it.size.height } / visibleItems.size).coerceAtLeast(1)
+            val estimatedVisibleItems = ((viewportHeight.toFloat() / avgHeight.toFloat()) * 2f).roundToInt().coerceAtLeast(1)
+            val maxScrollableIndex = (totalItems - estimatedVisibleItems).coerceAtLeast(1)
             val itemHeight = first.size.height.coerceAtLeast(1)
             val subProgress = (-first.offset.y.toFloat() / itemHeight.toFloat()).coerceIn(0f, 1f)
             ((first.index.toFloat() + subProgress) / maxScrollableIndex.toFloat()).coerceIn(0f, 1f)
@@ -143,7 +149,6 @@ fun GalleryFastScroller(
         headerItemCount = headerItemCount,
         isScrollInProgress = staggeredGridState.isScrollInProgress,
         canScrollVertically = canScrollVertically,
-        firstVisibleItemIndex = staggeredGridState.firstVisibleItemIndex,
         scrollFraction = scrollFraction,
         labelForPhotoIndex = labelForPhotoIndex,
         onScrollToLayoutIndex = { index -> staggeredGridState.scrollToItem(index) },
@@ -159,7 +164,6 @@ private fun GalleryFastScrollerCore(
     headerItemCount: Int,
     isScrollInProgress: Boolean,
     canScrollVertically: Boolean,
-    firstVisibleItemIndex: Int,
     scrollFraction: Float,
     labelForPhotoIndex: (Int) -> String,
     onScrollToLayoutIndex: suspend (Int) -> Unit,
@@ -177,6 +181,7 @@ private fun GalleryFastScrollerCore(
     var dragFraction by remember { mutableFloatStateOf(0f) }
     var isThumbVisible by remember { mutableStateOf(false) }
     var activeScrollJob by remember { mutableStateOf<Job?>(null) }
+    var pendingLayoutIndex by remember { mutableIntStateOf(-1) }
     var lastJumpedLayoutIndex by remember { mutableIntStateOf(-1) }
 
     LaunchedEffect(isScrollInProgress, isDragging, canScrollVertically) {
@@ -209,11 +214,8 @@ private fun GalleryFastScrollerCore(
         val maxPhotoIndex = (itemCount - 1).coerceAtLeast(0)
         (dragFraction * maxPhotoIndex).roundToInt().coerceIn(0, maxPhotoIndex)
     }
-    val visiblePhotoIndex = (firstVisibleItemIndex - headerItemCount)
-        .coerceIn(0, (itemCount - 1).coerceAtLeast(0))
-    val activePhotoIndex = if (isDragging) dragPhotoIndex else visiblePhotoIndex
-    val activeDateLabel = remember(activePhotoIndex, itemCount, labelForPhotoIndex) {
-        if (itemCount > 0) labelForPhotoIndex(activePhotoIndex) else ""
+    val activeDateLabel = remember(isDragging, dragPhotoIndex, itemCount, labelForPhotoIndex) {
+        if (isDragging && itemCount > 0) labelForPhotoIndex(dragPhotoIndex) else ""
     }
 
     // Subtle haptic tick whenever scrubbing crosses into a different month
@@ -273,11 +275,18 @@ private fun GalleryFastScrollerCore(
             } else {
                 latestHeaderItemCount + targetPhotoIndex
             }
-            if (targetLayoutIndex == lastJumpedLayoutIndex) return
-            lastJumpedLayoutIndex = targetLayoutIndex
-            activeScrollJob?.cancel()
+            if (targetLayoutIndex == lastJumpedLayoutIndex && activeScrollJob?.isActive != true) return
+            pendingLayoutIndex = targetLayoutIndex
+            if (activeScrollJob?.isActive == true) return
             activeScrollJob = coroutineScope.launch {
-                latestOnScrollToLayoutIndex(targetLayoutIndex)
+                while (pendingLayoutIndex >= 0) {
+                    val nextIndex = pendingLayoutIndex
+                    pendingLayoutIndex = -1
+                    if (nextIndex != lastJumpedLayoutIndex) {
+                        lastJumpedLayoutIndex = nextIndex
+                        latestOnScrollToLayoutIndex(nextIndex)
+                    }
+                }
             }
         }
 

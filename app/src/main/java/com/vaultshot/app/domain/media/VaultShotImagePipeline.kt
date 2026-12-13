@@ -29,6 +29,7 @@ import com.vaultshot.app.data.local.ScreenshotEntity
 import java.io.File
 import java.util.Locale
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.withContext
 
 /**
@@ -63,6 +64,7 @@ object VaultShotImagePipeline {
         "jpg", "jpeg", "png", "webp", "gif", "bmp", "heic", "heif", "avif"
     )
 
+    @OptIn(ExperimentalCoroutinesApi::class)
     fun createImageLoader(context: Context): ImageLoader {
         val appContext = context.applicationContext
         val videoDecoderFactory = VideoFrameDecoder.Factory()
@@ -78,6 +80,9 @@ object VaultShotImagePipeline {
                     .maxSizeBytes(DISK_CACHE_MAX_BYTES)
                     .build()
             }
+            .fetcherDispatcher(Dispatchers.IO.limitedParallelism(4))
+            .decoderDispatcher(Dispatchers.IO.limitedParallelism(2))
+            .allowHardware(true)
             .components {
                 add(VideoUriMetadataInterceptor(appContext))
                 add(ResilientVideoFrameDecoder.Factory(videoDecoderFactory))
@@ -197,7 +202,11 @@ object VaultShotImagePipeline {
     ) : Interceptor {
         override suspend fun intercept(chain: Interceptor.Chain): ImageResult {
             val request = chain.request
+            val explicitVideoParam = request.parameters.value<Boolean>(PARAM_IS_VIDEO)
             val existingUri = request.parameters.value<String>(PARAM_SOURCE_URI)
+            if (explicitVideoParam == false && existingUri != null) {
+                return chain.proceed(request)
+            }
             val resolvedUri = existingUri ?: when (val data = request.data) {
                 is String -> data
                 is Uri -> data.toString()

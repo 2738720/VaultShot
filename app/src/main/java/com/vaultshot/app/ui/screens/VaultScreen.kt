@@ -1828,7 +1828,7 @@ fun VaultScreen(
                                         }
                                         VaultGridLayout.COMPACT_4 -> {
                                             val cols = if (isWide) 6 else 4
-                                            ((maxWidth - 4.dp - 2.dp * (cols - 1)) / cols).toPx().toInt().coerceAtLeast(96)
+                                            ((maxWidth - 4.dp - 2.dp * (cols - 1)) / cols).toPx().toInt().coerceIn(96, 220)
                                         }
                                         VaultGridLayout.LIST_DETAILS -> 72.dp.roundToPx()
                                     }
@@ -2233,6 +2233,24 @@ fun VaultScreen(
                                                 } else {
                                                     null
                                                 }
+                                                val onTileClick = remember(item.id, uiState.isMultiSelectMode, matchedTs) {
+                                                    {
+                                                        if (uiState.isMultiSelectMode) {
+                                                            viewModel.toggleSelection(item.id)
+                                                        } else {
+                                                            onScreenshotClick(item.id, matchedTs)
+                                                        }
+                                                    }
+                                                }
+                                                val onTileTimestampClick = remember(item.id) {
+                                                    { ts: Long -> onScreenshotClick(item.id, ts) }
+                                                }
+                                                val onTileLongClick = remember(item.id) {
+                                                    { viewModel.toggleSelection(item.id) }
+                                                }
+                                                val onTileThumbError = remember(item.id) {
+                                                    { err: Throwable -> viewModel.onMediaThumbnailError(item.id, err) }
+                                                }
                                                 SquareMediaTile(
                                                     item = item,
                                                     isCompact = true,
@@ -2240,20 +2258,10 @@ fun VaultScreen(
                                                     selectionOrder = if (selectedIdx >= 0) selectedIdx + 1 else null,
                                                     inSelectionMode = uiState.isMultiSelectMode,
                                                     matchedTimestampMs = matchedTs,
-                                                    onClick = {
-                                                        if (uiState.isMultiSelectMode) {
-                                                            viewModel.toggleSelection(item.id)
-                                                        } else {
-                                                            onScreenshotClick(item.id, matchedTs)
-                                                        }
-                                                    },
-                                                    onTimestampClick = { ts ->
-                                                        onScreenshotClick(item.id, ts)
-                                                    },
-                                                    onLongClick = { viewModel.toggleSelection(item.id) },
-                                                    onThumbnailError = { err ->
-                                                        viewModel.onMediaThumbnailError(item.id, err)
-                                                    }
+                                                    onClick = onTileClick,
+                                                    onTimestampClick = onTileTimestampClick,
+                                                    onLongClick = onTileLongClick,
+                                                    onThumbnailError = onTileThumbError
                                                 )
                                             }
                                         }
@@ -3114,7 +3122,7 @@ private fun SquareMediaTile(
         item.expirationDateMillis?.let { DateFormatters.buildCountdown(it) }
     }
     val isSelected = selectionOrder != null
-    val cornerRadius = if (isCompact) 4.dp else 10.dp
+    val cornerRadius = if (isCompact) 0.dp else 10.dp
     val thumbnailRequest = remember(item.previewUri, thumbnailSizePx, item.isVideo) {
         VaultShotImagePipeline.buildThumbnailRequest(
             context = context,
@@ -3130,7 +3138,7 @@ private fun SquareMediaTile(
         modifier = Modifier
             .fillMaxWidth()
             .aspectRatio(1f)
-            .clip(RoundedCornerShape(cornerRadius))
+            .then(if (!isCompact) Modifier.clip(RoundedCornerShape(cornerRadius)) else Modifier)
             .background(MaterialTheme.colorScheme.surfaceContainerLowest)
             .combinedClickable(
                 onClick = onClick,
@@ -3147,8 +3155,15 @@ private fun SquareMediaTile(
             },
             modifier = Modifier
                 .fillMaxSize()
-                .padding(if (isSelected) 3.dp else 0.dp)
-                .clip(RoundedCornerShape(if (isSelected) (cornerRadius - 1.dp).coerceAtLeast(2.dp) else cornerRadius))
+                .then(
+                    if (isSelected) {
+                        Modifier
+                            .padding(3.dp)
+                            .clip(RoundedCornerShape(if (isCompact) 4.dp else 8.dp))
+                    } else {
+                        Modifier
+                    }
+                )
         )
 
         if (isSelected) {
