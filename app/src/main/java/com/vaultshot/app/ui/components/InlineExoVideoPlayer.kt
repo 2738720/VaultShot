@@ -78,14 +78,6 @@ fun computeVideoSeekLeadInMs(targetTimestampMs: Long, leadInMs: Long = 1_000L): 
     return (targetTimestampMs - leadInMs).coerceAtLeast(0L)
 }
 
-/**
- * Memory-safe in-app Media3 ExoPlayer video player designed for DetailScreen's HorizontalPager.
- *
- * - Only allocates an ExoPlayer instance while [isActivePage] is true so adjacent pager items
- *   do not hold hardware codecs in RAM on 4 GB devices.
- * - Automatically pauses on pager swipe-away, app backgrounding (ON_PAUSE / ON_STOP), or sheet open.
- * - Releases ExoPlayer deterministically via DisposableEffect.
- */
 @OptIn(UnstableApi::class)
 @Composable
 fun InlineExoVideoPlayer(

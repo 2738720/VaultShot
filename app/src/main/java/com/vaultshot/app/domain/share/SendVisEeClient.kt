@@ -414,10 +414,6 @@ class SendVisEeClient(
     }
 }
 
-/**
- * Exact Firefox Send v3 key derivation (HKDF-SHA256 for `authentication`, `metadata`, `encryption`),
- * metadata AES-128-GCM encryption with `manifest.files`, and RFC 8188 (`aes128gcm`) ECE encryption.
- */
 object SendCrypto {
     private val secureRandom = SecureRandom()
     private val json = Json { ignoreUnknownKeys = true }
@@ -545,10 +541,6 @@ object SendCrypto {
         return header
     }
 
-    /**
-     * Derives the 16-byte CEK and 12-byte baseNonce using RFC 8188 `aes128gcm` HKDF-SHA256
-     * with `ikm = secretKey` and `salt = eceSalt`.
-     */
     fun deriveEceKeyAndNonce(secretKey: ByteArray, eceSalt: ByteArray): Pair<ByteArray, ByteArray> {
         val cek = hkdfSha256(secretKey, eceSalt, ECE_KEY_INFO, 16)
         val baseNonce = hkdfSha256(secretKey, eceSalt, ECE_NONCE_INFO, 12)

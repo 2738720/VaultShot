@@ -40,13 +40,6 @@ data class BackgroundScanSnapshot(
     val indexedCount: Int = 0
 )
 
-/**
- * Single unique WorkManager foreground worker responsible for all fast bulk media indexing
- * (both user-triggered manual scans and scheduled periodic background scans).
- *
- * Strictly uses fast on-device ML Kit (OCR, Image Labeling, Barcode/QR), 64-bit dHash, and
- * lightweight local regex/heuristics. Never invokes Cloud AI during bulk scanning.
- */
 class MediaIndexWorker(
     appContext: Context,
     params: WorkerParameters
@@ -214,12 +207,6 @@ class MediaIndexWorker(
             }
         }
 
-        /**
-         * Enqueues a single unique immediate background indexing job with ExistingWorkPolicy.KEEP
-         * by default so it continues running across app switches and never duplicates.
-         * Pass [replaceExisting] = true when toggling media sources (e.g. All Pictures) so a fresh
-         * scan starts immediately with the updated settings.
-         */
         fun enqueueImmediate(context: Context, replaceExisting: Boolean = false) {
             ensureChannel(context)
             cancelRequested = false
@@ -282,10 +269,6 @@ class MediaIndexWorker(
             WorkManager.getInstance(context).cancelUniqueWork(UNIQUE_WORK_NAME)
         }
 
-        /**
-         * Observes WorkManager directly so UI progress stays live and accurate even after
-         * switching apps or relaunching VaultShot.
-         */
         fun observeIndexingProgress(context: Context): Flow<IndexingProgress> {
             val wm = WorkManager.getInstance(context)
             val immediateFlow = wm.getWorkInfosForUniqueWorkFlow(UNIQUE_WORK_NAME)
@@ -321,10 +304,6 @@ class MediaIndexWorker(
             }
         }
 
-        /**
-         * Observes state transitions of the unique immediate scan so ViewModels can emit a
-         * completion toast/snackbar once finished.
-         */
         fun observeImmediateScanSnapshot(context: Context): Flow<BackgroundScanSnapshot> {
             return WorkManager.getInstance(context)
                 .getWorkInfosForUniqueWorkFlow(UNIQUE_WORK_NAME)

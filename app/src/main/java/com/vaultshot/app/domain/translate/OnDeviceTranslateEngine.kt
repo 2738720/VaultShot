@@ -19,10 +19,6 @@ import kotlin.coroutines.resume
 
 class TranslationDownloadTimeoutException(message: String) : Exception(message)
 
-/**
- * 100% on-device Language Identification & ML Kit Translation engine with
- * automatic RemoteModelManager download checks and lifecycle-safe cleanup.
- */
 object OnDeviceTranslateEngine {
 
     private const val TAG = "OnDeviceTranslateEngine"
@@ -362,10 +358,6 @@ object OnDeviceTranslateEngine {
         }
     }
 
-    /**
-     * Joins soft-wrapped lines inside a single OCR paragraph so ML Kit produces natural
-     * grammar while preserving intentional bullet/list breaks.
-     */
     private fun normalizeBlockForTranslation(raw: String): String {
         val lines = raw.lines().map { it.trim() }.filter { it.isNotEmpty() }
         if (lines.size <= 1) return lines.firstOrNull().orEmpty()

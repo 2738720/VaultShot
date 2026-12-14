@@ -125,12 +125,6 @@ object DynamicCategoryHelper {
         Color(0xFFFBBF24)
     )
 
-    /**
-     * Converts either a legacy enum constant (e.g. "RECEIPTS_RETURNS") or a dynamic
-     * AI-generated label (e.g. "Code & Tech", "Pets", "Screenshots") into a clean
-     * display label suitable for the category chip bar. Returns null for empty/generic
-     * categories ("OTHER", "General", etc.) so empty placeholder buckets never clutter the UI.
-     */
     fun normalizeDisplayCategory(raw: String): String? {
         val trimmed = raw.trim().replace(Regex("\\s+"), " ")
         if (trimmed.isEmpty()) return null

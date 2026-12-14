@@ -79,6 +79,7 @@ import com.vaultshot.app.ui.components.BgRemoveToolPanel
 import com.vaultshot.app.ui.components.FiltersToolPanel
 import com.vaultshot.app.ui.components.GeometryToolPanel
 import com.vaultshot.app.ui.components.MarkupToolPanel
+import com.vaultshot.app.ui.components.RetouchToolPanel
 import com.vaultshot.app.ui.components.STUDIO_MARKUP_COLORS
 import com.vaultshot.app.ui.components.StudioBottomToolRail
 import com.vaultshot.app.ui.components.StudioCanvasView
@@ -298,6 +299,8 @@ fun PhotoStudioScreen(
                             showTransparencyGrid = uiState.snapshot.bgRemoval.isTransparentOutput,
                             activeTab = uiState.activeTab,
                             geometry = uiState.snapshot.geometry,
+                            selectedRetouchTool = uiState.selectedRetouchTool,
+                            retouchBrushWidthNorm = uiState.retouchBrushWidthNorm,
                             selectedMarkupTool = uiState.selectedMarkupTool,
                             selectedMarkupColorArgb = uiState.selectedMarkupColorArgb,
                             markupBrushWidthNorm = uiState.markupBrushWidthNorm,
@@ -310,6 +313,7 @@ fun PhotoStudioScreen(
                             onUpdateCrop = { l, t, r, b, commit ->
                                 viewModel.updateCropRect(l, t, r, b, commit)
                             },
+                            onApplyRetouchHealStroke = { pts -> viewModel.applyRetouchHealStroke(pts) },
                             onAddMarkupStroke = { pts -> viewModel.addMarkupStroke(pts) },
                             onSelectTextLayer = { id -> viewModel.selectTextLayer(id) },
                             onEditTextLayer = { layer ->
@@ -399,11 +403,27 @@ fun PhotoStudioScreen(
                             isProcessingAi = uiState.isProcessingAi,
                             aiEditSummary = uiState.aiEditSummary,
                             aiEngineLabel = uiState.aiEngineLabel,
+                            hasAiEnhanceApplied = uiState.hasAiEnhanceApplied,
+                            aiEnhanceStrength = uiState.aiEnhanceStrength,
                             onSelectParam = { viewModel.selectTuneParam(it) },
                             onSliderChange = { p, v -> viewModel.onTuneSliderChange(p, v) },
                             onSliderFinished = { viewModel.onTuneSliderFinished() },
+                            onAiEnhanceStrengthChange = { viewModel.onAiEnhanceStrengthChange(it) },
+                            onAiEnhanceStrengthFinished = { viewModel.onAiEnhanceStrengthFinished() },
                             onAutoEnhance = { viewModel.runAiAutoEnhance() },
                             onResetTune = { viewModel.resetTune() }
+                        )
+
+                        StudioToolTab.RETOUCH -> RetouchToolPanel(
+                            selectedTool = uiState.selectedRetouchTool,
+                            brushWidthNorm = uiState.retouchBrushWidthNorm,
+                            skinSmoothStrength = uiState.skinSmoothStrength,
+                            isProcessingAi = uiState.isProcessingAi,
+                            onSelectTool = { viewModel.selectRetouchTool(it) },
+                            onBrushWidthChange = { viewModel.setRetouchBrushWidth(it) },
+                            onSkinSmoothStrengthChange = { viewModel.setSkinSmoothStrength(it) },
+                            onAutoBlemishCleanup = { viewModel.runAutoBlemishCleanup() },
+                            onApplySkinSmooth = { viewModel.applySkinSmoothing() }
                         )
 
                         StudioToolTab.GEOMETRY -> GeometryToolPanel(

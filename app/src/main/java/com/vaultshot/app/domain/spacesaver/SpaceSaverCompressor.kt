@@ -119,10 +119,6 @@ class SpaceSaverCompressor(
     private val mainHandler = Handler(Looper.getMainLooper())
     private val tempRootDir: File = File(context.cacheDir, "space_saver_tmp").apply { mkdirs() }
 
-    /**
-     * On API 30+, builds a single batch MediaStore write consent request covering all
-     * non-app-owned MediaStore URIs so replacement can occur in one tap without per-file prompts.
-     */
     fun createBatchWriteConsentSender(candidates: List<SpaceSaverCandidate>): IntentSender? {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) return null
         val uris = candidates.mapNotNull { candidate ->
@@ -152,9 +148,7 @@ class SpaceSaverCompressor(
         }
     }
 
-    // =========================================================================
     // PHOTO COMPRESSION -> HIGH-QUALITY WEBP (~85%) WITH EXIF PRESERVATION
-    // =========================================================================
 
     private suspend fun compressAndReplacePhoto(
         entity: ScreenshotEntity,
@@ -356,9 +350,7 @@ class SpaceSaverCompressor(
         }.getOrDefault(false)
     }
 
-    // =========================================================================
     // VIDEO TRANSCODING -> H.265/HEVC (AUTO FALLBACK TO H.264) VIA MEDIA3
-    // =========================================================================
 
     private data class VideoProbeInfo(
         val durationMs: Long,
@@ -692,9 +684,7 @@ class SpaceSaverCompressor(
         }
     }
 
-    // =========================================================================
     // SAFE IN-PLACE REPLACEMENT VIA MEDIASTORE / APP FILE & ROOM UPDATE
-    // =========================================================================
 
     private suspend fun replaceOriginalWithCompressedFile(
         entity: ScreenshotEntity,

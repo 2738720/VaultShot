@@ -44,10 +44,6 @@ data class DetectionOutcome(
     val mlKitError: String? = null
 )
 
-/**
- * On-device ML Kit detector for human faces (ML Kit Face Detection) and real pets
- * (ML Kit Object Detection strictly verified with ML Kit Image Labeling >= 0.75 confidence).
- */
 class PeoplePetDetector(private val context: Context) : Closeable {
 
     private val faceDetector: FaceDetector by lazy {
@@ -77,10 +73,6 @@ class PeoplePetDetector(private val context: Context) : Closeable {
         ImageLabeling.getClient(options)
     }
 
-    /**
-     * Eagerly instantiates ML Kit detectors during the "Loading model..." phase so any native
-     * library or ML Kit initialization Throwable is surfaced immediately with its exact class and message.
-     */
     fun verifyInitialized(): Result<Unit> {
         return try {
             faceDetector
@@ -93,10 +85,6 @@ class PeoplePetDetector(private val context: Context) : Closeable {
         }
     }
 
-    /**
-     * Decodes a memory-safe, EXIF-upright ARGB_8888 bitmap for detection and cropping.
-     * Returns null if the URI is missing, empty, or unreadable.
-     */
     fun decodeUprightBitmap(uriString: String, maxDimensionPx: Int = MAX_DECODE_DIMENSION_PX): Bitmap? {
         if (uriString.isBlank()) return null
         return runCatching {
@@ -153,14 +141,6 @@ class PeoplePetDetector(private val context: Context) : Closeable {
         }.getOrNull()
     }
 
-    /**
-     * Detects clear human faces via ML Kit Face Detection (`minFaceSize = 0.12f`) and real pets
-     * via ML Kit Object Detection strictly verified against [REAL_PET_LABELS] with confidence
-     * `>= 0.75f` (never generic `"Animal"`, `"Food"`, or `"Object"` labels).
-     *
-     * Surfaces any ML Kit face detection error in [DetectionOutcome.mlKitError] so the caller
-     * can report real failures instead of silently marking photos scanned with 0 detections.
-     */
     suspend fun detect(
         bitmap: Bitmap,
         existingVisualLabels: List<String> = emptyList()
@@ -416,7 +396,6 @@ class PeoplePetDetector(private val context: Context) : Closeable {
         private const val MAX_DECODE_DIMENSION_PX = 1024
         private const val MIN_IMAGE_SIDE_PX = 64
 
-        /** Minimum face width fraction passed to ML Kit FaceDetectorOptions.setMinFaceSize(). */
         internal const val MIN_FACE_FRACTION = 0.12f
         internal const val MIN_FACE_PIXEL_SIZE = 56
         private const val MIN_FACE_NORMALIZED_AREA = 0.012f
@@ -431,11 +410,6 @@ class PeoplePetDetector(private val context: Context) : Closeable {
         private const val MAX_OVERLAY_TEXT_WORDS = 14
         private const val MAX_OVERLAY_TEXT_LINES = 4
 
-        /**
-         * Strict real-pet label allowlist (Cat, Dog, Bird, Rabbit, Hamster, Horse and direct
-         * juvenile/taxonomic synonyms). Generic "Animal", "Food", "Object", "Mammal", etc. are
-         * explicitly excluded to eliminate false-positive pet clusters.
-         */
         internal val REAL_PET_LABELS = setOf(
             "cat", "kitten", "feline",
             "dog", "puppy", "canine",
@@ -475,11 +449,6 @@ class PeoplePetDetector(private val context: Context) : Closeable {
             "wi-fi", "wifi", "bluetooth", "airplane mode", "battery", "screenshot"
         )
 
-        /**
-         * Returns true if [entity] should be skipped during People & Pets scanning because it is
-         * in the Screenshots folder/category, or represents a UI screenshot, sports graphic,
-         * document, or text-heavy meme.
-         */
         internal fun shouldSkipForPeopleScan(
             entity: ScreenshotEntity,
             screenshotBucketIds: Set<String> = emptySet()
@@ -539,10 +508,6 @@ class PeoplePetDetector(private val context: Context) : Closeable {
             return false
         }
 
-        /**
-         * Validates that a detected face bounding box meets our minimum size (`minFaceSize = 0.12f`)
-         * and plausible face aspect ratio, filtering out tiny background faces and noisy false detections.
-         */
         internal fun isAcceptableFaceRect(rect: Rect, imageWidth: Int, imageHeight: Int): Boolean {
             if (imageWidth <= 0 || imageHeight <= 0) return false
             val w = rect.width()
@@ -562,11 +527,6 @@ class PeoplePetDetector(private val context: Context) : Closeable {
             return aspect in 0.55f..1.85f
         }
 
-        /**
-         * Returns the highest confidence among labels that strictly match [REAL_PET_LABELS]
-         * (with confidence >= [MIN_PET_CONFIDENCE]), or `0f` if none qualify.
-         * Generic labels like `"Animal"`, `"Food"`, `"Object"`, or `"Mammal"` always return `0f`.
-         */
         internal fun highestRealPetConfidence(labelsWithConfidence: List<Pair<String, Float>>): Float {
             return labelsWithConfidence
                 .asSequence()

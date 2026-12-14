@@ -532,9 +532,7 @@ private fun CleanupSegmentedTabRow(
     }
 }
 
-// =============================================================================
 // 1. SMART JUNK SECTION
-// =============================================================================
 
 @Composable
 private fun SmartJunkSection(
@@ -973,9 +971,7 @@ private fun SmartJunkCandidateCard(
     }
 }
 
-// =============================================================================
 // 2. DUPLICATES (EXACT ONLY) SECTION
-// =============================================================================
 
 @Composable
 private fun ExactDuplicatesSection(
@@ -1495,9 +1491,7 @@ private fun ExactDuplicateCandidateTile(
     }
 }
 
-// =============================================================================
 // 3. SWIPE CLEAN (TINDER-STYLE CLEANER) SECTION
-// =============================================================================
 
 @Composable
 private fun SwipeCleanSection(

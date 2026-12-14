@@ -28,19 +28,10 @@ import kotlin.math.sqrt
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
-/**
- * Image rendering processor for Pro Photo Studio & AiPhotoEditor.
- * Runs heavy operations on Dispatchers.Default and recycles intermediate Bitmaps.
- */
 object PhotoStudioProcessor {
 
     const val CONTRAST_SCALE = 0.75f
 
-    /**
-     * Renders the complete edit stack (BG Cutout -> Geometry -> Filter + Tune -> Markup).
-     * When [includeCrop] is false (e.g., while actively editing crop handles in Geometry tab),
-     * rotation/flip/straighten are applied but the crop rectangle is kept uncropped so handles remain usable.
-     */
     suspend fun renderEditedBitmap(
         baseBitmap: Bitmap,
         snapshot: StudioEditSnapshot,
@@ -80,7 +71,7 @@ object PhotoStudioProcessor {
             }
         }
 
-        // 4. Pixel-level Highlights / Shadows / Vibrance / Sharpness / Doc Scan pass
+        // 4. Pixel-level Contrast S-curve / Clarity / Highlights / Shadows / Vibrance / Sharpness
         val needsDocPass = snapshot.filter == StudioFilterPreset.DOCUMENT_SCAN
         if (snapshot.tune.needsPixelPass || needsDocPass) {
             applyPixelAdjustmentsInPlace(current, snapshot.tune, docScanBoost = needsDocPass)
@@ -109,9 +100,6 @@ object PhotoStudioProcessor {
         current
     }
 
-    /**
-     * Generates a small filter thumbnail preview for the 8 preset tiles.
-     */
     fun renderFilterThumbnail(thumbSource: Bitmap, preset: StudioFilterPreset): Bitmap {
         val copy = thumbSource.copy(Bitmap.Config.ARGB_8888, true)
         val matrix = buildCombinedColorMatrix(TuneAdjustments(), preset) ?: return copy
@@ -162,7 +150,6 @@ object PhotoStudioProcessor {
             for (x in 0 until w) {
                 val mx = ((x * mw) / w).coerceIn(0, mw - 1)
                 val rawC = conf[maskRowOffset + mx]
-                // Smoothstep edge feathering for crisp, halo-free cutout edges
                 val alpha = smoothStep(0.32f, 0.72f, rawC)
                 val px = srcPixels[rowOffset + x]
                 val sr = (px shr 16) and 0xFF
@@ -209,7 +196,6 @@ object PhotoStudioProcessor {
         val geo = rawGeo.normalizedCrop()
         var working = source
 
-        // Step A: Flip & 90° step rotation
         if (geo.flipHorizontal || geo.flipVertical || geo.rotation90Steps != 0) {
             val matrix = Matrix().apply {
                 if (geo.flipHorizontal || geo.flipVertical) {
@@ -227,7 +213,6 @@ object PhotoStudioProcessor {
             working = transformed
         }
 
-        // Step B: Fine-angle Straighten (-45°..+45°) with clean auto-zoom so no dark wedges show
         if (abs(geo.straightenDegrees) >= 0.05f) {
             val w = working.width
             val h = working.height
@@ -252,7 +237,6 @@ object PhotoStudioProcessor {
             working = out
         }
 
-        // Step C: Crop rectangle
         if (applyCrop && geo.isCropped) {
             val x = (geo.cropLeft * working.width).roundToInt().coerceIn(0, (working.width - 1).coerceAtLeast(0))
             val y = (geo.cropTop * working.height).roundToInt().coerceIn(0, (working.height - 1).coerceAtLeast(0))
@@ -279,7 +263,6 @@ object PhotoStudioProcessor {
         if (!hasColorMatrixTune && filter == StudioFilterPreset.ORIGINAL) return null
         val cm = ColorMatrix()
 
-        // 1. Filter preset base matrix
         when (filter) {
             StudioFilterPreset.ORIGINAL -> Unit
             StudioFilterPreset.VIVID -> {
@@ -322,7 +305,6 @@ object PhotoStudioProcessor {
                 cm.postConcat(ColorMatrix().apply { setSaturation(1.12f) })
             }
             StudioFilterPreset.CINEMATIC -> {
-                // Teal shadows / golden highlights subtle film grade
                 cm.postConcat(
                     ColorMatrix(
                         floatArrayOf(
@@ -343,7 +325,6 @@ object PhotoStudioProcessor {
             }
         }
 
-        // 2. User Tune adjustments (contrast is applied via smooth S-curve in pixel pass)
         if (abs(tune.exposure) > 0.005f) {
             cm.postConcat(createExposureMatrix(tune.exposure))
         }
@@ -419,9 +400,12 @@ object PhotoStudioProcessor {
         val shadows = tune.shadows
         val highlights = tune.highlights
         val vibrance = tune.vibrance
+        val clarity = tune.clarity
         val hasContrast = abs(tune.contrast) > 0.005f
+        val hasClarity = abs(clarity) > 0.01f && w > 8 && h > 8
+
         val sCurveLut: FloatArray? = if (hasContrast) {
-            val alpha = (tune.contrast * CONTRAST_SCALE * 1.6f).coerceIn(-0.6f, 0.85f)
+            val alpha = (tune.contrast * CONTRAST_SCALE * 1.75f).coerceIn(-0.65f, 0.92f)
             FloatArray(256) { idx ->
                 val x = idx / 255f
                 val smooth = x * x * (3f - 2f * x)
@@ -431,7 +415,14 @@ object PhotoStudioProcessor {
             null
         }
 
-        if (hasContrast || abs(shadows) > 0.01f || abs(highlights) > 0.01f || abs(vibrance) > 0.01f || docScanBoost) {
+        // Low-pass luminance map for medium-radius local Clarity (micro-contrast)
+        val lowPassLuma: FloatArray? = if (hasClarity) {
+            computeLowPassLuminance(pixels, w, h)
+        } else {
+            null
+        }
+
+        if (hasContrast || hasClarity || abs(shadows) > 0.01f || abs(highlights) > 0.01f || abs(vibrance) > 0.01f || docScanBoost) {
             for (i in pixels.indices) {
                 val px = pixels[i]
                 val a = (px ushr 24) and 0xFF
@@ -451,16 +442,24 @@ object PhotoStudioProcessor {
 
                 val luma = 0.299f * r + 0.587f * g + 0.114f * b
 
+                if (lowPassLuma != null) {
+                    val midWeight = (4f * luma * (1f - luma)).coerceIn(0f, 1f)
+                    val localDetail = (luma - lowPassLuma[i]) * clarity * 0.68f * midWeight
+                    r += localDetail
+                    g += localDetail
+                    b += localDetail
+                }
+
                 if (abs(shadows) > 0.01f) {
                     val shadowMask = (1f - luma).coerceIn(0f, 1f).let { it * it }
-                    val delta = shadows * 0.42f * shadowMask
+                    val delta = shadows * 0.44f * shadowMask
                     r += delta
                     g += delta
                     b += delta
                 }
                 if (abs(highlights) > 0.01f) {
                     val hiMask = luma.coerceIn(0f, 1f).let { it * it }
-                    val delta = highlights * 0.42f * hiMask
+                    val delta = highlights * 0.44f * hiMask
                     r += delta
                     g += delta
                     b += delta
@@ -469,13 +468,12 @@ object PhotoStudioProcessor {
                     val maxC = max(r, max(g, b))
                     val avg = (r + g + b) / 3f
                     val currentSat = (maxC - min(r, min(g, b))).coerceIn(0f, 1f)
-                    val amt = vibrance * (1f - currentSat) * 0.85f
+                    val amt = vibrance * (1f - currentSat) * 0.90f
                     r += (r - avg) * amt
                     g += (g - avg) * amt
                     b += (b - avg) * amt
                 }
                 if (docScanBoost) {
-                    // Gently whiten light paper backgrounds while darkening dark ink
                     val l = 0.299f * r + 0.587f * g + 0.114f * b
                     if (l > 0.68f) {
                         val push = ((l - 0.68f) / 0.32f) * 0.24f
@@ -534,6 +532,75 @@ object PhotoStudioProcessor {
         bitmap.setPixels(pixels, 0, w, 0, 0, w, h)
     }
 
+    private fun computeLowPassLuminance(pixels: IntArray, w: Int, h: Int): FloatArray {
+        val factor = (min(w, h) / 72).coerceIn(4, 16)
+        val sw = (w / factor).coerceAtLeast(4)
+        val sh = (h / factor).coerceAtLeast(4)
+        val grid = FloatArray(sw * sh)
+        val counts = IntArray(sw * sh)
+
+        for (y in 0 until h) {
+            val gy = ((y * sh) / h).coerceIn(0, sh - 1)
+            val gRow = gy * sw
+            val row = y * w
+            for (x in 0 until w) {
+                val gx = ((x * sw) / w).coerceIn(0, sw - 1)
+                val px = pixels[row + x]
+                val r = ((px shr 16) and 0xFF) / 255f
+                val g = ((px shr 8) and 0xFF) / 255f
+                val b = (px and 0xFF) / 255f
+                grid[gRow + gx] += 0.299f * r + 0.587f * g + 0.114f * b
+                counts[gRow + gx]++
+            }
+        }
+        for (i in grid.indices) {
+            if (counts[i] > 0) grid[i] /= counts[i].toFloat()
+        }
+
+        // 3x3 smoothing pass on coarse grid
+        val smoothGrid = FloatArray(sw * sh)
+        for (y in 0 until sh) {
+            for (x in 0 until sw) {
+                var sum = 0f
+                var n = 0
+                for (dy in -1..1) {
+                    val ny = (y + dy).coerceIn(0, sh - 1)
+                    for (dx in -1..1) {
+                        val nx = (x + dx).coerceIn(0, sw - 1)
+                        sum += grid[ny * sw + nx]
+                        n++
+                    }
+                }
+                smoothGrid[y * sw + x] = sum / n.toFloat()
+            }
+        }
+
+        // Bilinear upsample back to full resolution
+        val out = FloatArray(w * h)
+        for (y in 0 until h) {
+            val fy = (y.toFloat() / h) * (sh - 1)
+            val y0 = fy.toInt().coerceIn(0, sh - 1)
+            val y1 = (y0 + 1).coerceIn(0, sh - 1)
+            val wy = fy - y0
+            val row = y * w
+            for (x in 0 until w) {
+                val fx = (x.toFloat() / w) * (sw - 1)
+                val x0 = fx.toInt().coerceIn(0, sw - 1)
+                val x1 = (x0 + 1).coerceIn(0, sw - 1)
+                val wx = fx - x0
+
+                val v00 = smoothGrid[y0 * sw + x0]
+                val v10 = smoothGrid[y0 * sw + x1]
+                val v01 = smoothGrid[y1 * sw + x0]
+                val v11 = smoothGrid[y1 * sw + x1]
+                val top = v00 + (v10 - v00) * wx
+                val bot = v01 + (v11 - v01) * wx
+                out[row + x] = top + (bot - top) * wy
+            }
+        }
+        return out
+    }
+
     private fun applyVignetteInPlace(bitmap: Bitmap, strength: Float) {
         val w = bitmap.width.toFloat()
         val h = bitmap.height.toFloat()
@@ -564,7 +631,6 @@ object PhotoStudioProcessor {
         val minDim = min(w, h).coerceAtLeast(1f)
         val canvas = Canvas(bitmap)
 
-        // Lazy blur & pixelate source layers for selective privacy/artistic brushes
         val hasBlur = strokes.any { it.mode == MarkupToolMode.BLUR_BRUSH }
         val hasPixelate = strokes.any { it.mode == MarkupToolMode.PIXELATE_BRUSH }
         val blurBitmap = if (hasBlur) createFastBlurredBitmap(bitmap, 0.85f) else null
@@ -665,7 +731,6 @@ object PhotoStudioProcessor {
                 }
             }
 
-            // Text overlays
             textLayers.forEach { layer ->
                 if (layer.text.isBlank()) return@forEach
                 val baseTextSize = (minDim * 0.062f * layer.scale).coerceIn(18f, minDim * 0.35f)
@@ -798,7 +863,6 @@ object PhotoStudioProcessor {
         val temp = IntArray(w * h)
         bitmap.getPixels(pixels, 0, w, 0, 0, w, h)
 
-        // Horizontal pass
         for (y in 0 until h) {
             val row = y * w
             for (x in 0 until w) {
@@ -817,7 +881,6 @@ object PhotoStudioProcessor {
                 temp[row + x] = (0xFF shl 24) or ((r / count) shl 16) or ((g / count) shl 8) or (b / count)
             }
         }
-        // Vertical pass
         for (y in 0 until h) {
             val row = y * w
             for (x in 0 until w) {
@@ -843,6 +906,4 @@ object PhotoStudioProcessor {
         val t = ((x - edge0) / (edge1 - edge0)).coerceIn(0f, 1f)
         return t * t * (3f - 2f * t)
     }
-
-    private fun round2(value: Float): Float = (value * 100f).roundToInt() / 100f
 }

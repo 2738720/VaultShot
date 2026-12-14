@@ -1215,10 +1215,6 @@ class VaultViewModel(
         repository.triggerInstantMediaSync()
     }
 
-    /**
-     * Pull-to-refresh handler for the main Vault gallery: runs a full MediaStore sync +
-     * ghost-image pruning pass, updates the gallery immediately, and dismisses the indicator.
-     */
     fun pullToRefreshVault() {
         if (isPullRefreshing.value) return
         viewModelScope.launch {
@@ -1244,11 +1240,6 @@ class VaultViewModel(
         }
     }
 
-    /**
-     * Called when Coil fails to load a gallery thumbnail. If the underlying cause is a missing
-     * file (FileNotFoundException / NoSuchFile), immediately hides the blank tile and triggers
-     * lightweight IO verification + Room/FTS pruning so ghost squares never linger.
-     */
     fun onMediaThumbnailError(itemId: Long, throwable: Throwable) {
         if (!isMissingFileError(throwable)) return
         if (itemId in brokenMediaIds.value) return

@@ -13,10 +13,6 @@ import okio.BufferedSink
 import okio.ForwardingSink
 import okio.buffer
 
-/**
- * Wraps a standard OkHttp [RequestBody] (e.g. `file.asRequestBody(...)`) using a simple
- * [ForwardingSink] to report exact bytes written without manually slicing or altering bytes.
- */
 internal class ProgressRequestBody(
     private val delegate: RequestBody,
     private val coroutineContext: CoroutineContext? = null,
@@ -44,11 +40,6 @@ internal class ProgressRequestBody(
     }
 }
 
-/**
- * Resolves [payload] to an existing, flushed, non-empty [File] on disk (spooling to a temp file
- * and flushing/closing before read if [ResolvedUploadFile.file] is null) so callers can use
- * OkHttp's standard `file.asRequestBody(...)` with guaranteed exact `contentLength()`.
- */
 internal inline fun <T> withResolvedUploadFile(
     context: Context,
     payload: ResolvedUploadFile,

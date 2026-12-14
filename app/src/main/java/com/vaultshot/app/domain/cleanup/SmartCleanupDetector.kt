@@ -50,18 +50,6 @@ data class SmartCleanupResult(
     }
 }
 
-/**
- * 100% local, zero-AI-API-call high-precision junk detector with strict safeguards.
- *
- * Hard exclusions (never flagged under ANY rule):
- * - Favorites, Trashed, cleanupDismissed, Lockbox, or Archived items
- * - Videos (targets useless/temporary images only)
- * - Photos linked to any detected face or pet in People & Pets
- * - Camera photos (`DCIM/Camera`) — except exact byte-for-byte duplicates
- * - Items less than 3 days old
- * - Important long-term documents (passport, driver's license, ID, tax, medical, contract,
- *   diploma, insurance, warranty, recovery/backup codes, lease, bank statement, etc.)
- */
 object SmartCleanupDetector {
 
     private const val DAY_MS = 24L * 60L * 60L * 1000L

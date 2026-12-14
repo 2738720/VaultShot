@@ -50,11 +50,6 @@ data class DeviceMediaFolder(
     val isScreenshotsFolder: Boolean
 )
 
-/**
- * Snapshot of all non-trashed, non-pending MediaStore image and video URIs/IDs currently present
- * on the device. Tracks per-collection query success so pruning never removes items whose
- * media permission wasn't granted or whose query failed.
- */
 data class ActiveMediaStoreSnapshot(
     val imageUris: Set<String>,
     val imageIds: Set<Long>,
@@ -63,11 +58,6 @@ data class ActiveMediaStoreSnapshot(
     val imagesQueriedSuccessfully: Boolean,
     val videosQueriedSuccessfully: Boolean
 ) {
-    /**
-     * Returns `true` if [uriString] is a verified live MediaStore item, `false` if it is a
-     * MediaStore URI that no longer exists (or was trashed), or `null` if [uriString] is not a
-     * MediaStore URI or its corresponding collection could not be queried.
-     */
     fun isMediaStoreUriPresent(uriString: String, isVideoHint: Boolean): Boolean? {
         val parsed = runCatching { Uri.parse(uriString) }.getOrNull() ?: return null
         if (!parsed.scheme.equals("content", ignoreCase = true) || parsed.authority != "media") {
@@ -117,11 +107,6 @@ class MediaStoreScreenshotScanner(private val context: Context) {
         return (needsImages && hasImagePermission()) || (needsVideos && hasVideoPermission())
     }
 
-    /**
-     * Queries MediaStore for all device folders (buckets) containing images and/or videos,
-     * returning folder name, item counts, latest cover thumbnail URI, and whether it is a
-     * Screenshots folder. Sorted with Screenshots folders first, then by item count descending.
-     */
     suspend fun queryDeviceFolders(): List<DeviceMediaFolder> = withContext(Dispatchers.IO) {
         data class MutableFolder(
             val bucketId: String,
@@ -245,10 +230,6 @@ class MediaStoreScreenshotScanner(private val context: Context) {
             )
     }
 
-    /**
-     * Fast MediaStore lookup mapping contentUri -> bucketId so existing Room items without a
-     * stored bucketId can be backfilled instantly when folder filtering is activated.
-     */
     suspend fun queryBucketIdsByContentUri(): Map<String, String> = withContext(Dispatchers.IO) {
         val result = HashMap<String, String>()
         val activeFilter = buildActiveMediaFilter()
@@ -290,10 +271,6 @@ class MediaStoreScreenshotScanner(private val context: Context) {
         result
     }
 
-    /**
-     * Fast MediaStore lookup mapping image contentUri -> normalized folder path (e.g.
-     * "dcim/camera/", "pictures/screenshots/", "download/") for local Smart Cleanup rules.
-     */
     suspend fun queryImagePathsByContentUri(): Map<String, String> = withContext(Dispatchers.IO) {
         if (!hasImagePermission()) return@withContext emptyMap()
         val result = HashMap<String, String>()
@@ -352,10 +329,6 @@ class MediaStoreScreenshotScanner(private val context: Context) {
         result
     }
 
-    /**
-     * Collects the complete set of currently valid (non-trashed, non-pending) MediaStore image
-     * and video URIs/IDs on the device for fast ghost-image pruning.
-     */
     suspend fun queryActiveMediaStoreSnapshot(): ActiveMediaStoreSnapshot = withContext(Dispatchers.IO) {
         val imageUris = HashSet<String>()
         val imageIds = HashSet<Long>()
@@ -433,11 +406,6 @@ class MediaStoreScreenshotScanner(private val context: Context) {
         )
     }
 
-    /**
-     * Queries MediaStore for all currently trashed images and videos using
-     * [MediaStore.QUERY_ARG_MATCH_TRASHED] set to [MediaStore.MATCH_ONLY] so the Trash screen
-     * reliably displays all system-trashed media combined with Room metadata.
-     */
     suspend fun queryTrashedMediaStoreItems(): List<TrashedMediaStoreItem> = withContext(Dispatchers.IO) {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) {
             return@withContext emptyList()
@@ -575,11 +543,6 @@ class MediaStoreScreenshotScanner(private val context: Context) {
         results.sortedByDescending { it.trashedAtMillis }
     }
 
-    /**
-     * Checks whether a single non-Lockbox media URI still points to an existing, readable file.
-     * Returns `true` on SecurityException / missing permission so items are never falsely pruned
-     * when permission is revoked.
-     */
     fun isMediaUriAccessible(
         uriString: String,
         isVideoHint: Boolean = false,
@@ -651,12 +614,6 @@ class MediaStoreScreenshotScanner(private val context: Context) {
         }
     }
 
-    /**
-     * Queries ALL matching unindexed images and videos on the device without any artificial cap.
-     * - When [allowedBucketIds] is non-null, strictly scans only those selected MediaStore folders.
-     * - Otherwise, when [includeAllPhotos] is true, drops Screenshots folder filters and scans all
-     *   non-trashed, non-pending images and videos.
-     */
     suspend fun scanNewMedia(
         alreadyIndexedUris: Set<String>,
         includeScreenshots: Boolean,

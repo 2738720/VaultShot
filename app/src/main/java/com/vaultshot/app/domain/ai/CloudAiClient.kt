@@ -406,7 +406,8 @@ class CloudAiClient {
         systemInstruction: String,
         prompt: String,
         jpegBytes: ByteArray,
-        maxOutputTokens: Int = 512
+        maxOutputTokens: Int = 512,
+        disableThinking: Boolean = false
     ): Result<String> = withContext(Dispatchers.IO) {
         if (!config.isConfigured) {
             return@withContext Result.failure(IllegalStateException("Cloud AI is not configured."))
@@ -422,7 +423,8 @@ class CloudAiClient {
                 systemInstruction = systemInstruction,
                 parts = parts,
                 maxOutputTokens = maxOutputTokens,
-                jsonMode = true
+                jsonMode = true,
+                disableThinking = disableThinking
             )
             stripCodeFences(raw).trim()
         }
@@ -657,11 +659,20 @@ class CloudAiClient {
         systemInstruction: String,
         parts: List<MultimodalPart>,
         maxOutputTokens: Int,
-        jsonMode: Boolean
+        jsonMode: Boolean,
+        disableThinking: Boolean = false
     ): String {
         return when {
             config.mode == AiProviderMode.GEMINI ->
-                callGemini(config.cleanApiKey, model, systemInstruction, parts, maxOutputTokens, jsonMode)
+                callGemini(
+                    apiKey = config.cleanApiKey,
+                    model = model,
+                    systemInstruction = systemInstruction,
+                    parts = parts,
+                    maxOutputTokens = maxOutputTokens,
+                    jsonMode = jsonMode,
+                    disableThinking = disableThinking
+                )
 
             config.mode == AiProviderMode.OTHER_PROVIDER &&
                 config.otherPreset == OtherAiProviderPreset.CLAUDE ->
@@ -678,13 +689,14 @@ class CloudAiClient {
         systemInstruction: String,
         parts: List<MultimodalPart>,
         maxOutputTokens: Int,
-        jsonMode: Boolean
+        jsonMode: Boolean,
+        disableThinking: Boolean = false
     ): String {
         val cleanKey = AiDefaults.sanitizeApiKey(apiKey)
         val cleanModel = model.removePrefix("models/").trim()
         val url = "https://generativelanguage.googleapis.com/v1beta/models/$cleanModel:generateContent"
 
-        val payload = buildJsonObject {
+        fun buildGeminiPayload(includeZeroThinkingBudget: Boolean): String = buildJsonObject {
             if (systemInstruction.isNotBlank()) {
                 put(
                     "system_instruction",
@@ -745,18 +757,36 @@ class CloudAiClient {
                     if (jsonMode) {
                         put("responseMimeType", "application/json")
                     }
+                    if (includeZeroThinkingBudget) {
+                        put(
+                            "thinkingConfig",
+                            buildJsonObject {
+                                put("thinkingBudget", 0)
+                            }
+                        )
+                    }
                 }
             )
-        }
+        }.toString()
 
-        val request = Request.Builder()
+        fun buildRequest(includeZeroThinkingBudget: Boolean): Request = Request.Builder()
             .url(url)
             .header("x-goog-api-key", cleanKey)
             .header("Content-Type", "application/json")
-            .post(payload.toString().toRequestBody(JSON_MEDIA_TYPE))
+            .post(buildGeminiPayload(includeZeroThinkingBudget).toRequestBody(JSON_MEDIA_TYPE))
             .build()
 
-        val bodyString = executeRequest(request, "Google Gemini", cleanModel)
+        val bodyString = try {
+            executeRequest(buildRequest(includeZeroThinkingBudget = disableThinking), "Google Gemini", cleanModel)
+        } catch (http: CloudAiHttpException) {
+            val msgLower = http.message.orEmpty().lowercase()
+            if (disableThinking && http.statusCode == 400 && msgLower.contains("thinking")) {
+                Log.i(TAG, "Model $cleanModel rejected thinkingBudget=0; retrying with default thinking.")
+                executeRequest(buildRequest(includeZeroThinkingBudget = false), "Google Gemini", cleanModel)
+            } else {
+                throw http
+            }
+        }
         val root = json.parseToJsonElement(bodyString).jsonObject
         val candidates = root["candidates"]?.jsonArray
         val firstContent = candidates?.firstOrNull()?.jsonObject?.get("content")?.jsonObject
@@ -1283,12 +1313,12 @@ class CloudAiClient {
         if (parts.any { it == null }) return null
         return when (parts.size) {
             2 -> {
-                val mins = parts[0]!!
-                val secs = parts[1]!!
+                val mins = parts[0] ?: return null
+                val secs = parts[1] ?: return null
                 if (mins >= 0L && secs in 0L..59L) (mins * 60L + secs) * 1_000L else null
             }
             3 -> {
-                val hrs = parts[0]!!
+                val hrs = parts[0] ?: return null
                 val mins = parts[1]!!
                 val secs = parts[2]!!
                 if (hrs >= 0L && mins in 0L..59L && secs in 0L..59L) {

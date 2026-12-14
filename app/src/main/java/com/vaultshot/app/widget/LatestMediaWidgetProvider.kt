@@ -27,11 +27,6 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
 
-/**
- * 4x2 "Latest Media Quick Actions" widget:
- * Shows a thumbnail preview of the most recently indexed photo/screenshot alongside
- * 3 one-tap action buttons: "Share Safe", "Smart Crop", and "Copy".
- */
 class LatestMediaWidgetProvider : AppWidgetProvider() {
 
     override fun onUpdate(

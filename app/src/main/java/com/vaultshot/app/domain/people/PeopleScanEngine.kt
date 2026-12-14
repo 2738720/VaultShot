@@ -28,9 +28,6 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 
-/**
- * Result returned by a single pass of [PeopleScanEngine].
- */
 data class PeopleScanRunResult(
     val scannedCount: Int = 0,
     val totalCount: Int = 0,
@@ -40,17 +37,6 @@ data class PeopleScanRunResult(
     val isSuccess: Boolean get() = errorMessage == null
 }
 
-/**
- * Direct on-device People & Pets clustering engine shared between foreground UI scans
- * (launched directly in an app-scoped coroutine on [Dispatchers.Default] without blocking on
- * WorkManager's queue) and background periodic [PeopleClusterWorker] runs.
- *
- * Publishes step-by-step live status text (`"Loading model..."` -> `"Found X photos to scan..."` ->
- * `"Scanning 1 / X..."`), writes discovered clusters to Room incrementally per photo, and catches
- * all [Throwable]s (excluding [CancellationException]) so real errors (missing asset,
- * `UnsatisfiedLinkError`, `MediaPipeException`, ML Kit failures, etc.) stop the progress bar
- * immediately and surface their exact class name and message to the UI.
- */
 object PeopleScanEngine {
 
     private const val TAG = "PeopleScanEngine"
@@ -68,11 +54,6 @@ object PeopleScanEngine {
     val isScanActive: Boolean
         get() = _progress.value.isRunning || activeForegroundJob.get()?.isActive == true
 
-    /**
-     * Launches a foreground scan directly on [Dispatchers.Default] inside [appScope], bypassing
-     * WorkManager queueing entirely. Immediately cancels any stuck or pending WorkManager jobs
-     * so they cannot stall or duplicate work.
-     */
     fun startForegroundScan(
         context: Context,
         database: VaultShotDatabase,
@@ -142,9 +123,6 @@ object PeopleScanEngine {
         activeForegroundJob.set(job)
     }
 
-    /**
-     * Stops any active foreground scan immediately and resets progress to idle.
-     */
     fun stopForegroundScan(clearError: Boolean = true) {
         activeForegroundJob.getAndSet(null)?.cancel()
         val prev = _progress.value
@@ -158,10 +136,6 @@ object PeopleScanEngine {
         )
     }
 
-    /**
-     * Runs a scan pass under [scanMutex]. Called both by [startForegroundScan] and by
-     * [PeopleClusterWorker] for background periodic runs.
-     */
     suspend fun runScanLocked(
         context: Context,
         database: VaultShotDatabase,
@@ -637,11 +611,6 @@ object PeopleScanEngine {
         }
     }
 
-    /**
-     * Post-scan consolidation pass that automatically merges unnamed, non-hidden clusters of the
-     * same type (`PERSON` or `PET`) whose L2-normalized centroids meet or exceed the type's
-     * clustering similarity threshold. Named and hidden clusters are never auto-merged.
-     */
     internal suspend fun autoMergeUnnamedSimilarClusters(clusterDao: PersonClusterDao): Int {
         data class MergeNode(
             val id: Long,

@@ -10,10 +10,6 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
 
-/**
- * 100% on-device foreground subject isolation powered by ML Kit Subject Segmentation.
- * Closes the segmenter cleanly after extraction to keep memory usage tight on 4 GB RAM phones.
- */
 object SubjectSegmentationEngine {
 
     suspend fun extractForegroundMask(source: Bitmap): Result<SubjectMaskData> =

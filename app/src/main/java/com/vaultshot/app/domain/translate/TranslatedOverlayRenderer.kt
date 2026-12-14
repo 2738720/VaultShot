@@ -31,12 +31,6 @@ import kotlin.math.sqrt
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
-/**
- * Splits OCR lines/elements along background color boundaries, runs a strict 2-pass
- * overlay renderer (Pass 1: erase all original text with outer-perimeter median colors;
- * Pass 2: draw word-boundary auto-fitted & clipped translated text), groups offline
- * blocks into compact reading paragraphs, and handles Copy / Share / Save exports.
- */
 object TranslatedOverlayRenderer {
 
     private const val TRANSLATE_CACHE_DIR = "translated_images"
@@ -61,11 +55,6 @@ object TranslatedOverlayRenderer {
         val textColor: Int
     )
 
-    /**
-     * Extracts color-consistent OCR clusters at the line/element-cluster level so text
-     * sitting on different background colors (e.g. a white time column next to a colored
-     * schedule cell) is NEVER merged into a single box.
-     */
     suspend fun extractDetectedBlocks(
         bitmap: Bitmap,
         visionText: Text
@@ -275,10 +264,6 @@ object TranslatedOverlayRenderer {
         return sqrt(dr * dr + dg * dg + db * db)
     }
 
-    /**
-     * Expands [box] by 3px on all sides (clamped strictly to image bounds) so background
-     * masking covers serifs, descenders, and anti-aliased edges of the original text.
-     */
     private fun computeMaskBox(box: Rect, imageWidth: Int, imageHeight: Int): Rect {
         val left = (box.left - MASK_PAD_PX).coerceIn(0, imageWidth)
         val top = (box.top - MASK_PAD_PX).coerceIn(0, imageHeight)
@@ -287,10 +272,6 @@ object TranslatedOverlayRenderer {
         return Rect(left, top, right, bottom)
     }
 
-    /**
-     * Samples pixels strictly 2–4px OUTSIDE [box]'s perimeter, filters out dark ink /
-     * contrasting text outlier pixels, and computes the per-channel median RGB color.
-     */
     fun sampleOutsideBackgroundColor(bitmap: Bitmap, box: Rect): Int {
         val w = bitmap.width
         val h = bitmap.height
@@ -393,11 +374,6 @@ object TranslatedOverlayRenderer {
         return if (luminance > 0.44) DARK_TEXT_ARGB else LIGHT_TEXT_ARGB
     }
 
-    /**
-     * Strict 2-pass overlay renderer (used identically for both live preview and exported bitmaps):
-     * - PASS 1: Erase ALL original text boxes using their outer-perimeter median background color.
-     * - PASS 2: Draw auto-fitted, word-wrapped, strictly clipped translated text inside every box.
-     */
     suspend fun renderTranslatedBitmap(
         source: Bitmap,
         blocks: List<TranslatedBlock>
@@ -637,10 +613,6 @@ object TranslatedOverlayRenderer {
         return false
     }
 
-    /**
-     * Groups translated OCR blocks by spatial proximity into clean, compact rows and
-     * paragraphs for the offline Text tab fallback (avoiding isolated lines with huge gaps).
-     */
     fun formatBlocksAsCompactParagraphs(
         blocks: List<TranslatedBlock>,
         useOriginalText: Boolean = false

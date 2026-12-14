@@ -782,11 +782,6 @@ class CloudAiIndexWorker(
         return indexed to total
     }
 
-    /**
-     * Verifies the underlying file/URI exists, is non-empty (> 0 bytes), and decodes cleanly into
-     * a compressed JPEG thumbnail. Returns null if the media is missing from MediaStore, 0 bytes,
-     * or fails to decode (including any thrown exception).
-     */
     private fun decodeIndexableThumbnail(entity: ScreenshotEntity): ByteArray? {
         val uriString = entity.previewUri
         if (uriString.isBlank()) return null
@@ -882,11 +877,6 @@ class CloudAiIndexWorker(
         else -> null
     }
 
-    /**
-     * Waits for the provider's Retry-After duration (or 15 seconds default) on HTTP 429 and
-     * automatically retries so per-minute rate/token limits don't abort indexing.
-     * Returns null only if HTTP 429 persists across all consecutive retries (e.g. daily quota exhausted).
-     */
     private suspend fun executeWithRateLimitBackoff(
         cloudAiClient: CloudAiClient,
         config: CloudAiConfig,

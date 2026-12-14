@@ -31,10 +31,6 @@ import androidx.media3.transformer.EditedMediaItemSequence
 import androidx.media3.transformer.Effects
 import kotlin.math.abs
 
-/**
- * Builds Media3 Effect lists for real-time ExoPlayer preview and full multi-sequence
- * Media3 Compositions for hardware-accelerated Transformer MP4 export.
- */
 @OptIn(UnstableApi::class)
 object VideoStudioCompositionBuilder {
 
@@ -64,11 +60,6 @@ object VideoStudioCompositionBuilder {
         )
     }
 
-    /**
-     * Real-time preview effects passed to ExoPlayer.setVideoEffects().
-     * Text overlays are rendered live as draggable Compose elements over the PlayerView
-     * during editing, then baked cleanly via Media3 OverlayEffect/TextOverlay during export.
-     */
     fun buildPreviewVideoEffects(config: VideoEditConfig): List<Effect> {
         val effects = mutableListOf<Effect>()
         val steps = ((config.rotation90Steps % 4) + 4) % 4
@@ -92,10 +83,6 @@ object VideoStudioCompositionBuilder {
         return effects
     }
 
-    /**
-     * Builds the full Media3 Composition (video/photo clip sequence + optional looping
-     * background music sequence + global framing, resolution, color filter, and text overlays).
-     */
     fun buildExportComposition(
         config: VideoEditConfig,
         resolution: VideoExportResolution

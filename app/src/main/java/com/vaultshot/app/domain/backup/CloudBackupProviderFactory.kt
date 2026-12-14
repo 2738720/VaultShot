@@ -4,9 +4,6 @@ import android.content.Context
 import com.vaultshot.app.data.preferences.CloudBackupBackendKind
 import com.vaultshot.app.data.preferences.CloudBackupProviderType
 
-/**
- * Creates the appropriate lightweight [CloudBackupProvider] for the selected provider type.
- */
 object CloudBackupProviderFactory {
 
     fun create(

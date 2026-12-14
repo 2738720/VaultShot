@@ -32,17 +32,6 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.withContext
 
-/**
- * Singleton Coil ImageLoader configuration and thumbnail request helpers for VaultShot.
- *
- * Provides:
- * - Persistent 200 MB disk cache in `cacheDir/image_cache`
- * - Tuned memory cache at 25% of available app memory
- * - Reliable video frame decoding via `coil-video` (`VideoFrameDecoder`) at 15% of video duration
- *   (to skip black fade-ins), with automatic fallback to `ContentResolver.loadThumbnail` (API 29+)
- *   and `MediaMetadataRetriever` for both `content://` and Lockbox `file://` video URIs
- * - Exact-pixel constrained grid thumbnail requests and initial-load prefetching
- */
 object VaultShotImagePipeline {
 
     private const val DISK_CACHE_DIR_NAME = "image_cache"
@@ -93,11 +82,6 @@ object VaultShotImagePipeline {
             .build()
     }
 
-    /**
-     * Builds a constrained thumbnail [ImageRequest] sized to exact pixel dimensions with
-     * [Precision.INEXACT] and 120ms crossfade so Compose never decodes full-res 12MP photos
-     * for small grid cells.
-     */
     fun buildThumbnailRequest(
         context: Context,
         uri: String,
@@ -128,10 +112,6 @@ object VaultShotImagePipeline {
         return builder.build()
     }
 
-    /**
-     * Prefetches the first [maxCount] visible thumbnails into the singleton [ImageLoader]
-     * memory + disk caches right after initial Room DB load.
-     */
     fun prefetchThumbnails(
         context: Context,
         items: List<ScreenshotEntity>,
@@ -192,11 +172,6 @@ object VaultShotImagePipeline {
         return ext in IMAGE_EXTENSIONS
     }
 
-    /**
-     * Attaches the raw source URI to every Coil request so [ResilientVideoFrameDecoder] can
-     * reliably fall back to [android.content.ContentResolver.loadThumbnail] or
-     * [MediaMetadataRetriever], and ensures video requests default to a 15% frame offset.
-     */
     private class VideoUriMetadataInterceptor(
         private val appContext: Context
     ) : Interceptor {
@@ -246,12 +221,6 @@ object VaultShotImagePipeline {
         }
     }
 
-    /**
-     * Video frame decoder that first delegates to Coil's [VideoFrameDecoder] (configured at 15%
-     * frame offset), and if decoding fails for any `content://` or Lockbox `file://` video URI,
-     * falls back to [android.content.ContentResolver.loadThumbnail] (API 29+) and then
-     * [MediaMetadataRetriever] (at 15% duration or 1000ms).
-     */
     internal class ResilientVideoFrameDecoder(
         private val result: SourceResult,
         private val options: Options,

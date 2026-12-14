@@ -437,10 +437,6 @@ class GitHubUpdateManager(
             return raw.trim().removePrefix("v").removePrefix("V").trim()
         }
 
-        /**
-         * Numeric semantic version comparison (major.minor.patch).
-         * Returns > 0 if [latest] is strictly newer than [current], 0 if equal, < 0 if older.
-         */
         fun compareSemVer(latest: String, current: String): Int {
             val latestParts = parseSemVerParts(latest)
             val currentParts = parseSemVerParts(current)

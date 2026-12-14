@@ -4,7 +4,6 @@ import android.content.Context
 import android.content.IntentSender
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
-import android.net.Uri
 import android.util.Log
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
@@ -13,6 +12,7 @@ import coil.imageLoader
 import com.vaultshot.app.data.local.ScreenshotEntity
 import com.vaultshot.app.data.repository.ScreenshotRepository
 import com.vaultshot.app.domain.redaction.RedactionRenderer
+import com.vaultshot.app.domain.studio.AiEnhancementResult
 import com.vaultshot.app.domain.studio.AiPhotoEditor
 import com.vaultshot.app.domain.studio.BgRemovalState
 import com.vaultshot.app.domain.studio.BgReplacementMode
@@ -21,8 +21,10 @@ import com.vaultshot.app.domain.studio.GeometryState
 import com.vaultshot.app.domain.studio.MarkupStroke
 import com.vaultshot.app.domain.studio.MarkupToolMode
 import com.vaultshot.app.domain.studio.NormPoint
+import com.vaultshot.app.domain.studio.PhotoRetouchEngine
 import com.vaultshot.app.domain.studio.PhotoStudioExporter
 import com.vaultshot.app.domain.studio.PhotoStudioProcessor
+import com.vaultshot.app.domain.studio.RetouchToolMode
 import com.vaultshot.app.domain.studio.StudioEditSnapshot
 import com.vaultshot.app.domain.studio.StudioFilterPreset
 import com.vaultshot.app.domain.studio.StudioToolTab
@@ -34,7 +36,6 @@ import com.vaultshot.app.domain.studio.TuneParam
 import java.io.File
 import java.io.FileOutputStream
 import java.util.UUID
-import kotlin.math.abs
 import kotlin.math.min
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -55,6 +56,9 @@ data class PhotoStudioUiState(
     val isLockedItem: Boolean = false,
     val activeTab: StudioToolTab = StudioToolTab.TUNE,
     val selectedTuneParam: TuneParam = TuneParam.EXPOSURE,
+    val selectedRetouchTool: RetouchToolMode = RetouchToolMode.SPOT_HEAL,
+    val retouchBrushWidthNorm: Float = 0.032f,
+    val skinSmoothStrength: Float = 0.45f,
     val selectedMarkupTool: MarkupToolMode = MarkupToolMode.PEN,
     val selectedMarkupColorArgb: Int = 0xFF38BDF8.toInt(),
     val markupBrushWidthNorm: Float = 0.014f,
@@ -72,6 +76,8 @@ data class PhotoStudioUiState(
     val processingLabel: String = "",
     val aiEditSummary: String? = null,
     val aiEngineLabel: String? = null,
+    val aiEnhanceStrength: Float = 1.0f,
+    val hasAiEnhanceApplied: Boolean = false,
     val isSaving: Boolean = false,
     val snackbarMessage: String? = null,
     val savedCopyId: Long? = null
@@ -92,6 +98,7 @@ class PhotoStudioViewModel(
     private var nextRevisionCounter: Int = 1
     private var subjectMask: SubjectMaskData? = null
     private var nextLayerId: Long = 1L
+    private var lastAiResult: AiEnhancementResult? = null
 
     private val sessionDir: File = File(
         File(appContext.cacheDir, "studio_sessions"),
@@ -134,7 +141,6 @@ class PhotoStudioViewModel(
                 return@launch
             }
 
-            // Persist revision 0 to session cache for lossless Undo/Redo across AI inpainting
             withContext(Dispatchers.IO) {
                 saveRevisionBitmapToDisk(0, loaded)
             }
@@ -202,9 +208,7 @@ class PhotoStudioViewModel(
         _uiState.update { it.copy(isComparingOriginal = comparing) }
     }
 
-    // =========================================================================
     // TUNE & AI AUTO-ENHANCE
-    // =========================================================================
 
     fun onTuneSliderChange(param: TuneParam, value: Float) {
         if (preDragSnapshot == null) {
@@ -228,7 +232,15 @@ class PhotoStudioViewModel(
 
     fun resetTune() {
         val current = _uiState.value.snapshot
-        _uiState.update { it.copy(aiEditSummary = null, aiEngineLabel = null) }
+        lastAiResult = null
+        _uiState.update {
+            it.copy(
+                aiEditSummary = null,
+                aiEngineLabel = null,
+                aiEnhanceStrength = 1.0f,
+                hasAiEnhanceApplied = false
+            )
+        }
         if (current.tune.isIdentity) return
         commitSnapshot(current.copy(tune = TuneAdjustments()))
     }
@@ -241,9 +253,9 @@ class PhotoStudioViewModel(
             val config = repository.currentCloudAiConfig()
             val isOnline = withContext(Dispatchers.IO) { repository.isDeviceOnline() }
             val loadingText = if (config.isConfigured && isOnline) {
-                "Vision AI colorist analyzing…"
+                "Vision AI colorist grading…"
             } else {
-                "Analyzing histogram & color balance…"
+                "Auto-grading dynamic range & color…"
             }
             _uiState.update {
                 it.copy(isProcessingAi = true, processingLabel = loadingText)
@@ -255,6 +267,7 @@ class PhotoStudioViewModel(
                     cloudAiConfig = config,
                     isOnline = isOnline
                 )
+                lastAiResult = result
                 val optimalTune = result.toTuneAdjustments()
                 val next = _uiState.value.snapshot.copy(tune = optimalTune)
                 commitSnapshot(next)
@@ -262,6 +275,8 @@ class PhotoStudioViewModel(
                     it.copy(
                         aiEditSummary = result.reason,
                         aiEngineLabel = result.engineLabel,
+                        aiEnhanceStrength = 1.0f,
+                        hasAiEnhanceApplied = true,
                         snackbarMessage = "${result.engineLabel}: ${result.reason}"
                     )
                 }
@@ -275,9 +290,160 @@ class PhotoStudioViewModel(
         }
     }
 
-    // =========================================================================
+    fun onAiEnhanceStrengthChange(strength: Float) {
+        val baseAi = lastAiResult ?: return
+        if (preDragSnapshot == null) {
+            preDragSnapshot = _uiState.value.snapshot
+        }
+        val clamped = strength.coerceIn(0.25f, 1.50f)
+        val scaledTune = baseAi.scaledBy(clamped).toTuneAdjustments()
+        _uiState.update {
+            it.copy(
+                aiEnhanceStrength = clamped,
+                snapshot = it.snapshot.copy(tune = scaledTune)
+            )
+        }
+        schedulePreviewRender(debounceMs = 20L)
+    }
+
+    fun onAiEnhanceStrengthFinished() {
+        val before = preDragSnapshot ?: return
+        preDragSnapshot = null
+        if (before != _uiState.value.snapshot) {
+            pushUndo(before)
+        }
+        schedulePreviewRender(debounceMs = 0L)
+    }
+
+    // RETOUCH (BLEMISH / SPOT HEAL, AI AUTO-BLEMISH & SKIN SMOOTH)
+
+    fun selectRetouchTool(tool: RetouchToolMode) {
+        _uiState.update { it.copy(selectedRetouchTool = tool) }
+    }
+
+    fun setRetouchBrushWidth(widthNorm: Float) {
+        _uiState.update { it.copy(retouchBrushWidthNorm = widthNorm.coerceIn(0.012f, 0.085f)) }
+    }
+
+    fun setSkinSmoothStrength(strength: Float) {
+        _uiState.update { it.copy(skinSmoothStrength = strength.coerceIn(0.10f, 1.0f)) }
+    }
+
+    fun applyRetouchHealStroke(previewPoints: List<NormPoint>) {
+        val base = workingBaseBitmap ?: return
+        if (previewPoints.isEmpty() || _uiState.value.isProcessingAi) return
+
+        val geo = _uiState.value.snapshot.geometry
+        val mappedPoints = previewPoints.map { pt ->
+            geo.mapPreviewNormToBaseNorm(pt.x, pt.y, base.width, base.height)
+        }
+        val brushNorm = _uiState.value.retouchBrushWidthNorm
+
+        viewModelScope.launch {
+            _uiState.update { it.copy(isProcessingAi = true, processingLabel = "Healing blemish…") }
+            try {
+                val healed = PhotoRetouchEngine.healStroke(
+                    source = base,
+                    points = mappedPoints,
+                    brushRadiusNorm = brushNorm
+                )
+                commitNewBaseRevision(healed)
+            } catch (e: Exception) {
+                _uiState.update {
+                    it.copy(snackbarMessage = "Heal failed: ${e.message ?: "error"}")
+                }
+            } finally {
+                _uiState.update { it.copy(isProcessingAi = false, processingLabel = "") }
+            }
+        }
+    }
+
+    fun runAutoBlemishCleanup() {
+        val base = workingBaseBitmap ?: return
+        if (_uiState.value.isProcessingAi) return
+
+        viewModelScope.launch {
+            _uiState.update {
+                it.copy(isProcessingAi = true, processingLabel = "Detecting & healing blemishes…")
+            }
+            try {
+                val res = PhotoRetouchEngine.autoDetectAndHealBlemishes(base)
+                res.fold(
+                    onSuccess = { (cleanedBitmap, count) ->
+                        if (count == 0) {
+                            if (cleanedBitmap !== base && !cleanedBitmap.isRecycled) {
+                                cleanedBitmap.recycle()
+                            }
+                            _uiState.update {
+                                it.copy(snackbarMessage = "Skin looks clear! Tap any spot manually to touch up.")
+                            }
+                        } else {
+                            commitNewBaseRevision(cleanedBitmap)
+                            _uiState.update {
+                                it.copy(
+                                    snackbarMessage = "Healed $count blemish${if (count == 1) "" else "es"} on-device"
+                                )
+                            }
+                        }
+                    },
+                    onFailure = { err ->
+                        _uiState.update {
+                            it.copy(snackbarMessage = err.message ?: "Auto-blemish scan failed")
+                        }
+                    }
+                )
+            } finally {
+                _uiState.update { it.copy(isProcessingAi = false, processingLabel = "") }
+            }
+        }
+    }
+
+    fun applySkinSmoothing() {
+        val base = workingBaseBitmap ?: return
+        if (_uiState.value.isProcessingAi) return
+        val strength = _uiState.value.skinSmoothStrength
+
+        viewModelScope.launch {
+            _uiState.update {
+                it.copy(isProcessingAi = true, processingLabel = "Smoothing skin texture…")
+            }
+            try {
+                val res = PhotoRetouchEngine.applySkinSmoothing(base, strength)
+                res.fold(
+                    onSuccess = { smoothedBitmap ->
+                        commitNewBaseRevision(smoothedBitmap)
+                        _uiState.update {
+                            it.copy(snackbarMessage = "Applied natural skin smoothing")
+                        }
+                    },
+                    onFailure = { err ->
+                        _uiState.update {
+                            it.copy(snackbarMessage = err.message ?: "Skin smoothing failed")
+                        }
+                    }
+                )
+            } finally {
+                _uiState.update { it.copy(isProcessingAi = false, processingLabel = "") }
+            }
+        }
+    }
+
+    private suspend fun commitNewBaseRevision(newBase: Bitmap) {
+        val newRevId = nextRevisionCounter++
+        withContext(Dispatchers.IO) {
+            saveRevisionBitmapToDisk(newRevId, newBase)
+        }
+        val oldBase = workingBaseBitmap
+        workingBaseBitmap = newBase
+        currentBaseRevisionId = newRevId
+        if (oldBase != null && oldBase !== newBase && !oldBase.isRecycled) {
+            oldBase.recycle()
+        }
+        val nextSnap = _uiState.value.snapshot.copy(baseRevisionId = newRevId)
+        commitSnapshot(nextSnap)
+    }
+
     // GEOMETRY (CROP, STRAIGHTEN, ROTATE 90°, FLIP)
-    // =========================================================================
 
     fun selectAspectPreset(preset: CropAspectPreset) {
         val current = _uiState.value.snapshot
@@ -377,9 +543,7 @@ class PhotoStudioViewModel(
         commitSnapshot(current.copy(geometry = GeometryState()))
     }
 
-    // =========================================================================
     // FILTERS (8 ONE-TAP PRESETS)
-    // =========================================================================
 
     fun selectFilterPreset(preset: StudioFilterPreset) {
         val current = _uiState.value.snapshot
@@ -387,9 +551,7 @@ class PhotoStudioViewModel(
         commitSnapshot(current.copy(filter = preset))
     }
 
-    // =========================================================================
     // LAYERS & MARKUP (TEXT, SHAPES, ARROWS, PEN, HIGHLIGHTER, BLUR/PIXELATE)
-    // =========================================================================
 
     fun selectMarkupTool(tool: MarkupToolMode) {
         _uiState.update { it.copy(selectedMarkupTool = tool) }
@@ -416,10 +578,8 @@ class PhotoStudioViewModel(
         )
         val nextSnap = state.snapshot.copy(markupStrokes = state.snapshot.markupStrokes + stroke)
         if (stroke.mode.isPixelEffectStroke()) {
-            // Blur & Pixelate strokes need a bitmap bake pass; UI keeps showing preview until baked IDs update
             commitSnapshot(nextSnap)
         } else {
-            // Vector strokes render directly on the Compose Canvas with zero lag and razor-sharp zoom
             pushUndo(state.snapshot)
             _uiState.update {
                 it.copy(
@@ -547,15 +707,12 @@ class PhotoStudioViewModel(
         commitSnapshot(current.copy(markupStrokes = emptyList(), textLayers = emptyList()))
     }
 
-    // =========================================================================
     // REMOVE BACKGROUND (ML KIT SUBJECT SEGMENTATION)
-    // =========================================================================
 
     fun runSubjectSegmentation(targetMode: BgReplacementMode = BgReplacementMode.TRANSPARENT) {
         val base = workingBaseBitmap ?: return
         if (_uiState.value.isProcessingAi) return
 
-        // Reuse existing mask if already extracted for current base revision
         if (subjectMask != null) {
             setBackgroundMode(targetMode)
             return
@@ -636,9 +793,7 @@ class PhotoStudioViewModel(
         schedulePreviewRender(debounceMs = 0L)
     }
 
-    // =========================================================================
     // NON-DESTRUCTIVE UNDO / REDO STACK
-    // =========================================================================
 
     fun undo() {
         if (undoStack.isEmpty()) return
@@ -728,8 +883,6 @@ class PhotoStudioViewModel(
                 emptySet()
             }
 
-            // Vector strokes stay as live Compose Canvas paths during editing (0ms flicker, sharp at 6x zoom)
-            // and are baked into the final Bitmap on save/export.
             val finalPreview = PhotoStudioProcessor.renderEditedBitmap(
                 baseBitmap = base,
                 snapshot = state.snapshot,
@@ -748,16 +901,13 @@ class PhotoStudioViewModel(
                 )
             }
             if (previousPreview != null && previousPreview !== finalPreview && !previousPreview.isRecycled) {
-                // Slight delay before recycling old Compose ImageBitmap reference to prevent draw race
                 delay(120L)
                 if (!previousPreview.isRecycled) previousPreview.recycle()
             }
         }
     }
 
-    // =========================================================================
     // SAVING (SAVE AS COPY & OVERWRITE ORIGINAL)
-    // =========================================================================
 
     fun saveAsCopy(onSaved: (Long?) -> Unit) {
         val base = workingBaseBitmap ?: return
@@ -897,7 +1047,6 @@ class PhotoStudioViewModel(
             )
             result.fold(
                 onSuccess = { sizeBytes ->
-                    // Clear Coil caches so Detail & Vault immediately show updated pixels
                     runCatching { appContext.imageLoader.memoryCache?.clear() }
                     sourceEntity?.let { entity ->
                         repository.refreshOverwrittenMedia(
@@ -932,7 +1081,6 @@ class PhotoStudioViewModel(
             FileOutputStream(file).use { out ->
                 bitmap.compress(Bitmap.CompressFormat.PNG, 100, out)
             }
-            // Keep at most 12 revision files on disk for bounded cache usage
             val files = sessionDir.listFiles()?.sortedBy { it.lastModified() }.orEmpty()
             if (files.size > 12) {
                 files.take(files.size - 12).forEach { old ->

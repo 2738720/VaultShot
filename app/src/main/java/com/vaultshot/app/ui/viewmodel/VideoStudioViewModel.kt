@@ -104,9 +104,7 @@ class VideoStudioViewModel(
         _uiState.update { it.copy(activeTab = tab) }
     }
 
-    // =========================================================================
     // MULTI-CLIP TIMELINE, TRIM, SPLIT, REORDER & APPEND
-    // =========================================================================
 
     fun selectClip(clipId: Long) {
         val target = _uiState.value.config.clips.firstOrNull { it.id == clipId } ?: return
@@ -256,9 +254,7 @@ class VideoStudioViewModel(
         }
     }
 
-    // =========================================================================
     // AUDIO MIXING
-    // =========================================================================
 
     fun toggleOriginalMute() {
         _uiState.update {
@@ -320,9 +316,7 @@ class VideoStudioViewModel(
         }
     }
 
-    // =========================================================================
     // FRAMING, ROTATE 90° & DRAGGABLE TEXT OVERLAYS
-    // =========================================================================
 
     fun selectAspectRatio(ratio: VideoAspectRatio) {
         _uiState.update { it.copy(config = it.config.copy(aspectRatio = ratio)) }
@@ -410,9 +404,7 @@ class VideoStudioViewModel(
         }
     }
 
-    // =========================================================================
     // SPEED & COLOR FILTERS
-    // =========================================================================
 
     fun setPlaybackSpeed(speed: Float) {
         _uiState.update { it.copy(config = it.config.copy(playbackSpeed = speed.coerceIn(0.5f, 2.0f))) }
@@ -422,9 +414,7 @@ class VideoStudioViewModel(
         _uiState.update { it.copy(config = it.config.copy(filterPreset = preset)) }
     }
 
-    // =========================================================================
     // HARDWARE-ACCELERATED MEDIA3 TRANSFORMER EXPORT
-    // =========================================================================
 
     fun startExport(
         resolution: VideoExportResolution,
@@ -510,9 +500,7 @@ class VideoStudioViewModel(
         _uiState.update { it.copy(snackbarMessage = null) }
     }
 
-    // =========================================================================
     // HELPERS (DURATION PROBE & LIGHTWEIGHT FILMSTRIP EXTRACTION)
-    // =========================================================================
 
     private fun refreshFilmstripForClip(clip: VideoTimelineClip) {
         filmstripJob?.cancel()

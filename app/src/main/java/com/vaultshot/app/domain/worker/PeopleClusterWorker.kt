@@ -40,11 +40,6 @@ data class PeopleClusterProgress(
     val errorMessage: String? = null
 )
 
-/**
- * Background WorkManager wrapper around [PeopleScanEngine] used for periodic and background-index
- * clustering passes. Foreground user scans run directly via [PeopleScanEngine.startForegroundScan]
- * on [Dispatchers.Default] so they never block on WorkManager's queue.
- */
 class PeopleClusterWorker(
     appContext: Context,
     params: WorkerParameters
@@ -182,10 +177,6 @@ class PeopleClusterWorker(
         const val KEY_ERROR = "people_error"
         private const val KEY_IS_PERIODIC = "is_periodic"
 
-        /**
-         * Enqueues a background People & Pets clustering pass using [ExistingWorkPolicy.REPLACE]
-         * by default so stale/stuck jobs are always cleared cleanly.
-         */
         fun enqueueImmediate(context: Context, replaceExisting: Boolean = true) {
             MediaIndexWorker.ensureChannel(context)
 
@@ -244,17 +235,11 @@ class PeopleClusterWorker(
             )
         }
 
-        /**
-         * Stops any active foreground scan AND cancels immediate WorkManager work.
-         */
         fun cancel(context: Context) {
             PeopleScanEngine.stopForegroundScan(clearError = true)
             WorkManager.getInstance(context).cancelUniqueWork(UNIQUE_WORK_NAME)
         }
 
-        /**
-         * Stops any active foreground scan AND cancels BOTH immediate and periodic WorkManager jobs.
-         */
         fun cancelAll(context: Context) {
             PeopleScanEngine.stopForegroundScan(clearError = true)
             val wm = WorkManager.getInstance(context)
@@ -262,10 +247,6 @@ class PeopleClusterWorker(
             wm.cancelUniqueWork(PERIODIC_WORK_NAME)
         }
 
-        /**
-         * Exposes [PeopleScanEngine.progress] directly — never blocks or hangs on WorkManager's
-         * `ENQUEUED` queue state.
-         */
         fun observeProgress(@Suppress("UNUSED_PARAMETER") context: Context): Flow<PeopleClusterProgress> =
             PeopleScanEngine.progress
     }

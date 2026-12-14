@@ -11,9 +11,6 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 
-/**
- * Local / External Folder backup provider backed by Android Storage Access Framework (OpenDocumentTree).
- */
 class LocalFolderBackupProvider(
     private val context: Context,
     private val config: LocalFolderConfig

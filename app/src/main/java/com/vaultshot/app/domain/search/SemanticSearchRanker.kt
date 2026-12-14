@@ -137,10 +137,6 @@ object SemanticSearchRanker {
             .toList()
     }
 
-    /**
-     * Returns the timestamp (in milliseconds) of the best-matching [VideoMomentEntity] inside a video
-     * for [query] (and optional AI [expandedTerms]), or null if no moment matches.
-     */
     fun findBestMatchingMomentTimestamp(
         moments: List<VideoMomentEntity>,
         query: String,

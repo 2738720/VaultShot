@@ -5,10 +5,6 @@ import java.util.Locale
 import kotlin.math.max
 import kotlin.math.min
 
-/**
- * Resolution-independent bounding box normalized to [0f, 1f] coordinates relative to the
- * upright photo dimensions. Stored in Room as "left,top,right,bottom".
- */
 data class NormalizedFaceBox(
     val left: Float,
     val top: Float,

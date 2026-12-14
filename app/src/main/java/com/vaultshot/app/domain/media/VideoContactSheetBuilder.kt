@@ -33,11 +33,6 @@ class VideoContactSheetBuilder(private val context: Context) {
 
     private fun thumbsDirectory(): File = File(context.filesDir, "video_thumbs").apply { mkdirs() }
 
-    /**
-     * Extracts 3 to 6 evenly spaced keyframes from a video via [MediaMetadataRetriever],
-     * stitches them into a single labeled contact sheet with each frame's `MM:SS` timestamp
-     * drawn in the top-left corner, and returns compressed JPEG bytes ready for one Vision AI call.
-     */
     suspend fun buildContactSheet(
         contentUri: String,
         knownDurationMillis: Long?,
@@ -174,10 +169,6 @@ class VideoContactSheetBuilder(private val context: Context) {
         private const val TILE_GAP_PX = 6
         private const val SHEET_JPEG_QUALITY = 82
 
-        /**
-         * Computes 3 to 6 evenly spaced sample timestamps (every ~10–15 seconds, capped at 6 frames)
-         * centered inside equal temporal segments so fade-ins and trailing black frames are avoided.
-         */
         fun computeSampleTimestampsMs(durationMs: Long): List<Long> {
             if (durationMs <= 0L) return listOf(0L)
             if (durationMs < 1_000L) return listOf((durationMs / 2L).coerceAtLeast(0L))
@@ -203,10 +194,6 @@ class VideoContactSheetBuilder(private val context: Context) {
                 .sorted()
         }
 
-        /**
-         * Formats a millisecond timestamp as `MM:SS` (or `HH:MM:SS` for videos >= 1 hour)
-         * for contact-sheet corner badges.
-         */
         fun formatContactSheetTimestamp(timestampMs: Long): String {
             val totalSeconds = (timestampMs.coerceAtLeast(0L) / 1000L)
             val hours = totalSeconds / 3600L
@@ -219,10 +206,6 @@ class VideoContactSheetBuilder(private val context: Context) {
             }
         }
 
-        /**
-         * Stitches labeled keyframes into a single contact sheet bitmap with each tile's
-         * `MM:SS` timestamp drawn clearly in the top-left corner.
-         */
         fun composeContactSheetBitmap(frames: List<Pair<Long, Bitmap>>): Bitmap {
             require(frames.isNotEmpty()) { "At least one frame is required to build a contact sheet." }
 

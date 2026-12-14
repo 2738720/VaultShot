@@ -6,11 +6,6 @@ import android.content.Context
 import android.widget.RemoteViews
 import com.vaultshot.app.R
 
-/**
- * 4x1 "VaultShot Search" pill widget:
- * - Tapping the search bar opens VaultShot directly into the active Search bar.
- * - Tapping the lock icon on the right jumps straight into the Biometric Lockbox.
- */
 class VaultShotSearchWidgetProvider : AppWidgetProvider() {
 
     override fun onUpdate(

@@ -5,10 +5,6 @@ import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 
-/**
- * Triggers automatic updates across all active VaultShot Home Screen Widgets
- * whenever new media is indexed or an item is updated/deleted.
- */
 object VaultShotWidgetUpdater {
 
     private val providerClasses = listOf(

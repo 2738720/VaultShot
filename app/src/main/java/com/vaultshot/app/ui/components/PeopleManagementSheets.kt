@@ -67,10 +67,6 @@ import com.vaultshot.app.R
 import com.vaultshot.app.data.local.PersonClusterWithCover
 import com.vaultshot.app.data.local.ScreenshotEntity
 
-/**
- * Material 3 modal bottom sheet that lets the user pick one or more non-Lockbox Vault photos
- * to manually add into a Person or Pet cluster (useful for side profiles, sunglasses, or blurry shots).
- */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun AddPhotosToClusterBottomSheet(
@@ -316,10 +312,6 @@ private fun AddPhotoPickerTile(
     }
 }
 
-/**
- * Material 3 modal bottom sheet invoked from Photo Details ("+ Add" chip) to tag the current
- * photo into an existing Person or Pet cluster in 1 tap.
- */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun TagPhotoToClusterBottomSheet(

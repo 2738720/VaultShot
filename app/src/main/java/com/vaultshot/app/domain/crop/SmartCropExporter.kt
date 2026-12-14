@@ -23,10 +23,6 @@ data class SavedCroppedCopy(
     val fileSizeBytes: Long
 )
 
-/**
- * Renders cropped bitmaps and handles Copy to Clipboard, Share via FileProvider,
- * and Save Copy to the device gallery without altering the original file.
- */
 object SmartCropExporter {
 
     private const val CROP_CACHE_DIR = "smart_crops"

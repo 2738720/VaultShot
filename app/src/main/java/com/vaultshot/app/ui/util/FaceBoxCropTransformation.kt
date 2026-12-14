@@ -8,10 +8,6 @@ import com.vaultshot.app.domain.people.NormalizedFaceBox
 import kotlin.math.min
 import kotlin.math.roundToInt
 
-/**
- * Coil [Transformation] that extracts a crisp, square face- or pet-centered crop from a photo
- * using its stored [NormalizedFaceBox] coordinates with generous head/ear context padding.
- */
 class FaceBoxCropTransformation(
     private val faceBoxRaw: String,
     private val paddingFraction: Float = 0.28f

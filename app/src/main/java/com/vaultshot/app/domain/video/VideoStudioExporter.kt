@@ -23,13 +23,6 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
-/**
- * Hardware-accelerated Media3 Transformer exporter.
- *
- * - Encodes MP4 (H.264 + AAC) cleanly into a temp cache file with live 0..100% progress callbacks.
- * - Supports instant cancellation (releases Transformer + deletes partial file).
- * - Copies finished MP4 into MediaStore `Movies/VaultShot` and cleans up cache immediately.
- */
 @OptIn(UnstableApi::class)
 class VideoStudioExporter(
     private val appContext: Context,

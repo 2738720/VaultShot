@@ -6,7 +6,7 @@
 
 [![Latest Release](https://img.shields.io/github/v/release/2738720/VaultShot?style=for-the-badge&color=00A896)](https://github.com/2738720/VaultShot/releases/latest)
 [![Downloads](https://img.shields.io/github/downloads/2738720/VaultShot/total?style=for-the-badge&color=4F6D7A)](https://github.com/2738720/VaultShot/releases)
-[![Android](https://img.shields.io/badge/Platform-Android%208.0+-3DDC84?style=for-the-badge&logo=android&logoColor=white)](#installation)
+[![Android](https://img.shields.io/badge/Platform-Android%207.0+-3DDC84?style=for-the-badge&logo=android&logoColor=white)](#installation)
 [![Kotlin](https://img.shields.io/badge/Kotlin-7F52FF?style=for-the-badge&logo=kotlin&logoColor=white)](#tech-stack)
 [![Jetpack Compose](https://img.shields.io/badge/Jetpack%20Compose-4285F4?style=for-the-badge&logo=jetpackcompose&logoColor=white)](#tech-stack)
 

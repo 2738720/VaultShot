@@ -20,9 +20,6 @@ data class SelectionSensitivityResult(
     val flaggedItemIds: List<Long> = emptyList()
 )
 
-/**
- * 100% local, zero-network sensitivity detector inspecting Room [ScreenshotEntity] metadata.
- */
 object SensitivityDetector {
 
     private val PASSWORD_AND_OTP_KEYWORD_REGEX = Regex(

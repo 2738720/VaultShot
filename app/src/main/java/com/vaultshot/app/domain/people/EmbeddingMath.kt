@@ -17,17 +17,8 @@ data class ClusterMatch(
     val similarity: Float
 )
 
-/**
- * Pure vector math and strict-threshold cosine similarity helpers for on-device
- * People & Pets embedding clustering.
- */
 object EmbeddingMath {
 
-    /**
-     * Balanced cosine similarity thresholds for L2-normalized MobileNetV3-Small embeddings.
-     * Relaxed enough to group the same person or pet across lighting, angles, and crops without
-     * fragmenting into multiple duplicate clusters.
-     */
     const val PERSON_SIMILARITY_THRESHOLD = 0.68f
     const val PET_SIMILARITY_THRESHOLD = 0.62f
 
@@ -79,10 +70,6 @@ object EmbeddingMath {
         return (dot / (sqrt(normA) * sqrt(normB))).toFloat().coerceIn(-1f, 1f)
     }
 
-    /**
-     * Computes an incremental weighted running mean centroid and L2-normalizes it so cosine
-     * similarity comparisons remain unit-scaled as clusters grow.
-     */
     fun updateRunningCentroid(
         currentCentroid: FloatArray,
         currentCount: Int,
@@ -100,10 +87,6 @@ object EmbeddingMath {
         return l2Normalize(merged)
     }
 
-    /**
-     * Combines two cluster centroids weighted by their photo counts and returns an L2-normalized
-     * unit centroid.
-     */
     fun mergeCentroids(
         centroidA: FloatArray,
         countA: Int,
@@ -123,11 +106,6 @@ object EmbeddingMath {
         )
     }
 
-    /**
-     * Finds the closest matching cluster of the same [type] whose cosine similarity with
-     * [embedding] meets or exceeds [threshold], skipping any [excludedClusterIds] (for instance
-     * clusters already assigned to a different face/pet in the same photo).
-     */
     fun findBestMatchingCluster(
         embedding: FloatArray,
         type: String,

@@ -44,10 +44,6 @@ object BarcodePassScanner {
         BarcodeScanning.getClient(options)
     }
 
-    /**
-     * Lightweight ML Kit barcode & QR detection for bulk indexing.
-     * Reuses a single scanner instance and avoids high-contrast bitmap cropping.
-     */
     suspend fun detectSummary(bitmap: Bitmap): DetectedBarcodeSummary = withContext(Dispatchers.Default) {
         val barcodes = runCatching {
             suspendCancellableCoroutine<List<Barcode>> { cont ->

@@ -42,11 +42,6 @@ object VaultMediaExporter {
         return "VaultShot_Export_${timestampSlug()}.$ext"
     }
 
-    /**
-     * Generates a clean multi-page PDF using Android's built-in [PdfDocument]:
-     * one item per page, with title, date, category, neatly scaled image, personal note,
-     * and optional extracted OCR text below.
-     */
     suspend fun exportToPdf(
         context: Context,
         items: List<ScreenshotEntity>,
@@ -236,10 +231,6 @@ object VaultMediaExporter {
         outFile
     }
 
-    /**
-     * Combines selected items' titles, dates, categories, personal notes, and extracted OCR text
-     * into a single clean Markdown (.md) file.
-     */
     suspend fun exportToMarkdown(
         context: Context,
         items: List<ScreenshotEntity>

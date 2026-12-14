@@ -127,10 +127,6 @@ import com.vaultshot.app.widget.WidgetDeepLinkTarget
 import kotlinx.coroutines.launch
 import kotlinx.serialization.Serializable
 
-/**
- * Extra bottom content padding provided to top-level screens when the floating
- * bottom navigation pill overlays the scrolling gallery/lists.
- */
 val LocalBottomNavContentPadding = compositionLocalOf<Dp> { 0.dp }
 
 @Serializable

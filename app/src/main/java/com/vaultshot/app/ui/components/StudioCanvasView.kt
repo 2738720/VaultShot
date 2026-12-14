@@ -67,6 +67,7 @@ import com.vaultshot.app.domain.studio.GeometryState
 import com.vaultshot.app.domain.studio.MarkupStroke
 import com.vaultshot.app.domain.studio.MarkupToolMode
 import com.vaultshot.app.domain.studio.NormPoint
+import com.vaultshot.app.domain.studio.RetouchToolMode
 import com.vaultshot.app.domain.studio.StudioToolTab
 import com.vaultshot.app.domain.studio.TextOverlayLayer
 import java.util.Locale
@@ -95,6 +96,8 @@ fun StudioCanvasView(
     showTransparencyGrid: Boolean,
     activeTab: StudioToolTab,
     geometry: GeometryState,
+    selectedRetouchTool: RetouchToolMode,
+    retouchBrushWidthNorm: Float,
     selectedMarkupTool: MarkupToolMode,
     selectedMarkupColorArgb: Int,
     markupBrushWidthNorm: Float,
@@ -105,6 +108,7 @@ fun StudioCanvasView(
     isProcessing: Boolean,
     processingLabel: String,
     onUpdateCrop: (Float, Float, Float, Float, Boolean) -> Unit,
+    onApplyRetouchHealStroke: (List<NormPoint>) -> Unit,
     onAddMarkupStroke: (List<NormPoint>) -> Unit,
     onSelectTextLayer: (Long?) -> Unit,
     onEditTextLayer: (TextOverlayLayer) -> Unit,
@@ -120,8 +124,10 @@ fun StudioCanvasView(
     var panOffset by remember { mutableStateOf(Offset.Zero) }
 
     val currentTab by rememberUpdatedState(activeTab)
+    val currentRetouchTool by rememberUpdatedState(selectedRetouchTool)
     val currentMarkupTool by rememberUpdatedState(selectedMarkupTool)
     val currentComparing by rememberUpdatedState(isComparingOriginal)
+    val currentOnApplyRetouchHeal by rememberUpdatedState(onApplyRetouchHealStroke)
     val currentOnAddMarkup by rememberUpdatedState(onAddMarkupStroke)
 
     BoxWithConstraints(
@@ -205,7 +211,10 @@ fun StudioCanvasView(
                         val isMarkupDraw = !comparing &&
                             tab == StudioToolTab.MARKUP &&
                             currentMarkupTool != MarkupToolMode.TEXT
-                        val isSingleFingerDrawMode = isMarkupDraw
+                        val isRetouchHealDraw = !comparing &&
+                            tab == StudioToolTab.RETOUCH &&
+                            currentRetouchTool == RetouchToolMode.SPOT_HEAL
+                        val isSingleFingerDrawMode = isMarkupDraw || isRetouchHealDraw
 
                         var isMultiTouch = false
                         var startedStroke = false
@@ -296,6 +305,8 @@ fun StudioCanvasView(
                             val committed = liveDrawPoints.toList()
                             if (isMarkupDraw) {
                                 currentOnAddMarkup(committed)
+                            } else if (isRetouchHealDraw) {
+                                currentOnApplyRetouchHeal(committed)
                             }
                             liveDrawPoints.clear()
                         } else {
@@ -372,6 +383,38 @@ fun StudioCanvasView(
                                 strokeWidthNorm = markupBrushWidthNorm
                             )
                         }
+                    }
+                }
+
+                // 3b. Live spot-healing reticle preview when Retouch Spot Heal is active
+                val isLiveRetouchStroke = !isComparingOriginal &&
+                    activeTab == StudioToolTab.RETOUCH &&
+                    selectedRetouchTool == RetouchToolMode.SPOT_HEAL &&
+                    liveDrawPoints.isNotEmpty()
+                if (isLiveRetouchStroke) {
+                    Canvas(modifier = Modifier.fillMaxSize()) {
+                        val radiusPx = (retouchBrushWidthNorm * min(size.width, size.height) * 0.5f).coerceAtLeast(8f)
+                        if (liveDrawPoints.size > 1) {
+                            drawMarkupStrokeOnCanvas(
+                                mode = MarkupToolMode.PEN,
+                                points = liveDrawPoints,
+                                colorArgb = 0x6638BDF8,
+                                strokeWidthNorm = retouchBrushWidthNorm
+                            )
+                        }
+                        val tip = liveDrawPoints.last()
+                        val center = Offset(tip.x * size.width, tip.y * size.height)
+                        drawCircle(
+                            color = Color(0x3338BDF8),
+                            radius = radiusPx,
+                            center = center
+                        )
+                        drawCircle(
+                            color = Color(0xEE38BDF8),
+                            radius = radiusPx,
+                            center = center,
+                            style = Stroke(width = 2.dp.toPx())
+                        )
                     }
                 }
 

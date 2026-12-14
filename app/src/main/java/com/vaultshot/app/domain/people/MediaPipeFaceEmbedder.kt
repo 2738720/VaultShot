@@ -11,26 +11,12 @@ import java.io.Closeable
 import java.io.FileNotFoundException
 import java.nio.ByteBuffer
 
-/**
- * On-device MediaPipe ImageEmbedder powered by Google's official `mobilenet_v3_small.tflite`
- * model packaged uncompressed in `app/src/main/assets/`. Produces L2-normalized feature vectors
- * for cropped human faces and pets.
- */
 class MediaPipeFaceEmbedder(private val context: Context) : Closeable {
 
     private var imageEmbedder: ImageEmbedder? = null
     var lastInitError: String? = null
         private set
 
-    /**
-     * Initializes the on-device MediaPipe [ImageEmbedder].
-     *
-     * Verifies `mobilenet_v3_small.tflite` exists in `assets/`, attempts direct asset path
-     * loading first, and automatically falls back to loading the asset into a direct [ByteBuffer].
-     * Catches all [Throwable]s (including [UnsatisfiedLinkError], [NoClassDefFoundError],
-     * [FileNotFoundException], and MediaPipe exceptions) and preserves the exact underlying
-     * exception class and message in [Result.failure] and [lastInitError].
-     */
     fun initialize(): Result<Unit> {
         if (imageEmbedder != null) {
             lastInitError = null
@@ -104,10 +90,6 @@ class MediaPipeFaceEmbedder(private val context: Context) : Closeable {
         }
     }
 
-    /**
-     * Crops [box] from [sourceBitmap] with slight context padding and returns an L2-normalized
-     * embedding vector, or null if the crop is invalid or embedding fails.
-     */
     fun embedCrop(
         sourceBitmap: Bitmap,
         box: NormalizedFaceBox,

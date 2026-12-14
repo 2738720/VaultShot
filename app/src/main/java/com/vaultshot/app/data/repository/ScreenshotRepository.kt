@@ -192,11 +192,6 @@ class ScreenshotRepository(
     private val _transientExternalItem = MutableStateFlow<ScreenshotEntity?>(null)
     val transientExternalItem: StateFlow<ScreenshotEntity?> = _transientExternalItem.asStateFlow()
 
-    /**
-     * Registers a lightweight MediaStore ContentObserver so newly taken photos or
-     * screenshots appear in the gallery grid within ~1 second without waiting for
-     * OCR or Cloud AI indexing.
-     */
     fun startMediaStoreObserver() {
         if (mediaObserverRegistered) return
         mediaObserverRegistered = true
@@ -239,18 +234,8 @@ class ScreenshotRepository(
         }
     }
 
-    /**
-     * Fast, decoupled MediaStore diff sync:
-     * 1. Prunes deleted/trashed/missing non-Lockbox "ghost" entries from Room & FTS.
-     * 2. Inserts newly captured photos/screenshots/videos directly into Room with aiIndexed = false
-     *    so they appear in the grid immediately.
-     */
     suspend fun syncNewMediaInstant(): Int = syncAndPruneMediaStoreNow().addedCount
 
-    /**
-     * Runs a full, mutex-protected MediaStore sync + ghost-image pruning pass.
-     * Used on app launch/resume, MediaStore ContentObserver changes, and Vault pull-to-refresh.
-     */
     suspend fun syncAndPruneMediaStoreNow(): MediaSyncResult = withContext(Dispatchers.IO) {
         instantSyncMutex.withLock {
             val currentSettings = preferences.settingsFlow.first()
@@ -347,10 +332,6 @@ class ScreenshotRepository(
         }
     }
 
-    /**
-     * Prunes any non-Lockbox Room entries whose MediaStore URI/ID no longer exists (or was
-     * trashed) or whose underlying file is missing/unreadable. Strictly skips Lockbox items.
-     */
     suspend fun pruneDeletedGhostItems(): Int = withContext(Dispatchers.IO) {
         instantSyncMutex.withLock {
             pruneDeletedGhostItemsLocked()
@@ -404,11 +385,6 @@ class ScreenshotRepository(
         return ghostRefs.size
     }
 
-    /**
-     * Queries MediaStore with [MediaStore.QUERY_ARG_MATCH_TRASHED] = [MediaStore.MATCH_ONLY]
-     * and synchronizes system-trashed photos/videos with Room metadata so the Trash screen
-     * always displays trashed items reliably.
-     */
     suspend fun syncTrashedMediaStoreItems() = withContext(Dispatchers.IO) {
         instantSyncMutex.withLock {
             val currentSettings = preferences.settingsFlow.first()
@@ -539,10 +515,6 @@ class ScreenshotRepository(
         }
     }
 
-    /**
-     * Lightweight fallback triggered if a gallery thumbnail fails with FileNotFoundException:
-     * verifies the underlying non-Lockbox URI on IO and prunes the Room/FTS entry if missing.
-     */
     suspend fun pruneItemIfMissing(id: Long): Boolean = withContext(Dispatchers.IO) {
         val entity = dao.getById(id) ?: return@withContext false
         if (entity.isLocked) return@withContext false
@@ -568,11 +540,6 @@ class ScreenshotRepository(
         true
     }
 
-    /**
-     * Computes SHA-256 content hashes lazily ONLY for items sharing an identical
-     * non-zero file size with at least one other item, enabling 100% accurate
-     * byte-identical duplicate detection without unnecessary disk I/O.
-     */
     suspend fun computeExactHashesForSameSizeItems(items: List<ScreenshotEntity>): Map<Long, String> =
         withContext(Dispatchers.IO) {
             val sizeGroups = items
@@ -971,11 +938,6 @@ class ScreenshotRepository(
         transient
     }
 
-    /**
-     * Copies incoming shared URI(s) into app-private persistent storage (shared_media/),
-     * runs fast on-device ML Kit OCR + Image Labeling + Barcode/QR + dHash + heuristics,
-     * applies the user's chosen category and optional note, and saves them directly into Room.
-     */
     suspend fun saveSharedMediaToVault(
         uris: List<Uri>,
         category: ScreenshotCategory = ScreenshotCategory.OTHER,
@@ -1293,14 +1255,6 @@ class ScreenshotRepository(
         )
     }
 
-    /**
-     * Sends a lightweight text-only query expansion request to the configured Cloud AI provider
-     * (with session caching and silent offline fallback), runs local FTS4 on the expanded terms,
-     * and returns deduplicated expanded-only matches ranked by keyword hits.
-     *
-     * When named People/Pets are detected in [query], expansion runs strictly on the remaining
-     * non-name keywords and intersects results with photos containing all matched clusters.
-     */
     suspend fun expandSearchQueryAndFindMatches(
         query: String,
         directMatches: List<ScreenshotEntity>
@@ -1390,11 +1344,6 @@ class ScreenshotRepository(
         )
     }
 
-    /**
-     * Enqueues a single unique WorkManager foreground scan (ExistingWorkPolicy.KEEP by default)
-     * so indexing runs smoothly in the background across app switches without duplicating.
-     * Pass [replaceExisting] = true when media source toggles change to start a fresh scan right away.
-     */
     fun enqueueBackgroundScan(replaceExisting: Boolean = false) {
         MediaIndexWorker.enqueueImmediate(context, replaceExisting = replaceExisting)
         appScope.launch {
@@ -1404,10 +1353,6 @@ class ScreenshotRepository(
         }
     }
 
-    /**
-     * Enqueues a background WorkManager People & Pets scan using [ExistingWorkPolicy.REPLACE]
-     * by default so stale/stuck jobs are replaced cleanly.
-     */
     fun enqueuePeopleClustering(replaceExisting: Boolean = true) {
         appScope.launch {
             if (preferences.settingsFlow.first().peopleGroupingEnabled) {
@@ -1416,11 +1361,6 @@ class ScreenshotRepository(
         }
     }
 
-    /**
-     * Runs a foreground People & Pets scan directly in [appScope] on `Dispatchers.Default`,
-     * cancelling any pending/stuck WorkManager jobs immediately so the UI gets instant
-     * step-by-step live progress without blocking on WorkManager's queue.
-     */
     suspend fun startForegroundPeopleScan(
         replaceRunning: Boolean = false,
         forceRescanIfEmpty: Boolean = false
@@ -1439,18 +1379,9 @@ class ScreenshotRepository(
         true
     }
 
-    /**
-     * User-initiated "Scan Now" action inside People & Pets. Cancels any stuck/pending WorkManager
-     * jobs and runs the scan directly in [appScope] on `Dispatchers.Default`.
-     */
     suspend fun triggerManualPeopleScan(): Boolean =
         startForegroundPeopleScan(replaceRunning = true, forceRescanIfEmpty = true)
 
-    /**
-     * Clears all unnamed People & Pets clusters, resets the `people_scanned` flag on all
-     * non-Lockbox photos (keeping explicitly named groups intact), and immediately re-runs
-     * the foreground scanner from scratch with the tightened filters.
-     */
     suspend fun resetUnnamedPeopleAndRescan(): Boolean = withContext(Dispatchers.IO) {
         if (!preferences.settingsFlow.first().peopleGroupingEnabled) {
             return@withContext false
@@ -1476,16 +1407,10 @@ class ScreenshotRepository(
         true
     }
 
-    /**
-     * Stops any active foreground or immediate WorkManager People & Pets scan cleanly.
-     */
     fun cancelPeopleClustering() {
         PeopleClusterWorker.cancel(context)
     }
 
-    /**
-     * Cancels any active background media indexing job.
-     */
     fun cancelIndexing() {
         MediaIndexWorker.cancelIndexing(context)
         PeopleClusterWorker.cancel(context)
@@ -1526,11 +1451,6 @@ class ScreenshotRepository(
         personClusterDao.deleteClusterAtomic(clusterId)
     }
 
-    /**
-     * Combines all [com.vaultshot.app.data.local.MediaPersonCrossRef] rows from [sourceClusterId] into
-     * [targetClusterId], updates the target's weighted centroid and photo count, and deletes
-     * [sourceClusterId].
-     */
     suspend fun mergePersonClusters(
         targetClusterId: Long,
         sourceClusterId: Long
@@ -1564,9 +1484,6 @@ class ScreenshotRepository(
         )
     }
 
-    /**
-     * Reconciles cluster photo counts and cover photos after photos are deleted or moved into Lockbox.
-     */
     suspend fun reconcilePersonClusters(clusterIds: Collection<Long>? = null) = withContext(Dispatchers.IO) {
         val clustersToCheck = if (clusterIds != null) {
             clusterIds.distinct().mapNotNull { personClusterDao.getClusterById(it) }
@@ -1596,12 +1513,6 @@ class ScreenshotRepository(
         }
     }
 
-    /**
-     * Fast-only bulk media indexing pipeline called by [MediaIndexWorker].
-     *
-     * Runs strictly fast on-device ML Kit (Text Recognition OCR, Image Labeling, Barcode/QR),
-     * 64-bit dHash, and lightweight local regex/heuristics. Never invokes Cloud AI during bulk scanning.
-     */
     suspend fun scanAndIndexDeviceMediaFast(
         isCancelled: () -> Boolean = { false },
         onProgress: suspend (current: Int, total: Int, label: String) -> Unit = { _, _, _ -> }
@@ -2307,10 +2218,6 @@ class ScreenshotRepository(
         CloudAiIndexManager.cancel(context)
     }
 
-    /**
-     * Resets all AI-generated summaries, tags, categories, and stale deadlines in Room,
-     * then immediately enqueues a fresh Smart AI Indexing pass across the gallery.
-     */
     suspend fun reindexAllPhotosWithAi() = withContext(Dispatchers.IO) {
         CloudAiIndexManager.cancel(context)
         dao.resetAllAiIndexing()
@@ -2333,12 +2240,6 @@ class ScreenshotRepository(
         }.getOrDefault(false)
     }
 
-    /**
-     * AI-first OCR text extraction for the photo viewer ("Extract / Copy Text"):
-     * - If an AI provider is configured and the device is online, uses the configured AI vision model
-     *   for clean, accurate transcription on dense screenshots/documents.
-     * - Falls back cleanly to on-device ML Kit OCR when offline, unconfigured, or if AI fails.
-     */
     suspend fun extractTextAiFirst(entity: ScreenshotEntity): Result<OcrExtractionResult> =
         withContext(Dispatchers.IO) {
             val config = preferences.settingsFlow.first().toCloudAiConfig()
@@ -2672,11 +2573,6 @@ class ScreenshotRepository(
         Result.success(Unit)
     }
 
-    /**
-     * Runs an "Ask AI" query via the user's configured BYOK cloud provider.
-     * Sends a compressed max-1024px JPEG alongside OCR text when visual context helps
-     * so receipts, charts, and fine print stay sharp and readable.
-     */
     suspend fun askAboutMedia(
         entity: ScreenshotEntity,
         question: String,
@@ -2832,11 +2728,6 @@ class ScreenshotRepository(
         preferences.addSpaceSaverOptimizedSignature(signature)
     }
 
-    /**
-     * Atomically updates a Room ScreenshotEntity after Space Saver compresses and replaces
-     * its underlying media file, holding [instantSyncMutex] so MediaStore ContentObserver
-     * cannot treat the replaced URI as a ghost or duplicate entry.
-     */
     suspend fun commitCompressedMediaReplacement(
         itemId: Long,
         newContentUri: String,
@@ -2864,10 +2755,6 @@ class ScreenshotRepository(
         }
     }
 
-    /**
-     * Runs an action under [instantSyncMutex] so MediaStore insert/delete pairs cannot race
-     * with ghost-image pruning or instant MediaStore sync.
-     */
     suspend fun <T> withMediaStoreSyncLock(block: suspend () -> T): T = withContext(Dispatchers.IO) {
         instantSyncMutex.withLock {
             block()
@@ -3280,8 +3167,6 @@ class ScreenshotRepository(
     suspend fun updateTranslationEngineMode(mode: com.vaultshot.app.data.preferences.TranslationEngineMode) {
         preferences.setTranslationEngineMode(mode)
     }
-
-
 
     suspend fun updateAutoCheckUpdates(enabled: Boolean) {
         preferences.setAutoCheckUpdates(enabled)

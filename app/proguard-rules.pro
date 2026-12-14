@@ -9,9 +9,7 @@
     native <methods>;
 }
 
-# =====================================================================
 # Kotlin Serialization & Type-Safe Navigation Compose Routes
-# =====================================================================
 -keepattributes *Annotation*, InnerClasses
 -dontnote kotlinx.serialization.AnnotationsKt
 
@@ -31,15 +29,11 @@
 }
 -keep @kotlinx.serialization.Serializable class ** { *; }
 
-# =====================================================================
 # Jetpack Compose
-# =====================================================================
 -keep class androidx.compose.** { *; }
 -dontwarn androidx.compose.**
 
-# =====================================================================
 # Room Database (Entities, DAOs, Generated Impl, FTS)
-# =====================================================================
 -keep class * extends androidx.room.RoomDatabase { *; }
 -keep @androidx.room.Entity class * { *; }
 -keep @androidx.room.Dao class * { *; }
@@ -47,15 +41,11 @@
 -keep class com.vaultshot.app.data.local.** { *; }
 -dontwarn androidx.room.paging.**
 
-# =====================================================================
 # WorkManager & Home Screen AppWidgets
-# =====================================================================
 -keep class com.vaultshot.app.domain.worker.** { *; }
 -keep class com.vaultshot.app.widget.** { *; }
 
-# =====================================================================
 # ML Kit (Text Recognition, Barcode Scanning, Object Detection, Image Labeling, Translate, Language ID)
-# =====================================================================
 -keep class com.google.mlkit.** { *; }
 -keep class com.google.mlkit.nl.** { *; }
 -keep class com.google.mlkit.nl.translate.** { *; }
@@ -69,17 +59,13 @@
 -dontwarn com.google.mlkit.**
 -dontwarn com.google.android.gms.**
 
-# =====================================================================
 # ML Kit Subject Segmentation & Face Detection
-# =====================================================================
 -keep class com.google.mlkit.vision.segmentation.** { *; }
 -keep class com.google.mlkit.vision.face.** { *; }
 -keep class com.google.android.gms.internal.mlkit_vision_subject_segmentation.** { *; }
 -keep class com.google.android.gms.internal.mlkit_vision_face.** { *; }
 
-# =====================================================================
 # MediaPipe Tasks Vision (On-Device ImageEmbedder) & Protobuf / Flogger
-# =====================================================================
 -keep class com.google.mediapipe.** { *; }
 -keep class com.google.protobuf.** { *; }
 -keep class * extends com.google.protobuf.GeneratedMessageLite { *; }
@@ -89,15 +75,11 @@
 -dontwarn com.google.protobuf.**
 -dontwarn com.google.common.flogger.**
 
-# =====================================================================
 # Media3 ExoPlayer & UI
-# =====================================================================
 -keep class androidx.media3.** { *; }
 -dontwarn androidx.media3.**
 
-# =====================================================================
 # Optional JVM / Networking References (OkHttp / Kotlin Coroutines)
-# =====================================================================
 -dontwarn org.conscrypt.**
 -dontwarn org.bouncycastle.**
 -dontwarn org.openjsse.**

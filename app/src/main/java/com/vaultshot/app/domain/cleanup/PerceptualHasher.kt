@@ -14,11 +14,6 @@ import kotlin.math.max
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
-/**
- * Lightweight 64-bit perceptual difference hash (dHash) and exact SHA-256 helper:
- * Scales an image down to a tiny 9x8 grayscale bitmap and compares adjacent
- * horizontal pixel brightness to generate a 64-bit fingerprint.
- */
 object PerceptualHasher {
 
     private const val HASH_WIDTH = 9
@@ -70,9 +65,6 @@ object PerceptualHasher {
         }
     }
 
-    /**
-     * Computes a SHA-256 content digest for exact byte-identical duplicate verification.
-     */
     suspend fun computeSha256(context: Context, uriString: String): String? = withContext(Dispatchers.IO) {
         val uri = runCatching { Uri.parse(uriString) }.getOrNull() ?: return@withContext null
         runCatching {
@@ -89,10 +81,6 @@ object PerceptualHasher {
         }.getOrNull()
     }
 
-    /**
-     * Rejects degenerate flat/solid-color hashes (e.g., all-black/all-white screens)
-     * that would falsely collide across unrelated screenshots.
-     */
     fun isValidPerceptualHash(hash: Long?): Boolean {
         if (hash == null || hash == 0L || hash == -1L) return false
         val ones = java.lang.Long.bitCount(hash)
@@ -115,7 +103,7 @@ object PerceptualHasher {
         return runCatching {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
                 val source = if (uri.scheme == "file" && uri.path != null) {
-                    ImageDecoder.createSource(File(uri.path!!))
+                    ImageDecoder.createSource(File(requireNotNull(uri.path)))
                 } else {
                     ImageDecoder.createSource(context.contentResolver, uri)
                 }
@@ -146,7 +134,7 @@ object PerceptualHasher {
 
     private fun openStream(context: Context, uri: Uri) =
         if (uri.scheme == "file" && uri.path != null) {
-            File(uri.path!!).inputStream()
+            File(requireNotNull(uri.path)).inputStream()
         } else {
             context.contentResolver.openInputStream(uri)
         }
@@ -165,11 +153,6 @@ data class DuplicateGroup(
         get() = duplicateItems.sumOf { it.fileSizeBytes.coerceAtLeast(0L) }
 }
 
-/**
- * Groups strict 100% byte-for-byte identical duplicates using identical fileSizeBytes + full SHA-256 content digest.
- * Perceptual / near-exact matching is intentionally disabled to guarantee zero false positives.
- * Auto-keeps the oldest original in each duplicate set.
- */
 object DuplicateGroupFinder {
 
     fun findGroups(

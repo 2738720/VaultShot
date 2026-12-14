@@ -102,11 +102,6 @@ class DetailViewModel(
 
     private var pendingTrashIds: List<Long> = emptyList()
 
-    /**
-     * Live ordered media list backing the Detail HorizontalPager.
-     * Matches the exact Vault filter/search order (or Expiring/Lockbox order) when opened from
-     * a list, while receiving real-time Room updates for every item.
-     */
     private val unlockedMediaItemsFlow = combine(
         repository.detailBrowseIds,
         repository.activeScreenshots,
@@ -622,9 +617,6 @@ class DetailViewModel(
         }
     }
 
-    /**
-     * Explicit 1-tap on-demand AI summary generation using the user's configured Cloud AI key.
-     */
     fun generateAiSummary() {
         val targetId = uiState.value.screenshot?.id ?: return
         if (isReanalyzing.value) return

@@ -10,10 +10,6 @@ import java.nio.ByteBuffer
 import kotlin.math.abs
 import kotlin.math.roundToInt
 
-/**
- * Lightweight PCM volume scaling AudioProcessor for Media3 Transformer export so
- * original clip audio vs. background music track levels mix cleanly offline.
- */
 @OptIn(UnstableApi::class)
 class VolumeGainAudioProcessor(
     private val gain: Float

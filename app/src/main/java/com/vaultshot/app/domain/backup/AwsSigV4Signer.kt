@@ -12,9 +12,6 @@ import javax.crypto.spec.SecretKeySpec
 import okhttp3.HttpUrl
 import okhttp3.Request
 
-/**
- * Lightweight AWS Signature Version 4 (HMAC-SHA256) request signer for S3-compatible object storage.
- */
 object AwsSigV4Signer {
 
     val EMPTY_PAYLOAD_SHA256: String =

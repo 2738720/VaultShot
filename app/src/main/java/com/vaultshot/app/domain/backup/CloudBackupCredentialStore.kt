@@ -34,10 +34,6 @@ data class LocalFolderConfig(
     val folderName: String = ""
 )
 
-/**
- * Secure credential and OAuth token store backed by AndroidX [EncryptedSharedPreferences]
- * (AES256-GCM values, AES256-SIV keys, hardware-backed MasterKey when available).
- */
 class CloudBackupCredentialStore(
     context: Context,
     prefsOverride: SharedPreferences? = null

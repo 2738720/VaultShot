@@ -86,10 +86,6 @@ data class CollectionMediaCrossRef(
     val addedAtMillis: Long = System.currentTimeMillis()
 )
 
-/**
- * Records an item that the user explicitly removed from a custom collection so keyword
- * auto-sort rules do not automatically re-add it unless the user manually adds it back or undoes.
- */
 @Entity(
     tableName = "excluded_collection_media",
     primaryKeys = ["collection_id", "screenshot_id"],

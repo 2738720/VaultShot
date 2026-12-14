@@ -253,12 +253,6 @@ interface PersonClusterDao {
     @Query("SELECT cluster_id FROM excluded_cluster_media WHERE media_id = :mediaId")
     suspend fun getExcludedClusterIdsForMediaOnce(mediaId: Long): List<Long>
 
-    /**
-     * Atomically removes one or more photos from [clusterId] (deleting ONLY their
-     * [MediaPersonCrossRef] links, never the underlying photos), records [ExcludedClusterMediaEntity]
-     * entries so future scans never re-add them to this group, updates `photo_count`, and picks
-     * a replacement cover photo if the previous cover was removed.
-     */
     @Transaction
     suspend fun removeMediaFromClusterAtomic(
         clusterId: Long,
@@ -296,11 +290,6 @@ interface PersonClusterDao {
         return removedCount
     }
 
-    /**
-     * Atomically adds one or more non-Lockbox Vault photos to [clusterId], clears any prior
-     * manual-exclusion records for those photos in this group, updates `photo_count`, and ensures
-     * the cluster has a valid cover if it was previously empty.
-     */
     @Transaction
     suspend fun addMediaToClusterAtomic(
         clusterId: Long,
@@ -341,11 +330,6 @@ interface PersonClusterDao {
         return addedCount
     }
 
-    /**
-     * Atomically deletes a Person/Pet group and unlinks all its [MediaPersonCrossRef] and
-     * [ExcludedClusterMediaEntity] rows without touching the underlying photos or resetting
-     * their `people_scanned` flag (so the deleted group does not immediately regenerate).
-     */
     @Transaction
     suspend fun deleteClusterAtomic(clusterId: Long): Boolean {
         getClusterById(clusterId) ?: return false
@@ -355,11 +339,6 @@ interface PersonClusterDao {
         return true
     }
 
-    /**
-     * Atomically combines all [MediaPersonCrossRef] entries from [sourceClusterId] into
-     * [targetClusterId], updates the target's centroid/count (and inherits the source name if
-     * the target is unnamed), and deletes the duplicate [sourceClusterId] cluster.
-     */
     @Transaction
     suspend fun mergeClustersAtomic(
         targetClusterId: Long,

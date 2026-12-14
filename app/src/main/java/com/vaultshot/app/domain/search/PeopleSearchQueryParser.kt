@@ -11,24 +11,10 @@ data class ParsedPeopleSearchQuery(
         get() = matchedClusterIds.isNotEmpty()
 }
 
-/**
- * Parses a natural-language search query against all non-hidden named [PersonClusterEntity]
- * records using case-insensitive, whole-word phrase matching (supporting multi-word names).
- *
- * Examples:
- * - `"Alex Sarah"` -> 2 matched clusters, `remainingQuery = ""`
- * - `"Max beach"` -> 1 matched cluster, `remainingQuery = "beach"`
- * - `"Mary Jane birthday cake"` -> matches `"Mary Jane"` first (longest phrase), `remainingQuery = "birthday cake"`
- */
 object PeopleSearchQueryParser {
 
     private val TOKEN_REGEX = Regex("""[\p{L}\p{N}]+(?:['’\-][\p{L}\p{N}]+)*""")
 
-    /**
-     * Connector words that may appear between two matched names (e.g. `"Alex and Sarah"`,
-     * `"Max with Luna"`). Stripped only when adjacent to matched names and not part of a
-     * remaining meaningful keyword phrase.
-     */
     private val CONNECTOR_WORDS = setOf("and", "with", "plus")
 
     private data class QueryToken(
@@ -141,10 +127,6 @@ object PeopleSearchQueryParser {
         )
     }
 
-    /**
-     * Removes a single matched cluster's name occurrence(s) from [rawQuery] while preserving
-     * any other matched people/pets and remaining keywords.
-     */
     fun removeClusterFromQuery(
         rawQuery: String,
         clusterIdToRemove: Long,

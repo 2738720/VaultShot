@@ -33,7 +33,7 @@ class MediaCleanupManager(private val context: Context) {
 
         val uri = Uri.parse(item.effectiveMediaUri)
         if (uri.scheme == "file" && uri.path != null) {
-            return@withContext runCatching { File(uri.path!!).length() }.getOrDefault(0L)
+            return@withContext runCatching { File(uri.path ?: return@runCatching 0L).length() }.getOrDefault(0L)
         }
 
         val queriedSize = runCatching {
@@ -179,7 +179,7 @@ class MediaCleanupManager(private val context: Context) {
                             }
                         }
                         uri.scheme == "file" && uri.path != null -> {
-                            if (File(uri.path!!).exists()) {
+                            if (uri.path?.let { File(it).exists() } == true) {
                                 directRestoreIds.add(item.id)
                             } else {
                                 missingIds.add(item.id)
@@ -227,7 +227,7 @@ class MediaCleanupManager(private val context: Context) {
                 candidates.forEach { item ->
                     val uri = Uri.parse(item.contentUri)
                     val exists = when {
-                        uri.scheme == "file" && uri.path != null -> File(uri.path!!).exists()
+                        uri.scheme == "file" -> uri.path?.let { File(it).exists() } == true
                         uri.scheme == "content" -> mediaUriExists(uri, includeTrashed = false)
                         else -> false
                     }
@@ -319,7 +319,7 @@ class MediaCleanupManager(private val context: Context) {
             val uri = Uri.parse(item.contentUri)
             runCatching {
                 if (uri.scheme == "file" && uri.path != null) {
-                    File(uri.path!!).delete()
+                    uri.path?.let { File(it).delete() }
                 } else if (uri.scheme == "content") {
                     context.contentResolver.delete(uri, null, null)
                 }

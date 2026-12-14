@@ -2,10 +2,19 @@ package com.vaultshot.app.domain.crop
 
 import kotlin.math.max
 import kotlin.math.min
+import kotlin.math.sqrt
 
-/**
- * Normalized crop rectangle with coordinates in [0f..1f] relative to the image size.
- */
+enum class CropAspectRatioPreset(
+    val label: String,
+    val aspectRatio: Float?
+) {
+    FREE("Free", null),
+    SQUARE_1_1("1:1", 1f),
+    PORTRAIT_4_5("4:5", 4f / 5f),
+    LANDSCAPE_16_9("16:9", 16f / 9f),
+    STORY_9_16("9:16", 9f / 16f)
+}
+
 data class CropRect(
     val left: Float,
     val top: Float,
@@ -24,6 +33,13 @@ data class CropRect(
         right = (right + padX).coerceIn(bounds.left, bounds.right),
         bottom = (bottom + padY).coerceIn(bounds.top, bounds.bottom)
     )
+
+    fun unionWith(other: CropRect): CropRect = CropRect(
+        left = min(left, other.left),
+        top = min(top, other.top),
+        right = max(right, other.right),
+        bottom = max(bottom, other.bottom)
+    ).clamped(FULL)
 
     fun clamped(bounds: CropRect = FULL): CropRect {
         val l = left.coerceIn(bounds.left, bounds.right)
@@ -49,6 +65,48 @@ data class CropRect(
             b = (t + minSize).coerceAtMost(bounds.bottom)
         }
         return CropRect(l, t, r, b).clamped(bounds)
+    }
+
+    fun fitAspectAround(
+        targetAspect: Float,
+        imageAspect: Float,
+        anchorX: Float = centerX,
+        anchorY: Float = centerY,
+        minSize: Float = MIN_CROP_FRACTION
+    ): CropRect {
+        if (targetAspect <= 0.01f || imageAspect <= 0.01f) return this
+        val normRatio = (targetAspect / imageAspect).coerceIn(0.05f, 20f)
+        val maxW: Float
+        val maxH: Float
+        if (normRatio >= 1f) {
+            maxW = 1f
+            maxH = (1f / normRatio).coerceIn(minSize, 1f)
+        } else {
+            maxH = 1f
+            maxW = normRatio.coerceIn(minSize, 1f)
+        }
+
+        val currentArea = area.coerceIn(minSize * minSize, 1f)
+        val targetScale = if (currentArea < 0.88f) {
+            sqrt(currentArea / (maxW * maxH)).coerceIn(0.35f, 1f)
+        } else {
+            1f
+        }
+
+        val finalW = (maxW * targetScale).coerceIn(minSize.coerceAtMost(maxW), maxW)
+        val finalH = (finalW / normRatio).coerceIn(minSize.coerceAtMost(maxH), maxH)
+
+        val clampedAnchorX = anchorX.coerceIn(0f, 1f)
+        val clampedAnchorY = anchorY.coerceIn(0f, 1f)
+        val newLeft = (clampedAnchorX - finalW * 0.5f).coerceIn(0f, (1f - finalW).coerceAtLeast(0f))
+        val newTop = (clampedAnchorY - finalH * 0.5f).coerceIn(0f, (1f - finalH).coerceAtLeast(0f))
+
+        return CropRect(
+            left = newLeft,
+            top = newTop,
+            right = (newLeft + finalW).coerceAtMost(1f),
+            bottom = (newTop + finalH).coerceAtMost(1f)
+        )
     }
 
     fun intersectionArea(other: CropRect): Float {

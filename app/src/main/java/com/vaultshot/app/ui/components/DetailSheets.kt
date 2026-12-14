@@ -103,10 +103,6 @@ enum class DetailSheetMode {
     ASK_AI
 }
 
-/**
- * Non-blocking half-height Info drawer (~52% max height) so the user can still see
- * the photo/video clearly at the top while reading summary, timer, OCR text, and tags.
- */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun DetailInfoSheet(
@@ -903,10 +899,6 @@ fun DetailInfoSheet(
     }
 }
 
-/**
- * Focused half-height "Ask This Image" modal sheet (~52% max height), keeping the top portion
- * of the photo visible above while letting the user tap quick prompts or type a question.
- */
 @Composable
 fun DetailAskAiSheet(
     itemId: Long,

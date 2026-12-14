@@ -206,12 +206,6 @@ class ShareLinkManager(
             ResolvedShareBackend.LITTERBOX
         )
 
-        /**
-         * Smart Auto routing in exact priority order:
-         * 1. Sensitive item flagged by [SensitivityDetector] -> `send.vis.ee`
-         * 2. Standard shares up to 100 MB -> `gofile.io`
-         * 3. Large files (> 100 MB up to 1 GB) -> `litterbox.catbox.moe`
-         */
         fun resolveBackend(
             mode: SharingMode,
             sensitivity: SelectionSensitivityResult,
@@ -235,13 +229,6 @@ class ShareLinkManager(
             }
         }
 
-        /**
-         * Returns the ordered candidate backends for an upload.
-         * - Sensitive items on Auto NEVER fall back to an unencrypted host.
-         * - Explicit (non-Auto) modes only attempt the explicitly chosen host.
-         * - Non-sensitive Auto uploads start at `gofile.io` and fall back to
-         *   `litterbox.catbox.moe` (or start at `litterbox.catbox.moe` > 100 MB).
-         */
         fun buildCandidateBackends(
             mode: SharingMode,
             sensitivity: SelectionSensitivityResult,
@@ -277,14 +264,6 @@ class ShareLinkManager(
             }
         }
 
-        /**
-         * Formats live helper text shown directly below the Sharing Mode dropdown when Auto is selected.
-         * Examples:
-         * - "Sensitive info detected → Private Encrypted"
-         * - "7-day expiry → Extended Link"
-         * - "Photo (3.2 MB) → Extended Link"
-         * - "Large video (180 MB) → Large Files"
-         */
         fun buildAutoStatusText(
             sensitivity: SelectionSensitivityResult,
             totalBytes: Long,

@@ -1,18 +1,29 @@
 package com.vaultshot.app.domain.studio
 
+import kotlin.math.PI
 import kotlin.math.abs
+import kotlin.math.cos
+import kotlin.math.max
+import kotlin.math.sin
 
 enum class StudioToolTab(val label: String) {
     TUNE("Tune"),
+    RETOUCH("Retouch"),
     GEOMETRY("Geometry"),
     FILTERS("Filters"),
     MARKUP("Markup"),
     BG_REMOVE("Cutout")
 }
 
+enum class RetouchToolMode(val label: String) {
+    SPOT_HEAL("Blemish Heal"),
+    SKIN_SMOOTH("Skin Smooth")
+}
+
 enum class TuneParam(val label: String, val min: Float = -1f, val max: Float = 1f) {
     EXPOSURE("Exposure", -1f, 1f),
     CONTRAST("Contrast", -1f, 1f),
+    CLARITY("Clarity", -1f, 1f),
     HIGHLIGHTS("Highlights", -1f, 1f),
     SHADOWS("Shadows", -1f, 1f),
     SATURATION("Saturation", -1f, 1f),
@@ -26,6 +37,7 @@ enum class TuneParam(val label: String, val min: Float = -1f, val max: Float = 1
 data class TuneAdjustments(
     val exposure: Float = 0f,
     val contrast: Float = 0f,
+    val clarity: Float = 0f,
     val highlights: Float = 0f,
     val shadows: Float = 0f,
     val saturation: Float = 0f,
@@ -38,6 +50,7 @@ data class TuneAdjustments(
     val isIdentity: Boolean
         get() = abs(exposure) < 0.005f &&
             abs(contrast) < 0.005f &&
+            abs(clarity) < 0.005f &&
             abs(highlights) < 0.005f &&
             abs(shadows) < 0.005f &&
             abs(saturation) < 0.005f &&
@@ -49,6 +62,7 @@ data class TuneAdjustments(
 
     val needsPixelPass: Boolean
         get() = abs(contrast) > 0.01f ||
+            abs(clarity) > 0.01f ||
             abs(highlights) > 0.01f ||
             abs(shadows) > 0.01f ||
             abs(vibrance) > 0.01f ||
@@ -57,6 +71,7 @@ data class TuneAdjustments(
     fun getValue(param: TuneParam): Float = when (param) {
         TuneParam.EXPOSURE -> exposure
         TuneParam.CONTRAST -> contrast
+        TuneParam.CLARITY -> clarity
         TuneParam.HIGHLIGHTS -> highlights
         TuneParam.SHADOWS -> shadows
         TuneParam.SATURATION -> saturation
@@ -72,6 +87,7 @@ data class TuneAdjustments(
         return when (param) {
             TuneParam.EXPOSURE -> copy(exposure = clamped)
             TuneParam.CONTRAST -> copy(contrast = clamped)
+            TuneParam.CLARITY -> copy(clarity = clamped)
             TuneParam.HIGHLIGHTS -> copy(highlights = clamped)
             TuneParam.SHADOWS -> copy(shadows = clamped)
             TuneParam.SATURATION -> copy(saturation = clamped)
@@ -138,6 +154,56 @@ data class GeometryState(
             rotation90Steps = ((rotation90Steps % 4) + 4) % 4
         )
     }
+
+    fun mapPreviewNormToBaseNorm(u: Float, v: Float, baseWidth: Int, baseHeight: Int): NormPoint {
+        if (isIdentity) {
+            return NormPoint(u.coerceIn(0f, 1f), v.coerceIn(0f, 1f))
+        }
+        val geo = normalizedCrop()
+        var x = if (geo.isCropped) {
+            geo.cropLeft + u * (geo.cropRight - geo.cropLeft)
+        } else {
+            u
+        }
+        var y = if (geo.isCropped) {
+            geo.cropTop + v * (geo.cropBottom - geo.cropTop)
+        } else {
+            v
+        }
+
+        val w = (if (geo.rotation90Steps % 2 == 1) baseHeight else baseWidth).coerceAtLeast(1).toFloat()
+        val h = (if (geo.rotation90Steps % 2 == 1) baseWidth else baseHeight).coerceAtLeast(1).toFloat()
+
+        if (abs(geo.straightenDegrees) >= 0.05f) {
+            val radAbs = abs(geo.straightenDegrees) * PI / 180.0
+            val sinA = sin(radAbs)
+            val cosA = cos(radAbs)
+            val scaleW = (w * cosA + h * sinA) / w
+            val scaleH = (h * cosA + w * sinA) / h
+            val zoomScale = max(scaleW, scaleH).toFloat().coerceAtLeast(1f)
+
+            val dx = ((x - 0.5f) * w) / zoomScale
+            val dy = ((y - 0.5f) * h) / zoomScale
+            val invRad = -geo.straightenDegrees * PI / 180.0
+            val c = cos(invRad).toFloat()
+            val s = sin(invRad).toFloat()
+            val rx = dx * c - dy * s
+            val ry = dx * s + dy * c
+            x = 0.5f + rx / w
+            y = 0.5f + ry / h
+        }
+
+        val rotPair = when (geo.rotation90Steps) {
+            1 -> y to (1f - x)
+            2 -> (1f - x) to (1f - y)
+            3 -> (1f - y) to x
+            else -> x to y
+        }
+        x = if (geo.flipHorizontal) 1f - rotPair.first else rotPair.first
+        y = if (geo.flipVertical) 1f - rotPair.second else rotPair.second
+
+        return NormPoint(x.coerceIn(0f, 1f), y.coerceIn(0f, 1f))
+    }
 }
 
 data class NormPoint(val x: Float, val y: Float)
@@ -189,9 +255,6 @@ data class BgRemovalState(
         get() = mode == BgReplacementMode.TRANSPARENT
 }
 
-/**
- * Immutable non-destructive edit state snapshot for instant Undo / Redo.
- */
 data class StudioEditSnapshot(
     val baseRevisionId: Int = 0,
     val tune: TuneAdjustments = TuneAdjustments(),

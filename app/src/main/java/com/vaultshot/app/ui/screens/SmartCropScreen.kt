@@ -36,10 +36,12 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.rounded.AspectRatio
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.Crop
 import androidx.compose.material.icons.rounded.CropFree
+import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Save
 import androidx.compose.material.icons.rounded.SaveAlt
 import androidx.compose.material.icons.rounded.Share
@@ -81,6 +83,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.vaultshot.app.domain.crop.CropAspectRatioPreset
 import com.vaultshot.app.domain.crop.CropRect
 import com.vaultshot.app.ui.viewmodel.SmartCropViewModel
 import kotlin.math.abs
@@ -143,6 +146,7 @@ fun SmartCropScreen(
 
     val displayRect = draggingRect ?: CropRect(animLeft, animTop, animRight, animBottom)
     val latestCropRect by rememberUpdatedState(uiState.cropRect)
+    val latestAspectPreset by rememberUpdatedState(uiState.selectedAspectPreset)
 
     fun launchShareSheet(uri: Uri) {
         val shareIntent = Intent(Intent.ACTION_SEND).apply {
@@ -161,7 +165,7 @@ fun SmartCropScreen(
             .background(Color(0xFF06090F))
     ) {
         Column(modifier = Modifier.fillMaxSize()) {
-            // Top bar: Back, Title, Engine Badge, Copy & Share quick icons
+            // Top bar: Back, Title, Engine Badge, Re-analyze, Copy & Share
             Surface(
                 color = MaterialTheme.colorScheme.surfaceContainerLow,
                 border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
@@ -170,7 +174,7 @@ fun SmartCropScreen(
                     modifier = Modifier
                         .fillMaxWidth()
                         .statusBarsPadding()
-                        .padding(horizontal = 8.dp, vertical = 6.dp),
+                        .padding(horizontal = 6.dp, vertical = 6.dp),
                     verticalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
                     Row(
@@ -201,7 +205,7 @@ fun SmartCropScreen(
                             )
                             Spacer(modifier = Modifier.width(6.dp))
                             Text(
-                                text = "AI Smart Crop",
+                                text = "Smart Crop",
                                 style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
                                 color = MaterialTheme.colorScheme.onSurface,
                                 maxLines = 1,
@@ -211,7 +215,7 @@ fun SmartCropScreen(
 
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(2.dp)
+                            horizontalArrangement = Arrangement.spacedBy(0.dp)
                         ) {
                             Surface(
                                 shape = RoundedCornerShape(999.dp),
@@ -248,6 +252,18 @@ fun SmartCropScreen(
                             }
 
                             IconButton(
+                                onClick = { viewModel.reanalyze() },
+                                enabled = !uiState.isLoading && !uiState.isAnalyzing && !uiState.isExporting && uiState.sourceBitmap != null,
+                                modifier = Modifier.testTag("smart_crop_reanalyze_button")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Refresh,
+                                    contentDescription = "Re-analyze Smart Crop",
+                                    tint = MaterialTheme.colorScheme.onSurface
+                                )
+                            }
+
+                            IconButton(
                                 onClick = { viewModel.copyCropped() },
                                 enabled = !uiState.isLoading && !uiState.isExporting && uiState.sourceBitmap != null,
                                 modifier = Modifier.testTag("smart_crop_copy_button")
@@ -275,12 +291,12 @@ fun SmartCropScreen(
                 }
             }
 
-            // Interactive Crop Canvas with Corner + Edge Handles
+            // Interactive Crop Canvas with generous inset so edge handles never clash with Android back-swipe
             BoxWithConstraints(
                 modifier = Modifier
                     .weight(1f)
                     .fillMaxWidth()
-                    .padding(horizontal = 14.dp, vertical = 14.dp),
+                    .padding(horizontal = 22.dp, vertical = 14.dp),
                 contentAlignment = Alignment.Center
             ) {
                 val bitmap = uiState.sourceBitmap
@@ -321,9 +337,10 @@ fun SmartCropScreen(
                         val imgHeight = bitmap.height * scale
                         val imgLeft = (containerW - imgWidth) * 0.5f
                         val imgTop = (containerH - imgHeight) * 0.5f
+                        val imageAspect = bitmap.width.toFloat() / bitmap.height.coerceAtLeast(1).toFloat()
 
-                        val cornerHitRadiusPx = with(density) { 30.dp.toPx() }
-                        val edgeHitRadiusPx = with(density) { 26.dp.toPx() }
+                        val cornerHitRadiusPx = with(density) { 34.dp.toPx() }
+                        val edgeHitRadiusPx = with(density) { 28.dp.toPx() }
                         val primaryColor = MaterialTheme.colorScheme.primary
 
                         Box(
@@ -377,49 +394,62 @@ fun SmartCropScreen(
                                             }
                                             val nx = toNormX(change.position.x)
                                             val ny = toNormY(change.position.y)
+                                            val lockedAspect = latestAspectPreset.aspectRatio
 
-                                            working = when (hitHandle) {
-                                                CropDragHandle.TOP_LEFT -> working.copy(
-                                                    left = nx.coerceIn(0f, working.right - minGap),
-                                                    top = ny.coerceIn(0f, working.bottom - minGap)
+                                            working = if (lockedAspect != null && hitHandle != CropDragHandle.MOVE_BOX) {
+                                                resizeWithLockedAspect(
+                                                    initial = initialBox,
+                                                    handle = hitHandle,
+                                                    nx = nx,
+                                                    ny = ny,
+                                                    targetAspect = lockedAspect,
+                                                    imageAspect = imageAspect,
+                                                    minGap = minGap
                                                 )
-                                                CropDragHandle.TOP_RIGHT -> working.copy(
-                                                    right = nx.coerceIn(working.left + minGap, 1f),
-                                                    top = ny.coerceIn(0f, working.bottom - minGap)
-                                                )
-                                                CropDragHandle.BOTTOM_LEFT -> working.copy(
-                                                    left = nx.coerceIn(0f, working.right - minGap),
-                                                    bottom = ny.coerceIn(working.top + minGap, 1f)
-                                                )
-                                                CropDragHandle.BOTTOM_RIGHT -> working.copy(
-                                                    right = nx.coerceIn(working.left + minGap, 1f),
-                                                    bottom = ny.coerceIn(working.top + minGap, 1f)
-                                                )
-                                                CropDragHandle.TOP_EDGE -> working.copy(
-                                                    top = ny.coerceIn(0f, working.bottom - minGap)
-                                                )
-                                                CropDragHandle.BOTTOM_EDGE -> working.copy(
-                                                    bottom = ny.coerceIn(working.top + minGap, 1f)
-                                                )
-                                                CropDragHandle.LEFT_EDGE -> working.copy(
-                                                    left = nx.coerceIn(0f, working.right - minGap)
-                                                )
-                                                CropDragHandle.RIGHT_EDGE -> working.copy(
-                                                    right = nx.coerceIn(working.left + minGap, 1f)
-                                                )
-                                                CropDragHandle.MOVE_BOX -> {
-                                                    val w = initialBox.width
-                                                    val h = initialBox.height
-                                                    val dx = nx - startNormX
-                                                    val dy = ny - startNormY
-                                                    val newLeft = (initialBox.left + dx).coerceIn(0f, (1f - w).coerceAtLeast(0f))
-                                                    val newTop = (initialBox.top + dy).coerceIn(0f, (1f - h).coerceAtLeast(0f))
-                                                    CropRect(
-                                                        left = newLeft,
-                                                        top = newTop,
-                                                        right = (newLeft + w).coerceAtMost(1f),
-                                                        bottom = (newTop + h).coerceAtMost(1f)
+                                            } else {
+                                                when (hitHandle) {
+                                                    CropDragHandle.TOP_LEFT -> working.copy(
+                                                        left = nx.coerceIn(0f, working.right - minGap),
+                                                        top = ny.coerceIn(0f, working.bottom - minGap)
                                                     )
+                                                    CropDragHandle.TOP_RIGHT -> working.copy(
+                                                        right = nx.coerceIn(working.left + minGap, 1f),
+                                                        top = ny.coerceIn(0f, working.bottom - minGap)
+                                                    )
+                                                    CropDragHandle.BOTTOM_LEFT -> working.copy(
+                                                        left = nx.coerceIn(0f, working.right - minGap),
+                                                        bottom = ny.coerceIn(working.top + minGap, 1f)
+                                                    )
+                                                    CropDragHandle.BOTTOM_RIGHT -> working.copy(
+                                                        right = nx.coerceIn(working.left + minGap, 1f),
+                                                        bottom = ny.coerceIn(working.top + minGap, 1f)
+                                                    )
+                                                    CropDragHandle.TOP_EDGE -> working.copy(
+                                                        top = ny.coerceIn(0f, working.bottom - minGap)
+                                                    )
+                                                    CropDragHandle.BOTTOM_EDGE -> working.copy(
+                                                        bottom = ny.coerceIn(working.top + minGap, 1f)
+                                                    )
+                                                    CropDragHandle.LEFT_EDGE -> working.copy(
+                                                        left = nx.coerceIn(0f, working.right - minGap)
+                                                    )
+                                                    CropDragHandle.RIGHT_EDGE -> working.copy(
+                                                        right = nx.coerceIn(working.left + minGap, 1f)
+                                                    )
+                                                    CropDragHandle.MOVE_BOX -> {
+                                                        val w = initialBox.width
+                                                        val h = initialBox.height
+                                                        val dx = nx - startNormX
+                                                        val dy = ny - startNormY
+                                                        val newLeft = (initialBox.left + dx).coerceIn(0f, (1f - w).coerceAtLeast(0f))
+                                                        val newTop = (initialBox.top + dy).coerceIn(0f, (1f - h).coerceAtLeast(0f))
+                                                        CropRect(
+                                                            left = newLeft,
+                                                            top = newTop,
+                                                            right = (newLeft + w).coerceAtMost(1f),
+                                                            bottom = (newTop + h).coerceAtMost(1f)
+                                                        )
+                                                    }
                                                 }
                                             }
                                             draggingRect = working
@@ -570,7 +600,7 @@ fun SmartCropScreen(
                 }
             }
 
-            // Bottom Panel: Crop Option Chips + Reset/Free + Size Info + Save Copy / Overwrite
+            // Bottom Panel: AI Crop Chips + Aspect Ratio Chips + Dimensions + Save Copy / Overwrite
             Surface(
                 color = MaterialTheme.colorScheme.surfaceContainerLow,
                 border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
@@ -579,10 +609,10 @@ fun SmartCropScreen(
                     modifier = Modifier
                         .fillMaxWidth()
                         .navigationBarsPadding()
-                        .padding(horizontal = 14.dp, vertical = 12.dp),
-                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                        .padding(horizontal = 14.dp, vertical = 10.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    // AI Crop Option Chips + Reset / Free Chip
+                    // Row 1: AI Crop Option Chips + Reset / Free
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -610,6 +640,63 @@ fun SmartCropScreen(
                             onClick = { viewModel.resetToFreeCrop() },
                             testTag = "smart_crop_reset_free_chip"
                         )
+                    }
+
+                    // Row 2: Aspect Ratio Presets (Free, 1:1, 4:5, 16:9, 9:16)
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState())
+                            .testTag("smart_crop_aspect_row"),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.AspectRatio,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.size(15.dp)
+                        )
+                        CropAspectRatioPreset.entries.forEach { preset ->
+                            val selected = uiState.selectedAspectPreset == preset
+                            Surface(
+                                onClick = { viewModel.selectAspectPreset(preset) },
+                                shape = RoundedCornerShape(8.dp),
+                                color = if (selected) {
+                                    MaterialTheme.colorScheme.secondaryContainer
+                                } else {
+                                    MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.65f)
+                                },
+                                border = BorderStroke(
+                                    1.dp,
+                                    if (selected) {
+                                        MaterialTheme.colorScheme.primary.copy(alpha = 0.65f)
+                                    } else {
+                                        MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f)
+                                    }
+                                ),
+                                modifier = Modifier
+                                    .height(28.dp)
+                                    .testTag("smart_crop_aspect_${preset.name.lowercase()}")
+                            ) {
+                                Box(
+                                    contentAlignment = Alignment.Center,
+                                    modifier = Modifier.padding(horizontal = 10.dp)
+                                ) {
+                                    Text(
+                                        text = preset.label,
+                                        style = MaterialTheme.typography.labelSmall.copy(
+                                            fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium
+                                        ),
+                                        color = if (selected) {
+                                            MaterialTheme.colorScheme.onSecondaryContainer
+                                        } else {
+                                            MaterialTheme.colorScheme.onSurfaceVariant
+                                        }
+                                    )
+                                }
+                            }
+                        }
                     }
 
                     val cropSizeText = uiState.sourceBitmap?.let { bmp ->
@@ -724,9 +811,80 @@ fun SmartCropScreen(
             modifier = Modifier
                 .align(Alignment.BottomCenter)
                 .navigationBarsPadding()
-                .padding(bottom = 148.dp, start = 16.dp, end = 16.dp)
+                .padding(bottom = 178.dp, start = 16.dp, end = 16.dp)
         )
     }
+}
+
+private fun resizeWithLockedAspect(
+    initial: CropRect,
+    handle: CropDragHandle,
+    nx: Float,
+    ny: Float,
+    targetAspect: Float,
+    imageAspect: Float,
+    minGap: Float
+): CropRect {
+    val normRatio = (targetAspect / imageAspect.coerceAtLeast(0.05f)).coerceIn(0.05f, 20f)
+    val anchorX = when (handle) {
+        CropDragHandle.TOP_LEFT, CropDragHandle.BOTTOM_LEFT, CropDragHandle.LEFT_EDGE -> initial.right
+        CropDragHandle.TOP_RIGHT, CropDragHandle.BOTTOM_RIGHT, CropDragHandle.RIGHT_EDGE -> initial.left
+        else -> initial.centerX
+    }
+    val anchorY = when (handle) {
+        CropDragHandle.TOP_LEFT, CropDragHandle.TOP_RIGHT, CropDragHandle.TOP_EDGE -> initial.bottom
+        CropDragHandle.BOTTOM_LEFT, CropDragHandle.BOTTOM_RIGHT, CropDragHandle.BOTTOM_EDGE -> initial.top
+        else -> initial.centerY
+    }
+
+    val rawW = when (handle) {
+        CropDragHandle.TOP_LEFT, CropDragHandle.BOTTOM_LEFT, CropDragHandle.LEFT_EDGE -> (anchorX - nx).coerceAtLeast(minGap)
+        CropDragHandle.TOP_RIGHT, CropDragHandle.BOTTOM_RIGHT, CropDragHandle.RIGHT_EDGE -> (nx - anchorX).coerceAtLeast(minGap)
+        CropDragHandle.TOP_EDGE -> ((anchorY - ny).coerceAtLeast(minGap)) * normRatio
+        CropDragHandle.BOTTOM_EDGE -> ((ny - anchorY).coerceAtLeast(minGap)) * normRatio
+        else -> initial.width
+    }
+
+    val maxAvailW = when (handle) {
+        CropDragHandle.TOP_LEFT, CropDragHandle.BOTTOM_LEFT, CropDragHandle.LEFT_EDGE -> anchorX
+        CropDragHandle.TOP_RIGHT, CropDragHandle.BOTTOM_RIGHT, CropDragHandle.RIGHT_EDGE -> 1f - anchorX
+        else -> 1f
+    }.coerceAtLeast(minGap)
+
+    val maxAvailH = when (handle) {
+        CropDragHandle.TOP_LEFT, CropDragHandle.TOP_RIGHT, CropDragHandle.TOP_EDGE -> anchorY
+        CropDragHandle.BOTTOM_LEFT, CropDragHandle.BOTTOM_RIGHT, CropDragHandle.BOTTOM_EDGE -> 1f - anchorY
+        else -> 1f
+    }.coerceAtLeast(minGap)
+
+    var w = rawW.coerceIn(minGap, maxAvailW)
+    var h = w / normRatio
+    if (h > maxAvailH) {
+        h = maxAvailH
+        w = (h * normRatio).coerceIn(minGap, maxAvailW)
+    }
+    if (h < minGap) {
+        h = minGap.coerceAtMost(maxAvailH)
+        w = (h * normRatio).coerceIn(minGap.coerceAtMost(maxAvailW), maxAvailW)
+    }
+
+    val newLeft = when (handle) {
+        CropDragHandle.TOP_LEFT, CropDragHandle.BOTTOM_LEFT, CropDragHandle.LEFT_EDGE -> (anchorX - w).coerceAtLeast(0f)
+        CropDragHandle.TOP_RIGHT, CropDragHandle.BOTTOM_RIGHT, CropDragHandle.RIGHT_EDGE -> anchorX
+        else -> (anchorX - w * 0.5f).coerceIn(0f, (1f - w).coerceAtLeast(0f))
+    }
+    val newTop = when (handle) {
+        CropDragHandle.TOP_LEFT, CropDragHandle.TOP_RIGHT, CropDragHandle.TOP_EDGE -> (anchorY - h).coerceAtLeast(0f)
+        CropDragHandle.BOTTOM_LEFT, CropDragHandle.BOTTOM_RIGHT, CropDragHandle.BOTTOM_EDGE -> anchorY
+        else -> (anchorY - h * 0.5f).coerceIn(0f, (1f - h).coerceAtLeast(0f))
+    }
+
+    return CropRect(
+        left = newLeft,
+        top = newTop,
+        right = (newLeft + w).coerceAtMost(1f),
+        bottom = (newTop + h).coerceAtMost(1f)
+    )
 }
 
 @Composable
@@ -798,7 +956,6 @@ private fun hitTestCropHandle(
     cornerHitPx: Float,
     edgeHitPx: Float
 ): CropDragHandle? {
-    // 1. Corners first
     val corners = listOf(
         CropDragHandle.TOP_LEFT to Offset(cLeft, cTop),
         CropDragHandle.TOP_RIGHT to Offset(cRight, cTop),
@@ -810,7 +967,6 @@ private fun hitTestCropHandle(
         return nearestCorner.first
     }
 
-    // 2. Edges along each segment
     val withinX = pos.x in (cLeft - edgeHitPx)..(cRight + edgeHitPx)
     val withinY = pos.y in (cTop - edgeHitPx)..(cBottom + edgeHitPx)
     val edgeDistances = buildList {
@@ -828,7 +984,6 @@ private fun hitTestCropHandle(
         return nearestEdge.first
     }
 
-    // 3. Inside crop box -> move whole box
     if (pos.x in cLeft..cRight && pos.y in cTop..cBottom) {
         return CropDragHandle.MOVE_BOX
     }

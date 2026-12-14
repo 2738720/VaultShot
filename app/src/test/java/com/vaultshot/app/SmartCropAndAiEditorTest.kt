@@ -169,6 +169,70 @@ class SmartCropAndAiEditorTest {
     }
 
     @Test
+    fun `detectLetterboxAndSystemBarsFromPixels trims black cinema bars while keeping inner content`() {
+        val w = 100
+        val h = 100
+        val black = 0xFF050505.toInt()
+        val pixels = IntArray(w * h) { black }
+        for (y in 18 until 82) {
+            for (x in 0 until w) {
+                val r = (x * 2 + y) and 0xFF
+                val g = (x + y * 3) and 0xFF
+                val b = (x * 3) and 0xFF
+                pixels[y * w + x] = (0xFF shl 24) or (r shl 16) or (g shl 8) or b
+            }
+        }
+
+        val trimmed = SmartCropEngine.detectLetterboxAndSystemBarsFromPixels(pixels, w, h)
+        assertNotNull(trimmed)
+        assertEquals(0.0f, trimmed!!.left, 0.02f)
+        assertEquals(1.0f, trimmed.right, 0.02f)
+        assertEquals(0.18f, trimmed.top, 0.03f)
+        assertEquals(0.82f, trimmed.bottom, 0.03f)
+    }
+
+    @Test
+    fun `computeSaliencyCropFromPixels locates high-contrast focal region inside plain background`() {
+        val w = 96
+        val h = 96
+        val bg = (0xFF shl 24) or (220 shl 16) or (225 shl 8) or 230
+        val pixels = IntArray(w * h) { bg }
+        for (y in 28 until 68) {
+            for (x in 30 until 66) {
+                val checker = if (((x + y) and 1) == 0) 20 else 235
+                pixels[y * w + x] = (0xFF shl 24) or (checker shl 16) or (40 shl 8) or 180
+            }
+        }
+
+        val saliency = SmartCropEngine.computeSaliencyCropFromPixels(pixels, w, h)
+        assertNotNull(saliency)
+        assertTrue(saliency!!.centerX in 0.35f..0.65f)
+        assertTrue(saliency.centerY in 0.35f..0.65f)
+        assertTrue(saliency.area < 0.85f)
+    }
+
+    @Test
+    fun `applyFaceAndTextGuardrails expands slightly clipped Vision AI edge to protect detected face`() {
+        val visionCrop = CropRect(0.20f, 0.25f, 0.80f, 0.90f)
+        val detectedFace = CropRect(0.35f, 0.22f, 0.65f, 0.52f)
+        val guarded = SmartCropEngine.applyFaceAndTextGuardrails(
+            cropRect = visionCrop,
+            faceUnion = detectedFace,
+            textUnion = null
+        )
+        assertTrue("Expected top edge to expand upward to protect face headroom", guarded.top < visionCrop.top)
+    }
+
+    @Test
+    fun `fitAspectAround centers aspect ratio preset around subject anchor`() {
+        val base = CropRect(0.10f, 0.10f, 0.50f, 0.50f)
+        val square = base.fitAspectAround(targetAspect = 1f, imageAspect = 1f)
+        assertEquals(square.width, square.height, 0.001f)
+        assertEquals(0.30f, square.centerX, 0.02f)
+        assertEquals(0.30f, square.centerY, 0.02f)
+    }
+
+    @Test
     fun `mergeVisionAndSubjectOptions appends distinct Subject after Best Crop and skips near-duplicates`() {
         val visionBest = SmartCropOption(
             id = "ai_0",
@@ -278,5 +342,36 @@ class SmartCropAndAiEditorTest {
         assertEquals(0f, monoResult.warmth, 0.001f)
         assertEquals(0f, monoResult.tint, 0.001f)
         assertEquals(1.0f, monoResult.saturation, 0.001f)
+    }
+
+    @Test
+    fun `healSpotInPlace removes focal red blemish while leaving outer skin untouched`() {
+        val w = 64
+        val h = 64
+        val skinPx = (0xFF shl 24) or (215 shl 16) or (165 shl 8) or 140
+        val blemishPx = (0xFF shl 24) or (210 shl 16) or (75 shl 8) or 70
+        val pixels = IntArray(w * h) { skinPx }
+
+        for (dy in -3..3) {
+            for (dx in -3..3) {
+                if (dx * dx + dy * dy <= 9) {
+                    pixels[(32 + dy) * w + (32 + dx)] = blemishPx
+                }
+            }
+        }
+
+        com.vaultshot.app.domain.studio.PhotoRetouchEngine.healSpotInPlace(
+            pixels = pixels,
+            w = w,
+            h = h,
+            cx = 32,
+            cy = 32,
+            radiusPx = 6
+        )
+
+        val healedCenter = pixels[32 * w + 32]
+        val healedGreen = (healedCenter shr 8) and 0xFF
+        assertTrue("Expected blemish green channel to recover toward skin tone (was $healedGreen)", healedGreen > 140)
+        assertEquals("Outer untouched pixel must remain identical", skinPx, pixels[4 * w + 4])
     }
 }

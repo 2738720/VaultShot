@@ -105,10 +105,6 @@ private enum class PeopleSheetFilter {
     HIDDEN
 }
 
-/**
- * Circular cropped thumbnail for a detected person or pet cluster, using [FaceBoxCropTransformation]
- * so the face or pet stays centered and framed cleanly.
- */
 @Composable
 fun PersonClusterAvatar(
     clusterWithCover: PersonClusterWithCover,
@@ -220,10 +216,6 @@ fun PersonClusterAvatar(
     }
 }
 
-/**
- * Compact horizontal circular avatar strip displayed right under the filter chips in the Vault
- * tab, showing the top named/largest detected People & Pets with a "See all" button.
- */
 @Composable
 fun PeoplePetsHorizontalStrip(
     clusters: List<PersonClusterWithCover>,
@@ -504,10 +496,6 @@ private fun PersonAvatarTile(
     }
 }
 
-/**
- * Dedicated Material 3 bottom sheet accessible from the top "People & Pets" filter chip (and
- * "See all" in the avatar strip), showing all detected people and pets in a circular avatar grid.
- */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun PeoplePetsBottomSheet(
@@ -1225,10 +1213,6 @@ private fun PeoplePetsEmptyState(
     }
 }
 
-/**
- * Horizontal row of removable Material 3 [InputChip]s displayed directly beneath the search bar
- * whenever the active search query matches one or more named People or Pets.
- */
 @Composable
 fun MatchedPeopleSearchChipsRow(
     matchedPeople: List<PersonClusterWithCover>,
@@ -1331,10 +1315,6 @@ fun MatchedPeopleSearchChipsRow(
     }
 }
 
-/**
- * Quick-tap row of named People & Pets shown inside the expanded search bar so users can
- * combine 1 or more names with a single tap.
- */
 @Composable
 fun SearchPeopleSuggestionsRow(
     namedClusters: List<PersonClusterWithCover>,

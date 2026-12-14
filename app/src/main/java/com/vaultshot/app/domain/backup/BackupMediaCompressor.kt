@@ -49,10 +49,6 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
 
-/**
- * Result of preparing a media item for cloud upload.
- * Always invoke [cleanup] in a `finally` block immediately after the upload completes.
- */
 data class PreparedBackupUpload(
     val file: File,
     val mimeType: String,
@@ -61,20 +57,6 @@ data class PreparedBackupUpload(
     val cleanup: () -> Unit
 )
 
-/**
- * Prepares media files for cloud backup according to the selected [CloudBackupQuality].
- *
- * - [CloudBackupQuality.ORIGINAL]: uploads the untouched original file (only copying `content://`
- *   streams to a temporary cache file and deleting it in [PreparedBackupUpload.cleanup]).
- * - [CloudBackupQuality.STORAGE_SAVER]: compresses a temporary copy in cache without ever altering
- *   the original file on disk, then deletes the temp copy immediately after upload.
- *   - Photos: downscales only if > 16 MP (or > 4000px long edge) and re-encodes at 82% quality
- *     JPEG/WebP while preserving EXIF metadata (date taken, orientation, GPS). Falls back to
- *     original if the compressed copy is not smaller.
- *   - Videos: transcodes via Media3 Transformer to H.265/HEVC (with H.264 fallback) + AAC audio,
- *     capping resolution at 1080p for 4K/high-res videos. Falls back to original if transcoding
- *     fails or isn't smaller.
- */
 @OptIn(UnstableApi::class)
 class BackupMediaCompressor(
     private val context: Context
@@ -188,10 +170,6 @@ class BackupMediaCompressor(
         }
     }
 
-    /**
-     * Returns candidate remote paths to check with [CloudBackupProvider.exists] prior to upload,
-     * covering both the original filename and potential Storage Saver re-encoded filenames.
-     */
     fun candidateRemoteFileNames(
         entity: ScreenshotEntity,
         quality: CloudBackupQuality
@@ -224,7 +202,7 @@ class BackupMediaCompressor(
         mimeType: String
     ): PreparedBackupUpload = withContext(Dispatchers.IO) {
         if (sourceUri.scheme.equals("file", ignoreCase = true) && !sourceUri.path.isNullOrBlank()) {
-            val localFile = File(sourceUri.path!!)
+            val localFile = File(requireNotNull(sourceUri.path))
             if (localFile.exists() && localFile.isFile && localFile.canRead()) {
                 return@withContext PreparedBackupUpload(
                     file = localFile,
@@ -574,7 +552,7 @@ class BackupMediaCompressor(
         val extractor = MediaExtractor()
         try {
             if (uri.scheme.equals("file", ignoreCase = true) && !uri.path.isNullOrBlank()) {
-                extractor.setDataSource(uri.path!!)
+                extractor.setDataSource(requireNotNull(uri.path))
             } else {
                 extractor.setDataSource(context, uri, null)
             }
@@ -728,7 +706,7 @@ class BackupMediaCompressor(
 
     private fun openStream(uri: Uri): InputStream? {
         return if (uri.scheme.equals("file", ignoreCase = true) && !uri.path.isNullOrBlank()) {
-            File(uri.path!!).inputStream()
+            File(requireNotNull(uri.path)).inputStream()
         } else {
             context.contentResolver.openInputStream(uri)
         }
@@ -809,10 +787,6 @@ class BackupMediaCompressor(
             ExifInterface.TAG_GPS_DATESTAMP
         )
 
-        /**
-         * Downscales only if the photo exceeds 16 MP OR 4000px on the long edge,
-         * capping both constraints cleanly while preserving aspect ratio.
-         */
         fun computePhotoTargetDimensions(width: Int, height: Int): Pair<Int, Int> {
             if (width <= 0 || height <= 0) return width to height
             val pixels = width.toLong() * height.toLong()

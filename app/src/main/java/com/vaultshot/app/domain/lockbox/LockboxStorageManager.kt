@@ -27,8 +27,8 @@ class LockboxStorageManager(private val context: Context) {
             .ifBlank { "locked_item_$itemId.jpg" }
         val destFile = File(lockboxDirectory(), "lock_${itemId}_$safeName")
 
-        val inputStream = if (uri.scheme == "file" && uri.path != null) {
-            FileInputStream(File(uri.path!!))
+        val inputStream = val filePath = uri.path; if (uri.scheme == "file" && filePath != null) {
+            FileInputStream(File(filePath))
         } else {
             context.contentResolver.openInputStream(uri)
         } ?: throw IllegalStateException("Unable to read original media file")
@@ -59,8 +59,8 @@ class LockboxStorageManager(private val context: Context) {
     suspend fun deletePublicCopyLegacy(contentUri: String): Boolean = withContext(Dispatchers.IO) {
         val uri = Uri.parse(contentUri)
         runCatching {
-            if (uri.scheme == "file" && uri.path != null) {
-                File(uri.path!!).delete()
+            val filePath = uri.path; if (uri.scheme == "file" && filePath != null) {
+                File(uri.path ?: return@runCatching false).delete()
             } else {
                 context.contentResolver.delete(uri, null, null) > 0
             }

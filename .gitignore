@@ -22,3 +22,6 @@ debug.keystore
 apk-export/
 app/src/main/assets/mobilenet_v3_small.tflite
 app/src/main/assets/mobilenet_v3_small.tflite.tmp
+*.zip
+debug.keystore.base64
+my-upload-key.jks

@@ -57,10 +57,6 @@ object TranslateLanguageCatalog {
                 .ifBlank { mlKitCode.uppercase(Locale.ENGLISH) }
     }
 
-    /**
-     * Resolves the device's default system language into a valid ML Kit [TranslateLanguage] code,
-     * falling back to English if the system language isn't supported by ML Kit Translate.
-     */
     fun resolveSystemTargetLanguage(): String {
         val defaultLocale = Locale.getDefault()
         val byTag = TranslateLanguage.fromLanguageTag(defaultLocale.toLanguageTag())
@@ -70,10 +66,6 @@ object TranslateLanguageCatalog {
         return TranslateLanguage.ENGLISH
     }
 
-    /**
-     * Maps an ML Kit LanguageIdentification BCP-47 tag (e.g., "fr", "zh-Latn", "pt")
-     * to a supported [TranslateLanguage] code, or null if unsupported/undetermined.
-     */
     fun mapIdentifiedTagToTranslateCode(tag: String?): String? {
         if (tag.isNullOrBlank() || tag.equals("und", ignoreCase = true)) return null
         TranslateLanguage.fromLanguageTag(tag)?.let { return it }

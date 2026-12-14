@@ -10,6 +10,7 @@ import androidx.lifecycle.viewModelScope
 import coil.imageLoader
 import com.vaultshot.app.data.local.ScreenshotEntity
 import com.vaultshot.app.data.repository.ScreenshotRepository
+import com.vaultshot.app.domain.crop.CropAspectRatioPreset
 import com.vaultshot.app.domain.crop.CropRect
 import com.vaultshot.app.domain.crop.SmartCropAnalysis
 import com.vaultshot.app.domain.crop.SmartCropEngine
@@ -18,6 +19,7 @@ import com.vaultshot.app.domain.crop.SmartCropOption
 import com.vaultshot.app.domain.redaction.RedactionRenderer
 import com.vaultshot.app.domain.studio.PhotoStudioExporter
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -36,6 +38,7 @@ data class SmartCropUiState(
     val analysis: SmartCropAnalysis? = null,
     val cropOptions: List<SmartCropOption> = emptyList(),
     val selectedOptionId: String? = null,
+    val selectedAspectPreset: CropAspectRatioPreset = CropAspectRatioPreset.FREE,
     val cropRect: CropRect = CropRect.FULL,
     val engineLabel: String = "Analyzing…",
     val usedVisionAi: Boolean = false,
@@ -56,22 +59,25 @@ class SmartCropViewModel(
 
     private var sourceEntity: ScreenshotEntity? = null
     private var pendingOverwriteBitmap: Bitmap? = null
+    private var analysisJob: Job? = null
 
     init {
         loadAndAnalyze()
     }
 
     private fun loadAndAnalyze() {
-        viewModelScope.launch {
+        analysisJob?.cancel()
+        analysisJob = viewModelScope.launch {
             _uiState.update {
                 it.copy(
-                    isLoading = true,
+                    isLoading = it.sourceBitmap == null,
                     isAnalyzing = true,
                     errorMessage = null,
+                    fallbackNote = null,
                     engineLabel = "Loading…"
                 )
             }
-            val entity = repository.observeById(screenshotId).firstOrNull()
+            val entity = sourceEntity ?: repository.observeById(screenshotId).firstOrNull()
             if (entity == null) {
                 _uiState.update {
                     it.copy(
@@ -84,7 +90,7 @@ class SmartCropViewModel(
             }
             sourceEntity = entity
 
-            val bitmap = withContext(Dispatchers.IO) {
+            val bitmap = _uiState.value.sourceBitmap ?: withContext(Dispatchers.IO) {
                 RedactionRenderer.loadNormalizedBitmap(
                     context = appContext,
                     contentUri = entity.effectiveMediaUri,
@@ -108,10 +114,9 @@ class SmartCropViewModel(
             val analyzingLabel = if (config.isConfigured && isOnline) {
                 "Vision AI analyzing…"
             } else {
-                "Detecting subject…"
+                "Smart detecting…"
             }
 
-            // Show image immediately while Vision AI / ML Kit runs
             _uiState.update {
                 it.copy(
                     isLoading = false,
@@ -138,6 +143,7 @@ class SmartCropViewModel(
                     analysis = analysis,
                     cropOptions = analysis.options,
                     selectedOptionId = firstOption?.id,
+                    selectedAspectPreset = CropAspectRatioPreset.FREE,
                     cropRect = firstOption?.rect ?: CropRect.FULL,
                     engineLabel = analysis.engineLabel,
                     usedVisionAi = analysis.usedVisionAi,
@@ -147,11 +153,51 @@ class SmartCropViewModel(
         }
     }
 
+    fun reanalyze() {
+        if (_uiState.value.isAnalyzing || _uiState.value.isExporting) return
+        loadAndAnalyze()
+    }
+
     fun selectCropOption(option: SmartCropOption) {
         _uiState.update {
             it.copy(
                 selectedOptionId = option.id,
+                selectedAspectPreset = CropAspectRatioPreset.FREE,
                 cropRect = option.rect
+            )
+        }
+    }
+
+    fun selectAspectPreset(preset: CropAspectRatioPreset) {
+        val current = _uiState.value
+        val bitmap = current.sourceBitmap
+        val ratio = preset.aspectRatio
+        if (ratio == null || bitmap == null) {
+            _uiState.update {
+                it.copy(selectedAspectPreset = CropAspectRatioPreset.FREE)
+            }
+            return
+        }
+
+        val imageAspect = bitmap.width.toFloat() / bitmap.height.coerceAtLeast(1).toFloat()
+        val anchorRect = if (current.cropRect.area > 0.96f) {
+            current.analysis?.bestCrop ?: current.cropRect
+        } else {
+            current.cropRect
+        }
+
+        val fitted = current.cropRect.fitAspectAround(
+            targetAspect = ratio,
+            imageAspect = imageAspect,
+            anchorX = anchorRect.centerX,
+            anchorY = anchorRect.centerY
+        )
+
+        _uiState.update {
+            it.copy(
+                selectedOptionId = null,
+                selectedAspectPreset = preset,
+                cropRect = fitted
             )
         }
     }
@@ -160,6 +206,7 @@ class SmartCropViewModel(
         _uiState.update {
             it.copy(
                 selectedOptionId = null,
+                selectedAspectPreset = CropAspectRatioPreset.FREE,
                 cropRect = CropRect.FULL
             )
         }
@@ -386,6 +433,7 @@ class SmartCropViewModel(
 
     override fun onCleared() {
         super.onCleared()
+        analysisJob?.cancel()
         pendingOverwriteBitmap?.let { if (!it.isRecycled) it.recycle() }
         pendingOverwriteBitmap = null
         _uiState.value.sourceBitmap?.let { if (!it.isRecycled) it.recycle() }

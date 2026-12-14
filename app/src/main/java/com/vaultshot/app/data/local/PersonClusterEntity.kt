@@ -100,10 +100,6 @@ data class MediaPersonCrossRef(
     val faceBox: String
 )
 
-/**
- * Records a photo that the user explicitly removed from a Person/Pet cluster so future
- * on-device scans never automatically re-assign that photo back into the same cluster.
- */
 @Entity(
     tableName = "excluded_cluster_media",
     primaryKeys = ["media_id", "cluster_id"],
@@ -153,7 +149,6 @@ data class PersonClusterWithCover(
     val hasAssignedName: Boolean
         get() = displayName != null
 
-    /** True if this group has at least 2 photos OR has been explicitly named by the user. */
     val isSubstantialGroup: Boolean
         get() = hasAssignedName || cluster.photoCount >= 2
 }

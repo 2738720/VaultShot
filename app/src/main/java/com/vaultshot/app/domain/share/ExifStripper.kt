@@ -17,14 +17,6 @@ import java.lang.reflect.Modifier
 import java.util.Locale
 import java.util.UUID
 
-/**
- * Strips sensitive EXIF metadata (all GPS location tags, camera make/model, software,
- * artist, copyright, user comment, image unique ID, body/lens serial numbers) into a
- * temporary copy under `context.cacheDir/shared_clean/` while preserving `TAG_ORIENTATION`
- * and never modifying the original file.
- *
- * Videos and unsupported image formats pass through safely using their original file/URI.
- */
 object ExifStripper {
 
     const val SHARED_CLEAN_DIR = "shared_clean"
@@ -142,10 +134,6 @@ object ExifStripper {
         }
     }
 
-    /**
-     * Removes old temporary files in `context.cacheDir/shared_clean/`.
-     * When [maxAgeMillis] <= 0, deletes all files currently in `shared_clean/`.
-     */
     fun cleanupOldFiles(
         context: Context,
         maxAgeMillis: Long = DEFAULT_MAX_AGE_MILLIS
@@ -165,11 +153,6 @@ object ExifStripper {
         }
     }
 
-    /**
-     * Creates a sanitized temporary copy of [sourceFile] in `context.cacheDir/shared_clean/`
-     * when it is a supported image format. For videos, unsupported formats, or unreadable/corrupt
-     * files, safely returns [sourceFile] untouched without crashing.
-     */
     fun stripFile(
         context: Context,
         sourceFile: File,
@@ -214,11 +197,6 @@ object ExifStripper {
         }
     }
 
-    /**
-     * Strips sensitive EXIF metadata from [entity] into a temp file under `shared_clean/`.
-     * Returns `null` for videos, unsupported formats, or if stripping fails so the caller can
-     * safely pass through the original file/stream.
-     */
     fun stripEntityToTempFile(
         context: Context,
         entity: ScreenshotEntity
@@ -321,13 +299,6 @@ object ExifStripper {
         }
     }
 
-    /**
-     * Resolves a shareable URI for [entity] suitable for Android `ACTION_SEND` / `ACTION_SEND_MULTIPLE`.
-     * When [stripExif] is `true`, supported photos are copied to `cacheDir/shared_clean/` with
-     * sensitive EXIF metadata removed and returned as a `FileProvider` URI. Videos, unsupported
-     * formats, or items shared with [stripExif] = `false` fall back safely to their original URI
-     * (wrapped in `FileProvider` when backed by a local `file://` path).
-     */
     fun prepareShareableMedia(
         context: Context,
         entity: ScreenshotEntity,
@@ -390,10 +361,6 @@ object ExifStripper {
         )
     }
 
-    /**
-     * Prepares all [items] and launches the Android system share sheet (`ACTION_SEND` or
-     * `ACTION_SEND_MULTIPLE`). Must be called from a coroutine or after [prepareShareItems] on IO.
-     */
     fun buildShareIntent(
         context: Context,
         items: List<ShareableMediaItem>

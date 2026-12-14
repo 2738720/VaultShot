@@ -22,11 +22,6 @@ data class SavedStudioCopy(
     val isPng: Boolean
 )
 
-/**
- * Handles saving Pro Photo Studio edits via MediaStore:
- * - Save as Copy (default): saves PNG when transparency is present or JPEG 95 otherwise.
- * - Overwrite Original: uses MediaStore.createWriteRequest on API 30+ (or direct file write for app-owned files).
- */
 object PhotoStudioExporter {
 
     suspend fun saveAsCopy(
@@ -99,11 +94,6 @@ object PhotoStudioExporter {
         }
     }
 
-    /**
-     * Returns an IntentSender for MediaStore.createWriteRequest on API 30+ when overwriting
-     * a shared gallery MediaStore URI. Returns null if direct overwrite can proceed (e.g. file://
-     * app-private file or API < 30).
-     */
     fun createOverwriteWriteRequest(context: Context, targetUriString: String): IntentSender? {
         val uri = runCatching { Uri.parse(targetUriString) }.getOrNull() ?: return null
         if (uri.scheme == "file") return null

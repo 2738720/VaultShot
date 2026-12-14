@@ -430,10 +430,6 @@ class CleanupViewModel(
         }
     }
 
-    // -------------------------------------------------------------------------
-    // Section 1: Smart Junk
-    // -------------------------------------------------------------------------
-
     fun refreshSmartJunkScan() {
         if (isScanningSmartJunk.value) return
         viewModelScope.launch {
@@ -483,10 +479,6 @@ class CleanupViewModel(
         )
     }
 
-    // -------------------------------------------------------------------------
-    // Section 2: Duplicates (Exact Only)
-    // -------------------------------------------------------------------------
-
     fun toggleDuplicateSelection(itemId: Long, isOldestOriginal: Boolean) {
         duplicateManualOverrides.update { current ->
             val currentSelected = current[itemId] ?: !isOldestOriginal
@@ -528,10 +520,6 @@ class CleanupViewModel(
             onLaunchIntentSender = onLaunchIntentSender
         )
     }
-
-    // -------------------------------------------------------------------------
-    // Section 3: Swipe Clean (Tinder-Style Cleaner)
-    // -------------------------------------------------------------------------
 
     fun selectSwipeScope(scope: SwipeCleanScope) {
         swipeScope.value = scope
@@ -636,9 +624,7 @@ class CleanupViewModel(
         }
     }
 
-    // -------------------------------------------------------------------------
     // Shared Batch Trash & 4-Second Undo Snackbar
-    // -------------------------------------------------------------------------
 
     private fun executeBatchTrash(
         items: List<ScreenshotEntity>,

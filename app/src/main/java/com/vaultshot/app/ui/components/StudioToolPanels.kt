@@ -28,15 +28,12 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.RotateRight
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.AutoFixHigh
-import androidx.compose.material.icons.rounded.AutoFixNormal
 import androidx.compose.material.icons.rounded.BlurOn
 import androidx.compose.material.icons.rounded.Check
-import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.ContentCut
 import androidx.compose.material.icons.rounded.Crop
-import androidx.compose.material.icons.rounded.DeleteOutline
-import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.Draw
+import androidx.compose.material.icons.rounded.FaceRetouchingNatural
 import androidx.compose.material.icons.rounded.Flip
 import androidx.compose.material.icons.rounded.GridOn
 import androidx.compose.material.icons.rounded.Healing
@@ -46,9 +43,7 @@ import androidx.compose.material.icons.rounded.TextFields
 import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
-import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Slider
@@ -76,6 +71,7 @@ import com.vaultshot.app.domain.studio.BgReplacementMode
 import com.vaultshot.app.domain.studio.CropAspectPreset
 import com.vaultshot.app.domain.studio.GeometryState
 import com.vaultshot.app.domain.studio.MarkupToolMode
+import com.vaultshot.app.domain.studio.RetouchToolMode
 import com.vaultshot.app.domain.studio.StudioFilterPreset
 import com.vaultshot.app.domain.studio.StudioToolTab
 import com.vaultshot.app.domain.studio.TuneAdjustments
@@ -84,8 +80,6 @@ import kotlin.math.abs
 import kotlin.math.roundToInt
 
 private val StudioAccent = Color(0xFF38BDF8)
-private val StudioPurple = Color(0xFFA855F7)
-private val StudioRose = Color(0xFFFB7185)
 private val StudioCardBg = Color(0xFF131B2A)
 
 val STUDIO_MARKUP_COLORS: List<Int> = listOf(
@@ -117,9 +111,13 @@ fun TuneToolPanel(
     isProcessingAi: Boolean,
     aiEditSummary: String?,
     aiEngineLabel: String?,
+    hasAiEnhanceApplied: Boolean,
+    aiEnhanceStrength: Float,
     onSelectParam: (TuneParam) -> Unit,
     onSliderChange: (TuneParam, Float) -> Unit,
     onSliderFinished: () -> Unit,
+    onAiEnhanceStrengthChange: (Float) -> Unit,
+    onAiEnhanceStrengthFinished: () -> Unit,
     onAutoEnhance: () -> Unit,
     onResetTune: () -> Unit
 ) {
@@ -201,29 +199,63 @@ fun TuneToolPanel(
                     .fillMaxWidth()
                     .testTag("studio_ai_edit_summary")
             ) {
-                Row(
+                Column(
                     modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    verticalArrangement = Arrangement.spacedBy(4.dp)
                 ) {
-                    Icon(
-                        imageVector = Icons.Rounded.AutoAwesome,
-                        contentDescription = null,
-                        tint = StudioAccent,
-                        modifier = Modifier.size(14.dp)
-                    )
-                    Text(
-                        text = if (!aiEngineLabel.isNullOrBlank()) {
-                            "$aiEngineLabel: $aiEditSummary"
-                        } else {
-                            aiEditSummary
-                        },
-                        style = MaterialTheme.typography.labelSmall,
-                        color = Color(0xFFE2E8F0),
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.weight(1f)
-                    )
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.AutoAwesome,
+                            contentDescription = null,
+                            tint = StudioAccent,
+                            modifier = Modifier.size(14.dp)
+                        )
+                        Text(
+                            text = if (!aiEngineLabel.isNullOrBlank()) {
+                                "$aiEngineLabel: $aiEditSummary"
+                            } else {
+                                aiEditSummary
+                            },
+                            style = MaterialTheme.typography.labelSmall,
+                            color = Color(0xFFE2E8F0),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
+
+                    if (hasAiEnhanceApplied) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Text(
+                                text = "AI Intensity ${(aiEnhanceStrength * 100f).roundToInt()}%",
+                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                                color = StudioAccent,
+                                fontSize = 11.sp
+                            )
+                            Slider(
+                                value = aiEnhanceStrength,
+                                onValueChange = onAiEnhanceStrengthChange,
+                                onValueChangeFinished = onAiEnhanceStrengthFinished,
+                                valueRange = 0.25f..1.50f,
+                                colors = SliderDefaults.colors(
+                                    thumbColor = StudioAccent,
+                                    activeTrackColor = StudioAccent,
+                                    inactiveTrackColor = Color.White.copy(alpha = 0.2f)
+                                ),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .height(26.dp)
+                                    .testTag("studio_ai_intensity_slider")
+                            )
+                        }
+                    }
                 }
             }
         }
@@ -245,7 +277,7 @@ fun TuneToolPanel(
                 .testTag("studio_tune_slider")
         )
 
-        // All 10 tune parameter pills
+        // All 11 tune parameter pills
         LazyRow(
             horizontalArrangement = Arrangement.spacedBy(8.dp),
             modifier = Modifier.fillMaxWidth()
@@ -295,6 +327,192 @@ fun TuneToolPanel(
                     }
                 }
             }
+        }
+    }
+}
+
+@Composable
+fun RetouchToolPanel(
+    selectedTool: RetouchToolMode,
+    brushWidthNorm: Float,
+    skinSmoothStrength: Float,
+    isProcessingAi: Boolean,
+    onSelectTool: (RetouchToolMode) -> Unit,
+    onBrushWidthChange: (Float) -> Unit,
+    onSkinSmoothStrengthChange: (Float) -> Unit,
+    onAutoBlemishCleanup: () -> Unit,
+    onApplySkinSmooth: () -> Unit
+) {
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 14.dp, vertical = 8.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        // Mode chips + 1-tap AI Auto-Heal Spots button
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Row(horizontalArrangement = Arrangement.spacedBy(7.dp)) {
+                RetouchToolMode.entries.forEach { mode ->
+                    val selected = mode == selectedTool
+                    Surface(
+                        onClick = { onSelectTool(mode) },
+                        shape = RoundedCornerShape(10.dp),
+                        color = if (selected) StudioAccent.copy(alpha = 0.22f) else StudioCardBg,
+                        border = BorderStroke(
+                            1.dp,
+                            if (selected) StudioAccent else Color.White.copy(alpha = 0.12f)
+                        ),
+                        modifier = Modifier.testTag("studio_retouch_mode_${mode.name.lowercase()}")
+                    ) {
+                        Text(
+                            text = mode.label,
+                            style = MaterialTheme.typography.labelSmall.copy(
+                                fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium
+                            ),
+                            color = if (selected) Color.White else Color(0xFFCBD5E1),
+                            modifier = Modifier.padding(horizontal = 11.dp, vertical = 7.dp)
+                        )
+                    }
+                }
+            }
+
+            Surface(
+                onClick = onAutoBlemishCleanup,
+                enabled = !isProcessingAi,
+                shape = RoundedCornerShape(999.dp),
+                color = Color.Transparent,
+                modifier = Modifier
+                    .clip(RoundedCornerShape(999.dp))
+                    .background(
+                        Brush.horizontalGradient(
+                            colors = listOf(Color(0xFF0EA5E9), Color(0xFF6366F1))
+                        )
+                    )
+                    .testTag("studio_auto_blemish_button")
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(5.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.AutoFixHigh,
+                        contentDescription = null,
+                        tint = Color.White,
+                        modifier = Modifier.size(15.dp)
+                    )
+                    Text(
+                        text = "AI Auto-Heal",
+                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                        color = Color.White
+                    )
+                }
+            }
+        }
+
+        if (selectedTool == RetouchToolMode.SPOT_HEAL) {
+            val previewDiameterDp = (10f + ((brushWidthNorm - 0.012f) / (0.085f - 0.012f)).coerceIn(0f, 1f) * 16f).dp
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Box(
+                    contentAlignment = Alignment.Center,
+                    modifier = Modifier.size(28.dp)
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(previewDiameterDp)
+                            .clip(CircleShape)
+                            .background(StudioAccent.copy(alpha = 0.25f))
+                            .border(1.5.dp, StudioAccent, CircleShape)
+                    )
+                }
+                Text(
+                    text = "Spot Size",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = Color(0xFFCBD5E1)
+                )
+                Slider(
+                    value = brushWidthNorm,
+                    onValueChange = onBrushWidthChange,
+                    valueRange = 0.012f..0.085f,
+                    colors = SliderDefaults.colors(
+                        thumbColor = StudioAccent,
+                        activeTrackColor = StudioAccent,
+                        inactiveTrackColor = Color.White.copy(alpha = 0.2f)
+                    ),
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(30.dp)
+                        .testTag("studio_retouch_brush_slider")
+                )
+            }
+            Text(
+                text = "Tap or brush over any blemish or spot — heals texture without altering surrounding skin",
+                style = MaterialTheme.typography.labelSmall,
+                color = Color(0xFF94A3B8)
+            )
+        } else {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Text(
+                    text = "Smooth ${(skinSmoothStrength * 100f).roundToInt()}%",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = Color.White
+                )
+                Slider(
+                    value = skinSmoothStrength,
+                    onValueChange = onSkinSmoothStrengthChange,
+                    valueRange = 0.10f..1.0f,
+                    colors = SliderDefaults.colors(
+                        thumbColor = StudioAccent,
+                        activeTrackColor = StudioAccent,
+                        inactiveTrackColor = Color.White.copy(alpha = 0.2f)
+                    ),
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(30.dp)
+                        .testTag("studio_skin_smooth_slider")
+                )
+                Button(
+                    onClick = onApplySkinSmooth,
+                    enabled = !isProcessingAi,
+                    shape = RoundedCornerShape(10.dp),
+                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 0.dp),
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = StudioAccent,
+                        contentColor = Color(0xFF04101B)
+                    ),
+                    modifier = Modifier
+                        .height(36.dp)
+                        .testTag("studio_apply_skin_smooth_button")
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.FaceRetouchingNatural,
+                        contentDescription = null,
+                        modifier = Modifier.size(15.dp)
+                    )
+                    Spacer(modifier = Modifier.width(5.dp))
+                    Text(
+                        text = "Apply",
+                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold)
+                    )
+                }
+            }
+            Text(
+                text = "Edge-preserving portrait skin smoothing — protects eyes, brows, and lips",
+                style = MaterialTheme.typography.labelSmall,
+                color = Color(0xFF94A3B8)
+            )
         }
     }
 }
@@ -623,7 +841,6 @@ fun MarkupToolPanel(
                 color = Color(0xFF94A3B8)
             )
         } else {
-            // Color swatches (for non-blur/pixelate) + size slider
             val needsColor = selectedTool != MarkupToolMode.BLUR_BRUSH &&
                 selectedTool != MarkupToolMode.PIXELATE_BRUSH
 
@@ -888,6 +1105,7 @@ fun StudioBottomToolRail(
             val selected = tab == activeTab
             val icon = when (tab) {
                 StudioToolTab.TUNE -> Icons.Rounded.Tune
+                StudioToolTab.RETOUCH -> Icons.Rounded.Healing
                 StudioToolTab.GEOMETRY -> Icons.Rounded.Crop
                 StudioToolTab.FILTERS -> Icons.Rounded.PhotoFilter
                 StudioToolTab.MARKUP -> Icons.Rounded.Draw
