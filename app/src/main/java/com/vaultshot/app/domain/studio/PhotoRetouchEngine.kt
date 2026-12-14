@@ -659,8 +659,8 @@ object PhotoRetouchEngine {
     private suspend fun detectFacesOnDevice(source: Bitmap): List<Face> {
         val options = FaceDetectorOptions.Builder()
             .setPerformanceMode(FaceDetectorOptions.PERFORMANCE_MODE_ACCURATE)
-            .setLandmarkMode(FaceLandmark.LANDMARK_MODE_ALL)
-            .setContourMode(FaceContour.CONTOUR_MODE_ALL)
+            .setLandmarkMode(2)
+            .setContourMode(2)
             .setMinFaceSize(0.10f)
             .build()
         val detector = FaceDetection.getClient(options)
