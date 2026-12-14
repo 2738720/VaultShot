@@ -97,6 +97,7 @@ jobs:
             -alias upload > /dev/null
 
           echo "KEYSTORE_PATH=$KEYSTORE_FILE" >> "$GITHUB_ENV"
+          echo "KEY_ALIAS=upload" >> "$GITHUB_ENV"
           echo "STORE_PASSWORD=$RESOLVED_STORE_PASS" >> "$GITHUB_ENV"
           echo "KEY_PASSWORD=$RESOLVED_KEY_PASS" >> "$GITHUB_ENV"
 
@@ -165,7 +166,7 @@ jobs:
           KEY_PASSWORD: ${{ env.KEY_PASSWORD }}
         run: |
           chmod +x gradlew
-          ./gradlew assembleRelease \
+          ./gradlew assembleRelease --no-configuration-cache \
             -PappVersionName="${{ env.APP_VERSION }}" \
             -PappVersionCode="${{ env.APP_VERSION_CODE }}"
           cp app/build/outputs/apk/release/app-arm64-v8a-release.apk "VaultShot-v${{ env.APP_VERSION }}-arm64.apk"
