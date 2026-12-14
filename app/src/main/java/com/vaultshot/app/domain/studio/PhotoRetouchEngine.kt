@@ -19,6 +19,7 @@ import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.roundToInt
 import kotlin.math.sin
+import kotlin.math.sqrt
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
@@ -37,12 +38,12 @@ object PhotoRetouchEngine {
         val h = out.height
         val minDim = min(w, h).coerceAtLeast(1)
         val radiusPx = (brushRadiusNorm * minDim * 0.5f).roundToInt().coerceIn(5, max(12, minDim / 6))
-        val stepPx = max(2f, radiusPx * 0.45f)
+        val stepPx = max(1.5f, radiusPx * 0.30f)
 
-        val stampedCenters = buildList {
+        val strokeCenters = buildList {
             var prevX = points.first().x * w
             var prevY = points.first().y * h
-            add(prevX.roundToInt() to prevY.roundToInt())
+            add(prevX to prevY)
 
             for (i in 1 until points.size) {
                 val currX = points[i].x * w
@@ -52,9 +53,7 @@ object PhotoRetouchEngine {
                     val steps = (dist / stepPx).toInt().coerceAtLeast(1)
                     for (s in 1..steps) {
                         val t = s.toFloat() / steps.toFloat()
-                        val ix = (prevX + (currX - prevX) * t).roundToInt()
-                        val iy = (prevY + (currY - prevY) * t).roundToInt()
-                        add(ix to iy)
+                        add((prevX + (currX - prevX) * t) to (prevY + (currY - prevY) * t))
                     }
                     prevX = currX
                     prevY = currY
@@ -64,9 +63,7 @@ object PhotoRetouchEngine {
 
         val pixels = IntArray(w * h)
         out.getPixels(pixels, 0, w, 0, 0, w, h)
-        for ((cx, cy) in stampedCenters) {
-            healSpotInPlace(pixels, w, h, cx, cy, radiusPx)
-        }
+        healStrokeRegionInPlace(pixels, w, h, strokeCenters, radiusPx)
         out.setPixels(pixels, 0, w, 0, 0, w, h)
         out
     }
@@ -140,7 +137,6 @@ object PhotoRetouchEngine {
                     val a = (px ushr 24) and 0xFF
                     if (a == 0) continue
 
-                    // Gate to face interior when faces are detected
                     var faceWeight = 1f
                     if (faceEllipses.isNotEmpty()) {
                         var maxFaceW = 0f
@@ -157,7 +153,6 @@ object PhotoRetouchEngine {
                         faceWeight = maxFaceW
                     }
 
-                    // Protect eyes, eyebrows, nostrils, and lips
                     var excluded = false
                     for (rect in exclusionZones) {
                         if (rect.contains(x.toFloat(), y.toFloat())) {
@@ -229,186 +224,239 @@ object PhotoRetouchEngine {
         cy: Int,
         radiusPx: Int
     ) {
-        if (w < 8 || h < 8 || radiusPx < 2) return
+        healStrokeRegionInPlace(pixels, w, h, listOf(cx.toFloat() to cy.toFloat()), radiusPx)
+    }
+
+    /**
+     * Heals an entire tap or stroke as one unified region using:
+     * 1. Least-squares 2D planar lighting interpolation from the surrounding healthy skin ring
+     *    (prevents flat blotches across curved cheek/forehead lighting gradients).
+     * 2. Texture-matched exemplar patch cloning that matches surrounding pore/grain variance
+     *    while avoiding hard structural edges (eyebrows, nostrils, lips, hair).
+     * 3. Full-opacity core (0..60% radius) with smoothstep feathering (60%..100% radius) so
+     *    blemishes disappear in one pass without muddy translucency.
+     */
+    private fun healStrokeRegionInPlace(
+        pixels: IntArray,
+        w: Int,
+        h: Int,
+        centers: List<Pair<Float, Float>>,
+        radiusPx: Int
+    ) {
+        if (w < 8 || h < 8 || radiusPx < 2 || centers.isEmpty()) return
         val r = radiusPx.coerceIn(2, min(w, h) / 4)
-        val clampedCx = cx.coerceIn(r, w - 1 - r)
-        val clampedCy = cy.coerceIn(r, h - 1 - r)
+        val rFloat = r.toFloat()
+        val ringThickness = max(3, (r * 0.45f).roundToInt())
+        val outerR = r + ringThickness
+        val outerRFloat = outerR.toFloat()
 
-        // Compute target perimeter ring mean RGB (r + 1 .. r + 3)
-        var targetRingR = 0.0
-        var targetRingG = 0.0
-        var targetRingB = 0.0
-        var targetRingCount = 0
-        val outerR = r + max(2, r / 3)
-        val innerR2 = r * r
-        val outerR2 = outerR * outerR
-
-        for (dy in -outerR..outerR) {
-            val py = clampedCy + dy
-            if (py !in 0 until h) continue
-            val row = py * w
-            for (dx in -outerR..outerR) {
-                val d2 = dx * dx + dy * dy
-                if (d2 in innerR2..outerR2) {
-                    val px = clampedCx + dx
-                    if (px !in 0 until w) continue
-                    val c = pixels[row + px]
-                    targetRingR += (c shr 16) and 0xFF
-                    targetRingG += (c shr 8) and 0xFF
-                    targetRingB += c and 0xFF
-                    targetRingCount++
-                }
-            }
+        // Compute stroke bounding box expanded by outerR
+        var minCenterX = Float.MAX_VALUE
+        var maxCenterX = -Float.MAX_VALUE
+        var minCenterY = Float.MAX_VALUE
+        var maxCenterY = -Float.MAX_VALUE
+        for ((cx, cy) in centers) {
+            if (cx < minCenterX) minCenterX = cx
+            if (cx > maxCenterX) maxCenterX = cx
+            if (cy < minCenterY) minCenterY = cy
+            if (cy > maxCenterY) maxCenterY = cy
         }
-        if (targetRingCount == 0) return
-        val tMeanR = (targetRingR / targetRingCount).toFloat()
-        val tMeanG = (targetRingG / targetRingCount).toFloat()
-        val tMeanB = (targetRingB / targetRingCount).toFloat()
 
-        // Search 32 candidate donor centers around two concentric annuli
-        var bestDonorX = clampedCx
-        var bestDonorY = clampedCy
-        var bestScore = Float.MAX_VALUE
-        var foundCandidate = false
+        val x0 = max(1, (minCenterX - outerRFloat).toInt())
+        val y0 = max(1, (minCenterY - outerRFloat).toInt())
+        val x1 = min(w - 2, (maxCenterX + outerRFloat).roundToInt())
+        val y1 = min(h - 2, (maxCenterY + outerRFloat).roundToInt())
+        val boxW = x1 - x0 + 1
+        val boxH = y1 - y0 + 1
+        if (boxW <= 2 || boxH <= 2) return
 
-        val ringMultipliers = floatArrayOf(1.85f, 2.55f)
-        val anglesCount = 16
-        for (mult in ringMultipliers) {
-            val dist = max(r + 3f, r * mult)
-            for (aIdx in 0 until anglesCount) {
-                val theta = (2.0 * PI * aIdx) / anglesCount
-                val candX = (clampedCx + cos(theta) * dist).roundToInt()
-                val candY = (clampedCy + sin(theta) * dist).roundToInt()
-                if (candX - r < 1 || candX + r >= w - 1 || candY - r < 1 || candY + r >= h - 1) {
-                    continue
-                }
+        // Snapshot original pixels in the bounding box so reads never see mutated pixels
+        val origBox = IntArray(boxW * boxH)
+        for (by in 0 until boxH) {
+            val srcOffset = (y0 + by) * w + x0
+            val dstOffset = by * boxW
+            System.arraycopy(pixels, srcOffset, origBox, dstOffset, boxW)
+        }
 
-                // Evaluate candidate color similarity to target perimeter + low internal edge energy
-                var sumR = 0.0
-                var sumG = 0.0
-                var sumB = 0.0
-                var edgeEnergy = 0.0
-                var sampleCount = 0
-
-                val step = max(1, r / 4)
-                for (dy in -r..r step step) {
-                    val sy = candY + dy
-                    val sRow = sy * w
-                    for (dx in -r..r step step) {
-                        if (dx * dx + dy * dy > innerR2) continue
-                        val sx = candX + dx
-                        val c = pixels[sRow + sx]
-                        val cr = (c shr 16) and 0xFF
-                        val cg = (c shr 8) and 0xFF
-                        val cb = c and 0xFF
-                        sumR += cr
-                        sumG += cg
-                        sumB += cb
-
-                        val cRight = pixels[sRow + sx + 1]
-                        val cDown = pixels[sRow + w + sx]
-                        val grad = abs(cr - ((cRight shr 16) and 0xFF)) +
-                            abs(cg - ((cRight shr 8) and 0xFF)) +
-                            abs(cr - ((cDown shr 16) and 0xFF)) +
-                            abs(cg - ((cDown shr 8) and 0xFF))
-                        edgeEnergy += grad
-                        sampleCount++
+        // Compute distance to nearest stroke center for every pixel in the bounding box
+        val distGrid = FloatArray(boxW * boxH)
+        val nearestIdxGrid = IntArray(boxW * boxH)
+        for (by in 0 until boxH) {
+            val py = (y0 + by).toFloat()
+            val rowOffset = by * boxW
+            for (bx in 0 until boxW) {
+                val px = (x0 + bx).toFloat()
+                var minDistSq = Float.MAX_VALUE
+                var bestIdx = 0
+                for (i in centers.indices) {
+                    val c = centers[i]
+                    val dx = px - c.first
+                    val dy = py - c.second
+                    val d2 = dx * dx + dy * dy
+                    if (d2 < minDistSq) {
+                        minDistSq = d2
+                        bestIdx = i
                     }
                 }
-                if (sampleCount == 0) continue
-                val dMeanR = (sumR / sampleCount).toFloat()
-                val dMeanG = (sumG / sampleCount).toFloat()
-                val dMeanB = (sumB / sampleCount).toFloat()
-                val colorDiff = abs(dMeanR - tMeanR) + abs(dMeanG - tMeanG) + abs(dMeanB - tMeanB)
-                val avgEdge = (edgeEnergy / sampleCount).toFloat()
-
-                // Heavily penalize high-edge structures (brows, lashes, lips, hair)
-                val score = colorDiff * 1.15f + avgEdge * 2.4f
-                if (score < bestScore) {
-                    bestScore = score
-                    bestDonorX = candX
-                    bestDonorY = candY
-                    foundCandidate = true
-                }
+                distGrid[rowOffset + bx] = sqrt(minDistSq)
+                nearestIdxGrid[rowOffset + bx] = bestIdx
             }
         }
 
-        if (!foundCandidate) return
+        // Gather healthy perimeter ring samples (r < dist <= outerR) for planar lighting fit & texture stats
+        val refX = (minCenterX + maxCenterX) * 0.5f
+        val refY = (minCenterY + maxCenterY) * 0.5f
 
-        // Compute donor patch mean RGB for frequency separation
-        var donorSumR = 0.0
-        var donorSumG = 0.0
-        var donorSumB = 0.0
-        var donorCount = 0
-        for (dy in -r..r) {
-            val sy = bestDonorY + dy
-            val sRow = sy * w
-            for (dx in -r..r) {
-                if (dx * dx + dy * dy > innerR2) continue
-                val c = pixels[sRow + bestDonorX + dx]
-                donorSumR += (c shr 16) and 0xFF
-                donorSumG += (c shr 8) and 0xFF
-                donorSumB += c and 0xFF
-                donorCount++
+        var sN = 0.0
+        var sX = 0.0
+        var sY = 0.0
+        var sXX = 0.0
+        var sYY = 0.0
+        var sXY = 0.0
+
+        var sR = 0.0
+        var sXR = 0.0
+        var sYR = 0.0
+
+        var sG = 0.0
+        var sXG = 0.0
+        var sYG = 0.0
+
+        var sB = 0.0
+        var sXB = 0.0
+        var sYB = 0.0
+
+        var sLuma = 0.0
+        var sLumaSq = 0.0
+
+        for (by in 0 until boxH) {
+            val py = y0 + by
+            val dy = (py - refY).toDouble()
+            val rowOffset = by * boxW
+            for (bx in 0 until boxW) {
+                val d = distGrid[rowOffset + bx]
+                if (d <= rFloat || d > outerRFloat) continue
+
+                val c = origBox[rowOffset + bx]
+                if (((c ushr 24) and 0xFF) == 0) continue
+
+                val cr = ((c shr 16) and 0xFF).toDouble()
+                val cg = ((c shr 8) and 0xFF).toDouble()
+                val cb = (c and 0xFF).toDouble()
+                val px = x0 + bx
+                val dx = (px - refX).toDouble()
+
+                sN += 1.0
+                sX += dx
+                sY += dy
+                sXX += dx * dx
+                sYY += dy * dy
+                sXY += dx * dy
+
+                sR += cr
+                sXR += dx * cr
+                sYR += dy * cr
+
+                sG += cg
+                sXG += dx * cg
+                sYG += dy * cg
+
+                sB += cb
+                sXB += dx * cb
+                sYB += dy * cb
+
+                val luma = 0.299 * cr + 0.587 * cg + 0.114 * cb
+                sLuma += luma
+                sLumaSq += luma * luma
             }
         }
-        if (donorCount == 0) return
-        val dMeanR = (donorSumR / donorCount).toFloat()
-        val dMeanG = (donorSumG / donorCount).toFloat()
-        val dMeanB = (donorSumB / donorCount).toFloat()
 
-        // Snapshot target region before writing so overlapping coordinates never read mutated pixels
-        val patchSpan = 2 * r + 1
-        val origPatch = IntArray(patchSpan * patchSpan)
-        for (dy in -r..r) {
-            val py = clampedCy + dy
-            val pRow = (dy + r) * patchSpan
-            for (dx in -r..r) {
-                val px = clampedCx + dx
-                origPatch[pRow + (dx + r)] = pixels[py * w + px]
-            }
-        }
+        if (sN < 6.0) return
 
-        val rFloat = r.toFloat()
-        for (dy in -r..r) {
-            val py = clampedCy + dy
-            val sy = bestDonorY + dy
+        val meanRingR = (sR / sN).toFloat()
+        val meanRingG = (sG / sN).toFloat()
+        val meanRingB = (sB / sN).toFloat()
+        val meanRingLuma = sLuma / sN
+        val targetTextureStd = sqrt(max(0.0, (sLumaSq / sN) - (meanRingLuma * meanRingLuma))).toFloat()
+
+        // Solve 3x3 normal equations for planar color field: C(dx, dy) = a*dx + b*dy + c
+        val planeR = solveColorPlane(sN, sX, sY, sXX, sYY, sXY, sR, sXR, sYR, meanRingR)
+        val planeG = solveColorPlane(sN, sX, sY, sXX, sYY, sXY, sG, sXG, sYG, meanRingG)
+        val planeB = solveColorPlane(sN, sX, sY, sXX, sYY, sXY, sB, sXB, sYB, meanRingB)
+
+        // Find the best texture-matched donor offset around the stroke center
+        val centerXInt = refX.roundToInt().coerceIn(r + 1, w - 2 - r)
+        val centerYInt = refY.roundToInt().coerceIn(r + 1, h - 2 - r)
+        val (donorOffsetX, donorOffsetY) = findBestTextureDonorOffset(
+            pixels = pixels,
+            w = w,
+            h = h,
+            anchorX = centerXInt,
+            anchorY = centerYInt,
+            sampleRadius = r,
+            targetR = meanRingR,
+            targetG = meanRingG,
+            targetB = meanRingB,
+            targetTextureStd = targetTextureStd
+        )
+
+        // Sample donor patch local low-frequency baseline so only pure high-frequency texture transfers
+        val donorBlurRadius = max(2, r / 3)
+
+        // Blend healed texture + planar lighting into the stroke mask
+        for (by in 0 until boxH) {
+            val py = y0 + by
+            val dy = py - refY
+            val rowOffset = by * boxW
             val dstRow = py * w
-            val srcRow = sy * w
-            val patchRow = (dy + r) * patchSpan
 
-            for (dx in -r..r) {
-                val dist = hypot(dx.toFloat(), dy.toFloat())
+            for (bx in 0 until boxW) {
+                val dist = distGrid[rowOffset + bx]
                 if (dist > rFloat) continue
 
-                val px = clampedCx + dx
-                val sx = bestDonorX + dx
-
-                val origPx = origPatch[patchRow + (dx + r)]
+                val origPx = origBox[rowOffset + bx]
                 val a = (origPx ushr 24) and 0xFF
                 if (a == 0) continue
 
-                val origR = (origPx shr 16) and 0xFF
-                val origG = (origPx shr 8) and 0xFF
-                val origB = origPx and 0xFF
+                val px = x0 + bx
+                val dx = px - refX
 
-                val donorPx = pixels[srcRow + sx]
+                // Planar target skin color at (px, py)
+                val baseR = (planeR[0] * dx + planeR[1] * dy + planeR[2]).coerceIn(0f, 255f)
+                val baseG = (planeG[0] * dx + planeG[1] * dy + planeG[2]).coerceIn(0f, 255f)
+                val baseB = (planeB[0] * dx + planeB[1] * dy + planeB[2]).coerceIn(0f, 255f)
+
+                // Map pixel to donor coordinates (wrapping safely within image bounds)
+                val sx = (px + donorOffsetX).coerceIn(1, w - 2)
+                val sy = (py + donorOffsetY).coerceIn(1, h - 2)
+                val donorPx = pixels[sy * w + sx]
                 val donorR = (donorPx shr 16) and 0xFF
                 val donorG = (donorPx shr 8) and 0xFF
                 val donorB = donorPx and 0xFF
 
-                // Transfer donor high-frequency pore/grain texture onto target local skin tone
-                val detailR = (donorR - dMeanR) * 0.85f
-                val detailG = (donorG - dMeanG) * 0.85f
-                val detailB = (donorB - dMeanB) * 0.85f
+                // Extract pure high-frequency pore/grain residual from donor neighborhood
+                val localMean = sampleLocalMeanRgb(pixels, w, h, sx, sy, donorBlurRadius)
+                val detailR = donorR - localMean[0]
+                val detailG = donorG - localMean[1]
+                val detailB = donorB - localMean[2]
 
-                val healedR = (tMeanR + detailR).coerceIn(0f, 255f)
-                val healedG = (tMeanG + detailG).coerceIn(0f, 255f)
-                val healedB = (tMeanB + detailB).coerceIn(0f, 255f)
+                val healedR = (baseR + detailR).coerceIn(0f, 255f)
+                val healedG = (baseG + detailG).coerceIn(0f, 255f)
+                val healedB = (baseB + detailB).coerceIn(0f, 255f)
 
-                // Smooth C1 cosine radial blend
-                val weight = (0.5f * (1f + cos(PI * dist / rFloat).toFloat())).coerceIn(0f, 1f)
+                // 100% coverage inside inner 60% radius; smoothstep feather across outer 40%
+                val normDist = (dist / rFloat).coerceIn(0f, 1f)
+                val weight = if (normDist <= 0.60f) {
+                    1f
+                } else {
+                    val t = ((normDist - 0.60f) / 0.40f).coerceIn(0f, 1f)
+                    1f - (t * t * (3f - 2f * t))
+                }
                 val inv = 1f - weight
+
+                val origR = (origPx shr 16) and 0xFF
+                val origG = (origPx shr 8) and 0xFF
+                val origB = origPx and 0xFF
 
                 val outR = (origR * inv + healedR * weight).roundToInt().coerceIn(0, 255)
                 val outG = (origG * inv + healedG * weight).roundToInt().coerceIn(0, 255)
@@ -418,11 +466,201 @@ object PhotoRetouchEngine {
         }
     }
 
+    /**
+     * Solves [sXX sXY sX; sXY sYY sY; sX sY sN] * [a; b; c] = [sXR; sYR; sR] with ridge regularization
+     * so collinear strokes fall back smoothly to the mean ring color.
+     */
+    private fun solveColorPlane(
+        sN: Double,
+        sX: Double,
+        sY: Double,
+        sXX: Double,
+        sYY: Double,
+        sXY: Double,
+        sC: Double,
+        sXC: Double,
+        sYC: Double,
+        fallbackMean: Float
+    ): FloatArray {
+        val reg = 25.0
+        val a00 = sXX + reg
+        val a01 = sXY
+        val a02 = sX
+        val a11 = sYY + reg
+        val a12 = sY
+        val a22 = sN
+
+        val det = a00 * (a11 * a22 - a12 * a12) -
+            a01 * (a01 * a22 - a12 * a02) +
+            a02 * (a01 * a12 - a11 * a02)
+
+        if (abs(det) < 1e-4) {
+            return floatArrayOf(0f, 0f, fallbackMean)
+        }
+
+        val invDet = 1.0 / det
+        val a = invDet * (
+            sXC * (a11 * a22 - a12 * a12) -
+                a01 * (sYC * a22 - a12 * sC) +
+                a02 * (sYC * a12 - a11 * sC)
+            )
+        val b = invDet * (
+            a00 * (sYC * a22 - a12 * sC) -
+                sXC * (a01 * a22 - a12 * a02) +
+                a02 * (a01 * sC - sYC * a02)
+            )
+        val c = invDet * (
+            a00 * (a11 * sC - sYC * a12) -
+                a01 * (a01 * sC - sYC * a02) +
+                sXC * (a01 * a12 - a11 * a02)
+            )
+
+        // Clamp slope so extreme lighting outliers cannot overshoot
+        val maxSlope = 1.25f
+        return floatArrayOf(
+            a.toFloat().coerceIn(-maxSlope, maxSlope),
+            b.toFloat().coerceIn(-maxSlope, maxSlope),
+            c.toFloat().coerceIn(0f, 255f)
+        )
+    }
+
+    /**
+     * Searches 48 candidate donor locations around the anchor and selects the patch whose
+     * skin tone and pore/grain standard deviation best match the target perimeter ring,
+     * while rejecting sharp structural edges (brows, lashes, nostrils, lips, hair).
+     */
+    private fun findBestTextureDonorOffset(
+        pixels: IntArray,
+        w: Int,
+        h: Int,
+        anchorX: Int,
+        anchorY: Int,
+        sampleRadius: Int,
+        targetR: Float,
+        targetG: Float,
+        targetB: Float,
+        targetTextureStd: Float
+    ): Pair<Int, Int> {
+        val r = sampleRadius.coerceIn(3, min(w, h) / 5)
+        val r2 = r * r
+        val ringMultipliers = floatArrayOf(1.65f, 2.25f, 2.95f)
+        val anglesCount = 16
+
+        var bestOffsetX = 0
+        var bestOffsetY = 0
+        var bestScore = Float.MAX_VALUE
+
+        for (mult in ringMultipliers) {
+            val dist = max(r + 3f, r * mult)
+            for (aIdx in 0 until anglesCount) {
+                val theta = (2.0 * PI * aIdx) / anglesCount
+                val candX = (anchorX + cos(theta) * dist).roundToInt()
+                val candY = (anchorY + sin(theta) * dist).roundToInt()
+                if (candX - r < 1 || candX + r >= w - 1 || candY - r < 1 || candY + r >= h - 1) {
+                    continue
+                }
+
+                var sumR = 0.0
+                var sumG = 0.0
+                var sumB = 0.0
+                var sumLuma = 0.0
+                var sumLumaSq = 0.0
+                var maxGrad = 0
+                var count = 0
+
+                val step = max(1, r / 5)
+                for (dy in -r..r step step) {
+                    val sy = candY + dy
+                    val sRow = sy * w
+                    for (dx in -r..r step step) {
+                        if (dx * dx + dy * dy > r2) continue
+                        val sx = candX + dx
+                        val c = pixels[sRow + sx]
+                        val cr = (c shr 16) and 0xFF
+                        val cg = (c shr 8) and 0xFF
+                        val cb = c and 0xFF
+
+                        sumR += cr
+                        sumG += cg
+                        sumB += cb
+
+                        val luma = 0.299 * cr + 0.587 * cg + 0.114 * cb
+                        sumLuma += luma
+                        sumLumaSq += luma * luma
+
+                        val cRight = pixels[sRow + sx + 1]
+                        val cDown = pixels[sRow + w + sx]
+                        val grad = max(
+                            abs(cr - ((cRight shr 16) and 0xFF)) + abs(cg - ((cRight shr 8) and 0xFF)),
+                            abs(cr - ((cDown shr 16) and 0xFF)) + abs(cg - ((cDown shr 8) and 0xFF))
+                        )
+                        if (grad > maxGrad) maxGrad = grad
+                        count++
+                    }
+                }
+                if (count < 4) continue
+
+                // Reject patches crossing hard facial features (hair, eyebrows, lip borders)
+                if (maxGrad > 72) continue
+
+                val dMeanR = (sumR / count).toFloat()
+                val dMeanG = (sumG / count).toFloat()
+                val dMeanB = (sumB / count).toFloat()
+                val dMeanLuma = sumLuma / count
+                val dStd = sqrt(max(0.0, (sumLumaSq / count) - (dMeanLuma * dMeanLuma))).toFloat()
+
+                val colorDiff = abs(dMeanR - targetR) + abs(dMeanG - targetG) + abs(dMeanB - targetB)
+                val textureDiff = abs(dStd - targetTextureStd)
+                val score = colorDiff * 1.1f + textureDiff * 2.2f + (maxGrad * 0.25f)
+
+                if (score < bestScore) {
+                    bestScore = score
+                    bestOffsetX = candX - anchorX
+                    bestOffsetY = candY - anchorY
+                }
+            }
+        }
+
+        return bestOffsetX to bestOffsetY
+    }
+
+    private fun sampleLocalMeanRgb(
+        pixels: IntArray,
+        w: Int,
+        h: Int,
+        cx: Int,
+        cy: Int,
+        radius: Int
+    ): FloatArray {
+        val yMin = max(0, cy - radius)
+        val yMax = min(h - 1, cy + radius)
+        val xMin = max(0, cx - radius)
+        val xMax = min(w - 1, cx + radius)
+
+        var sumR = 0
+        var sumG = 0
+        var sumB = 0
+        var count = 0
+        for (y in yMin..yMax) {
+            val row = y * w
+            for (x in xMin..xMax) {
+                val c = pixels[row + x]
+                sumR += (c shr 16) and 0xFF
+                sumG += (c shr 8) and 0xFF
+                sumB += c and 0xFF
+                count++
+            }
+        }
+        if (count == 0) return floatArrayOf(0f, 0f, 0f)
+        val inv = 1f / count
+        return floatArrayOf(sumR * inv, sumG * inv, sumB * inv)
+    }
+
     private suspend fun detectFacesOnDevice(source: Bitmap): List<Face> {
         val options = FaceDetectorOptions.Builder()
             .setPerformanceMode(FaceDetectorOptions.PERFORMANCE_MODE_ACCURATE)
-            .setLandmarkMode(FaceDetectorOptions.LANDMARK_MODE_ALL)
-            .setContourMode(FaceDetectorOptions.CONTOUR_MODE_ALL)
+            .setLandmarkMode(FaceLandmark.LANDMARK_MODE_ALL)
+            .setContourMode(FaceContour.CONTOUR_MODE_ALL)
             .setMinFaceSize(0.10f)
             .build()
         val detector = FaceDetection.getClient(options)
@@ -546,7 +784,6 @@ object PhotoRetouchEngine {
                 val cLuma = 0.299f * cr + 0.587f * cg + 0.114f * cb
                 val cRedness = cr - (cg + cb) * 0.5f
 
-                // Sample 8 surrounding skin ring points at ringDist
                 var ringLumaSum = 0f
                 var ringRedSum = 0f
                 var ringSkinCount = 0
@@ -579,7 +816,6 @@ object PhotoRetouchEngine {
                 val lumaDip = meanRingLuma - cLuma
                 val rednessSpike = cRedness - meanRingRed
 
-                // Focal acne/blemish shows localized redness spike and/or focal luminance dip
                 val anomalyScore = rednessSpike * 1.35f + lumaDip * 0.85f
                 if (anomalyScore > 14.5f && (rednessSpike > 6.5f || lumaDip > 11f)) {
                     candidates.add(BlemishCandidate(x, y, spotRadius, anomalyScore))
@@ -587,7 +823,6 @@ object PhotoRetouchEngine {
             }
         }
 
-        // Non-maximum suppression so overlapping detections merge cleanly
         val sorted = candidates.sortedByDescending { it.score }
         val selected = mutableListOf<BlemishCandidate>()
         val minSeparation = spotRadius * 2.4f
