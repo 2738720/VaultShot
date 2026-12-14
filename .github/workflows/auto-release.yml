@@ -114,7 +114,11 @@ jobs:
           BASE_PATCH=$(echo "$BASE_VERSION" | awk -F. '{print $3}')
           LATEST_TAG=$(git tag --list "v${MAJOR_MINOR}.*" --sort=-v:refname | head -n 1)
           PREVIOUS_TAG=$(git tag --sort=-v:refname | head -n 1)
-          if [ -n "$LATEST_TAG" ]; then
+          EXISTING_TAG_COMMIT=$(git rev-list -n 1 "v${BASE_VERSION}" 2>/dev/null || true)
+          HEAD_COMMIT=$(git rev-parse HEAD)
+          if [ -n "$EXISTING_TAG_COMMIT" ] && [ "$EXISTING_TAG_COMMIT" = "$HEAD_COMMIT" ]; then
+            APP_VERSION="$BASE_VERSION"
+          elif [ -n "$LATEST_TAG" ]; then
             LATEST_PATCH=$(echo "${LATEST_TAG#v}" | awk -F. '{print $3}')
             if [[ "$LATEST_PATCH" =~ ^[0-9]+$ ]]; then
               NEXT_PATCH=$((LATEST_PATCH + 1))
@@ -216,7 +220,31 @@ jobs:
           fi
           cat CURRENT_RELEASE_NOTES.md
 
+      - name: Check if GitHub Release already exists
+        id: check_release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          APP_VERSION: ${{ env.APP_VERSION }}
+        run: |
+          if gh release view "v${APP_VERSION}" >/dev/null 2>&1; then
+            echo "exists=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "exists=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Upload APKs to existing GitHub Release
+        if: steps.check_release.outputs.exists == 'true'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          APP_VERSION: ${{ env.APP_VERSION }}
+        run: |
+          gh release upload "v${APP_VERSION}" \
+            "VaultShot-v${APP_VERSION}-arm64.apk" \
+            "VaultShot-v${APP_VERSION}-arm32.apk" \
+            --clobber
+
       - name: Create GitHub Release
+        if: steps.check_release.outputs.exists != 'true'
         uses: softprops/action-gh-release@v2
         with:
           tag_name: v${{ env.APP_VERSION }}
