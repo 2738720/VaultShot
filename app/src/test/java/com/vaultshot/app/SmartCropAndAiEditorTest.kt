@@ -374,4 +374,90 @@ class SmartCropAndAiEditorTest {
         assertTrue("Expected blemish green channel to recover toward skin tone (was $healedGreen)", healedGreen > 140)
         assertEquals("Outer untouched pixel must remain identical", skinPx, pixels[4 * w + 4])
     }
+
+    @Test
+    fun `poisson healSpotInPlace preserves curved lighting gradient and skin texture without smudging`() {
+        val w = 96
+        val h = 96
+        val pixels = IntArray(w * h)
+        // Curved cheek illumination + realistic micro-pore texture
+        for (y in 0 until h) {
+            for (x in 0 until w) {
+                val grad = ((x - 48) * 0.45f + (y - 48) * 0.25f).toInt()
+                val pore = if (((x * 7 + y * 13) % 5) == 0) -6 else 3
+                val r = (210 + grad + pore).coerceIn(0, 255)
+                val g = (162 + grad + pore).coerceIn(0, 255)
+                val b = (138 + grad + pore).coerceIn(0, 255)
+                pixels[y * w + x] = (0xFF shl 24) or (r shl 16) or (g shl 8) or b
+            }
+        }
+        // Inject inflamed red acne spot at center (48, 48)
+        for (dy in -4..4) {
+            for (dx in -4..4) {
+                if (dx * dx + dy * dy <= 16) {
+                    pixels[(48 + dy) * w + (48 + dx)] = (0xFF shl 24) or (205 shl 16) or (65 shl 8) or 60
+                }
+            }
+        }
+
+        com.vaultshot.app.domain.studio.PhotoRetouchEngine.healSpotInPlace(
+            pixels = pixels,
+            w = w,
+            h = h,
+            cx = 48,
+            cy = 48,
+            radiusPx = 8
+        )
+
+        val center = pixels[48 * w + 48]
+        val centerG = (center shr 8) and 0xFF
+        val centerB = center and 0xFF
+        assertTrue("Expected green channel to recover seamlessly (was $centerG)", centerG in 148..178)
+        assertTrue("Expected blue channel to recover seamlessly (was $centerB)", centerB in 124..154)
+
+        // Verify local micro-texture is preserved (not a flat plastic smudge)
+        var minLuma = 255
+        var maxLuma = 0
+        for (dy in -3..3) {
+            for (dx in -3..3) {
+                val px = pixels[(48 + dy) * w + (48 + dx)]
+                val luma = ((0.299 * ((px shr 16) and 0xFF)) + (0.587 * ((px shr 8) and 0xFF)) + (0.114 * (px and 0xFF))).toInt()
+                if (luma < minLuma) minLuma = luma
+                if (luma > maxLuma) maxLuma = luma
+            }
+        }
+        assertTrue("Expected healed skin to retain pore texture variance (range=${maxLuma - minLuma})", (maxLuma - minLuma) >= 4)
+    }
+
+    @Test
+    fun `CloudAiConfig supportsGenerativeImageEdit enables Gemini OpenAI OpenRouter and disables Offline Claude`() {
+        val gemini = com.vaultshot.app.domain.ai.CloudAiConfig(
+            mode = com.vaultshot.app.data.preferences.AiProviderMode.GEMINI,
+            otherPreset = com.vaultshot.app.data.preferences.OtherAiProviderPreset.OPENAI,
+            apiKey = "test-key",
+            indexingModel = "",
+            askModel = "",
+            customBaseUrl = ""
+        )
+        assertTrue(gemini.supportsGenerativeImageEdit)
+
+        val openai = gemini.copy(
+            mode = com.vaultshot.app.data.preferences.AiProviderMode.OTHER_PROVIDER,
+            otherPreset = com.vaultshot.app.data.preferences.OtherAiProviderPreset.OPENAI
+        )
+        assertTrue(openai.supportsGenerativeImageEdit)
+
+        val openrouter = openai.copy(
+            otherPreset = com.vaultshot.app.data.preferences.OtherAiProviderPreset.OPENROUTER
+        )
+        assertTrue(openrouter.supportsGenerativeImageEdit)
+
+        val claude = openai.copy(
+            otherPreset = com.vaultshot.app.data.preferences.OtherAiProviderPreset.CLAUDE
+        )
+        assertFalse(claude.supportsGenerativeImageEdit)
+
+        val offline = gemini.copy(mode = com.vaultshot.app.data.preferences.AiProviderMode.OFFLINE_ONLY)
+        assertFalse(offline.supportsGenerativeImageEdit)
+    }
 }

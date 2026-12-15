@@ -95,6 +95,22 @@ data class CloudAiConfig(
             AiProviderMode.OTHER_PROVIDER -> otherPreset.label
             AiProviderMode.OFFLINE_ONLY -> "Offline Only"
         }
+
+    val supportsGenerativeImageEdit: Boolean
+        get() {
+            if (!isConfigured) return false
+            return when (mode) {
+                AiProviderMode.GEMINI -> true
+                AiProviderMode.OFFLINE_ONLY -> false
+                AiProviderMode.OTHER_PROVIDER -> {
+                    val baseLower = effectiveBaseUrl.lowercase()
+                    otherPreset == OtherAiProviderPreset.OPENAI ||
+                        otherPreset == OtherAiProviderPreset.OPENROUTER ||
+                        baseLower.contains("api.openai.com") ||
+                        baseLower.contains("openrouter.ai")
+                }
+            }
+        }
 }
 
 fun VaultSettingsState.toCloudAiConfig(): CloudAiConfig = CloudAiConfig(
@@ -427,6 +443,373 @@ class CloudAiClient {
                 disableThinking = disableThinking
             )
             stripCodeFences(raw).trim()
+        }
+    }
+
+    suspend fun editImage(
+        config: CloudAiConfig,
+        prompt: String,
+        sourcePngBytes: ByteArray,
+        guideImagePngBytes: ByteArray? = null,
+        openAiAlphaMaskPngBytes: ByteArray? = null
+    ): Result<ByteArray> = withContext(Dispatchers.IO) {
+        if (!config.supportsGenerativeImageEdit) {
+            return@withContext Result.failure(
+                IllegalStateException("Configured AI provider does not support generative image editing.")
+            )
+        }
+        runCatching {
+            when {
+                config.mode == AiProviderMode.GEMINI -> callGeminiImageEdit(
+                    apiKey = config.cleanApiKey,
+                    prompt = prompt,
+                    sourcePngBytes = sourcePngBytes,
+                    guideImagePngBytes = guideImagePngBytes
+                )
+
+                config.otherPreset == OtherAiProviderPreset.OPENAI ||
+                    config.effectiveBaseUrl.contains("api.openai.com", ignoreCase = true) -> callOpenAiImageEdit(
+                    config = config,
+                    prompt = prompt,
+                    sourcePngBytes = sourcePngBytes,
+                    alphaMaskPngBytes = openAiAlphaMaskPngBytes
+                )
+
+                config.otherPreset == OtherAiProviderPreset.OPENROUTER ||
+                    config.effectiveBaseUrl.contains("openrouter.ai", ignoreCase = true) -> callOpenRouterImageEdit(
+                    config = config,
+                    prompt = prompt,
+                    sourcePngBytes = sourcePngBytes,
+                    guideImagePngBytes = guideImagePngBytes
+                )
+
+                else -> throw IllegalStateException(
+                    "${config.providerDisplayLabel} does not support generative image editing."
+                )
+            }
+        }
+    }
+
+    private fun callGeminiImageEdit(
+        apiKey: String,
+        prompt: String,
+        sourcePngBytes: ByteArray,
+        guideImagePngBytes: ByteArray?
+    ): ByteArray {
+        val cleanKey = AiDefaults.sanitizeApiKey(apiKey)
+        val payload = buildJsonObject {
+            put(
+                "contents",
+                buildJsonArray {
+                    add(
+                        buildJsonObject {
+                            put("role", "user")
+                            put(
+                                "parts",
+                                buildJsonArray {
+                                    add(
+                                        buildJsonObject {
+                                            put(
+                                                "inline_data",
+                                                buildJsonObject {
+                                                    put("mime_type", "image/png")
+                                                    put(
+                                                        "data",
+                                                        Base64.encodeToString(sourcePngBytes, Base64.NO_WRAP)
+                                                    )
+                                                }
+                                            )
+                                        }
+                                    )
+                                    if (guideImagePngBytes != null) {
+                                        add(
+                                            buildJsonObject {
+                                                put(
+                                                    "inline_data",
+                                                    buildJsonObject {
+                                                        put("mime_type", "image/png")
+                                                        put(
+                                                            "data",
+                                                            Base64.encodeToString(guideImagePngBytes, Base64.NO_WRAP)
+                                                        )
+                                                    }
+                                                )
+                                            }
+                                        )
+                                    }
+                                    add(buildJsonObject { put("text", prompt) })
+                                }
+                            )
+                        }
+                    )
+                }
+            )
+            put(
+                "generationConfig",
+                buildJsonObject {
+                    put("temperature", 0.15)
+                    put(
+                        "responseModalities",
+                        buildJsonArray {
+                            add(JsonPrimitive("IMAGE"))
+                            add(JsonPrimitive("TEXT"))
+                        }
+                    )
+                }
+            )
+        }.toString()
+
+        var lastError: Exception? = null
+        for (model in GEMINI_IMAGE_EDIT_MODELS) {
+            val url = "https://generativelanguage.googleapis.com/v1beta/models/$model:generateContent"
+            val request = Request.Builder()
+                .url(url)
+                .header("x-goog-api-key", cleanKey)
+                .header("Content-Type", "application/json")
+                .post(payload.toRequestBody(JSON_MEDIA_TYPE))
+                .build()
+            try {
+                val bodyString = executeRequest(request, "Google Gemini Image", model)
+                val decoded = extractGeminiImageBytes(bodyString)
+                if (decoded != null && decoded.isNotEmpty()) {
+                    return decoded
+                }
+                lastError = IOException("Gemini ($model) did not return an edited image.")
+            } catch (http: CloudAiHttpException) {
+                lastError = http
+                val retryableModelMiss = http.statusCode == 404 ||
+                    (http.statusCode == 400 && (
+                        http.message.orEmpty().contains("not found", ignoreCase = true) ||
+                            http.message.orEmpty().contains("not supported", ignoreCase = true) ||
+                            http.message.orEmpty().contains("modalities", ignoreCase = true)
+                        ))
+                if (!retryableModelMiss) {
+                    throw http
+                }
+                Log.i(TAG, "Gemini image model $model unavailable (${http.statusCode}); trying fallback.")
+            }
+        }
+        throw lastError ?: IOException("Gemini image editing failed.")
+    }
+
+    private fun extractGeminiImageBytes(bodyString: String): ByteArray? {
+        val root = json.parseToJsonElement(bodyString).jsonObject
+        val candidates = root["candidates"]?.jsonArray ?: return null
+        for (cand in candidates) {
+            val parts = cand.jsonObject["content"]?.jsonObject?.get("parts")?.jsonArray ?: continue
+            for (part in parts) {
+                val partObj = part.jsonObject
+                val inlineData = (partObj["inlineData"] ?: partObj["inline_data"]) as? JsonObject ?: continue
+                val b64 = inlineData["data"]?.jsonPrimitive?.contentOrNull?.trim()
+                if (!b64.isNullOrBlank()) {
+                    return Base64.decode(b64, Base64.DEFAULT)
+                }
+            }
+        }
+        return null
+    }
+
+    private fun callOpenAiImageEdit(
+        config: CloudAiConfig,
+        prompt: String,
+        sourcePngBytes: ByteArray,
+        alphaMaskPngBytes: ByteArray?
+    ): ByteArray {
+        val rawBase = config.effectiveBaseUrl.trim().trimEnd('/')
+            .removeSuffix("/chat/completions")
+            .ifBlank { OtherAiProviderPreset.OPENAI.defaultBaseUrl }
+        val url = "$rawBase/images/edits"
+        val sourceDataUrl = "data:image/png;base64," + Base64.encodeToString(sourcePngBytes, Base64.NO_WRAP)
+        val maskDataUrl = alphaMaskPngBytes?.let {
+            "data:image/png;base64," + Base64.encodeToString(it, Base64.NO_WRAP)
+        }
+
+        var lastError: Exception? = null
+        for (model in OPENAI_IMAGE_EDIT_MODELS) {
+            val payload = buildJsonObject {
+                put("model", model)
+                put(
+                    "images",
+                    buildJsonArray {
+                        add(buildJsonObject { put("image_url", sourceDataUrl) })
+                    }
+                )
+                if (maskDataUrl != null) {
+                    put("mask", buildJsonObject { put("image_url", maskDataUrl) })
+                }
+                put("prompt", prompt)
+                put("quality", "high")
+            }.toString()
+
+            val request = Request.Builder()
+                .url(url)
+                .header("Authorization", "Bearer ${config.cleanApiKey}")
+                .header("Content-Type", "application/json")
+                .post(payload.toRequestBody(JSON_MEDIA_TYPE))
+                .build()
+            try {
+                val bodyString = executeRequest(request, "OpenAI Image", model)
+                val root = json.parseToJsonElement(bodyString).jsonObject
+                val firstItem = root["data"]?.jsonArray?.firstOrNull()?.jsonObject
+                val b64 = firstItem?.get("b64_json")?.jsonPrimitive?.contentOrNull?.trim()
+                if (!b64.isNullOrBlank()) {
+                    return Base64.decode(b64, Base64.DEFAULT)
+                }
+                val imgUrl = firstItem?.get("url")?.jsonPrimitive?.contentOrNull?.trim()
+                if (!imgUrl.isNullOrBlank()) {
+                    return downloadImageBytes(imgUrl)
+                }
+                lastError = IOException("OpenAI ($model) returned no edited image data.")
+            } catch (http: CloudAiHttpException) {
+                lastError = http
+                if (http.statusCode != 404 && http.statusCode != 400) {
+                    throw http
+                }
+                Log.i(TAG, "OpenAI image model $model rejected (${http.statusCode}); trying fallback.")
+            }
+        }
+        throw lastError ?: IOException("OpenAI image editing failed.")
+    }
+
+    private fun callOpenRouterImageEdit(
+        config: CloudAiConfig,
+        prompt: String,
+        sourcePngBytes: ByteArray,
+        guideImagePngBytes: ByteArray?
+    ): ByteArray {
+        val rawBase = config.effectiveBaseUrl.trim().trimEnd('/')
+            .ifBlank { OtherAiProviderPreset.OPENROUTER.defaultBaseUrl }
+        val url = if (rawBase.endsWith("/chat/completions")) rawBase else "$rawBase/chat/completions"
+        val sourceDataUrl = "data:image/png;base64," + Base64.encodeToString(sourcePngBytes, Base64.NO_WRAP)
+        val guideDataUrl = guideImagePngBytes?.let {
+            "data:image/png;base64," + Base64.encodeToString(it, Base64.NO_WRAP)
+        }
+
+        var lastError: Exception? = null
+        for (model in OPENROUTER_IMAGE_EDIT_MODELS) {
+            val payload = buildJsonObject {
+                put("model", model)
+                put(
+                    "modalities",
+                    buildJsonArray {
+                        add(JsonPrimitive("image"))
+                        add(JsonPrimitive("text"))
+                    }
+                )
+                put(
+                    "messages",
+                    buildJsonArray {
+                        add(
+                            buildJsonObject {
+                                put("role", "user")
+                                put(
+                                    "content",
+                                    buildJsonArray {
+                                        add(
+                                            buildJsonObject {
+                                                put("type", "image_url")
+                                                put("image_url", buildJsonObject { put("url", sourceDataUrl) })
+                                            }
+                                        )
+                                        if (guideDataUrl != null) {
+                                            add(
+                                                buildJsonObject {
+                                                    put("type", "image_url")
+                                                    put("image_url", buildJsonObject { put("url", guideDataUrl) })
+                                                }
+                                            )
+                                        }
+                                        add(
+                                            buildJsonObject {
+                                                put("type", "text")
+                                                put("text", prompt)
+                                            }
+                                        )
+                                    }
+                                )
+                            }
+                        )
+                    }
+                )
+            }.toString()
+
+            val request = Request.Builder()
+                .url(url)
+                .header("Authorization", "Bearer ${config.cleanApiKey}")
+                .header("Content-Type", "application/json")
+                .header("HTTP-Referer", "https://github.com/2738720/VaultShot")
+                .header("X-Title", "VaultShot")
+                .post(payload.toRequestBody(JSON_MEDIA_TYPE))
+                .build()
+
+            try {
+                val bodyString = executeRequest(request, "OpenRouter Image", model)
+                val decoded = extractOpenRouterImageBytes(bodyString)
+                if (decoded != null && decoded.isNotEmpty()) {
+                    return decoded
+                }
+                lastError = IOException("OpenRouter ($model) did not return an edited image.")
+            } catch (http: CloudAiHttpException) {
+                lastError = http
+                if (http.statusCode != 404 && http.statusCode != 400) {
+                    throw http
+                }
+                Log.i(TAG, "OpenRouter image model $model rejected (${http.statusCode}); trying fallback.")
+            }
+        }
+        throw lastError ?: IOException("OpenRouter image editing failed.")
+    }
+
+    private fun extractOpenRouterImageBytes(bodyString: String): ByteArray? {
+        val root = json.parseToJsonElement(bodyString).jsonObject
+        val msg = root["choices"]?.jsonArray?.firstOrNull()?.jsonObject?.get("message")?.jsonObject
+            ?: return null
+
+        val imagesArr = msg["images"]?.jsonArray
+        if (imagesArr != null) {
+            for (imgEl in imagesArr) {
+                val imgObj = imgEl as? JsonObject ?: continue
+                val url = imgObj["image_url"]?.jsonObject?.get("url")?.jsonPrimitive?.contentOrNull
+                    ?: imgObj["url"]?.jsonPrimitive?.contentOrNull
+                    ?: continue
+                decodeDataUrlOrDownload(url)?.let { return it }
+            }
+        }
+
+        val contentArr = msg["content"] as? JsonArray
+        if (contentArr != null) {
+            for (part in contentArr) {
+                val partObj = part as? JsonObject ?: continue
+                val url = partObj["image_url"]?.jsonObject?.get("url")?.jsonPrimitive?.contentOrNull
+                    ?: partObj["url"]?.jsonPrimitive?.contentOrNull
+                    ?: continue
+                decodeDataUrlOrDownload(url)?.let { return it }
+            }
+        }
+        return null
+    }
+
+    private fun decodeDataUrlOrDownload(url: String): ByteArray? {
+        val trimmed = url.trim()
+        if (trimmed.startsWith("data:image", ignoreCase = true)) {
+            val comma = trimmed.indexOf(',')
+            if (comma > 0 && comma < trimmed.lastIndex) {
+                return Base64.decode(trimmed.substring(comma + 1), Base64.DEFAULT)
+            }
+        }
+        if (trimmed.startsWith("http://", ignoreCase = true) || trimmed.startsWith("https://", ignoreCase = true)) {
+            return downloadImageBytes(trimmed)
+        }
+        return null
+    }
+
+    private fun downloadImageBytes(url: String): ByteArray {
+        val req = Request.Builder().url(url).get().build()
+        httpClient.newCall(req).execute().use { resp ->
+            if (!resp.isSuccessful) {
+                throw IOException("Failed to download edited image (HTTP ${resp.code}).")
+            }
+            return resp.body?.bytes() ?: throw IOException("Downloaded edited image was empty.")
         }
     }
 
@@ -1497,6 +1880,18 @@ class CloudAiClient {
     companion object {
         private const val TAG = "CloudAiClient"
         private const val GEMINI_MODELS_URL = "https://generativelanguage.googleapis.com/v1beta/models"
+        private val GEMINI_IMAGE_EDIT_MODELS = listOf(
+            "gemini-3.1-flash-image-preview",
+            "gemini-2.5-flash-image"
+        )
+        private val OPENAI_IMAGE_EDIT_MODELS = listOf(
+            "gpt-image-2.5-flare",
+            "gpt-image-1.5"
+        )
+        private val OPENROUTER_IMAGE_EDIT_MODELS = listOf(
+            "google/gemini-3.1-flash-image-preview",
+            "google/gemini-2.5-flash-image"
+        )
         private val JSON_MEDIA_TYPE = "application/json; charset=utf-8".toMediaType()
         private const val MAX_EXPANDED_QUERY_TERMS = 6
         private val FORBIDDEN_EXPANSION_FILLER_WORDS = setOf(
@@ -1579,6 +1974,35 @@ class CloudAiClient {
                 try {
                     ByteArrayOutputStream().use { out ->
                         toEncode.compress(Bitmap.CompressFormat.JPEG, quality, out)
+                        out.toByteArray()
+                    }
+                } finally {
+                    if (scaled != null && scaled !== bitmap && !scaled.isRecycled) {
+                        scaled.recycle()
+                    }
+                }
+            }.getOrNull()
+        }
+
+        fun encodeBitmapToPng(
+            bitmap: Bitmap,
+            maxDimensionPx: Int = 1024
+        ): ByteArray? {
+            if (bitmap.isRecycled || bitmap.width <= 0 || bitmap.height <= 0) return null
+            return runCatching {
+                val longest = maxOf(bitmap.width, bitmap.height)
+                val scaled: Bitmap? = if (longest > maxDimensionPx) {
+                    val scale = maxDimensionPx.toFloat() / longest.toFloat()
+                    val targetW = (bitmap.width * scale).toInt().coerceAtLeast(1)
+                    val targetH = (bitmap.height * scale).toInt().coerceAtLeast(1)
+                    Bitmap.createScaledBitmap(bitmap, targetW, targetH, true)
+                } else {
+                    null
+                }
+                val toEncode = scaled ?: bitmap
+                try {
+                    ByteArrayOutputStream().use { out ->
+                        toEncode.compress(Bitmap.CompressFormat.PNG, 100, out)
                         out.toByteArray()
                     }
                 } finally {

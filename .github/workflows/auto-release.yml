@@ -102,6 +102,8 @@ jobs:
           echo "KEY_PASSWORD=$RESOLVED_KEY_PASS" >> "$GITHUB_ENV"
 
       - name: Compute next semantic version
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           git fetch --prune --prune-tags --tags --force
           BASE_VERSION=$(grep -E '^\s*versionName\s*=' app/build.gradle.kts | head -n 1 | sed -E 's/.*"([^"]+)".*/\1/')
@@ -117,7 +119,17 @@ jobs:
           PREVIOUS_TAG=$(git tag --sort=-v:refname | head -n 1)
           EXISTING_TAG_COMMIT=$(git rev-list -n 1 "v${BASE_VERSION}" 2>/dev/null || true)
           HEAD_COMMIT=$(git rev-parse HEAD)
-          if [ -n "$EXISTING_TAG_COMMIT" ] && [ "$EXISTING_TAG_COMMIT" = "$HEAD_COMMIT" ]; then
+
+          # If the latest GitHub Release is currently a Pre-release, reuse its tag so APKs & notes
+          # are updated in place until you promote it to a full release in GitHub's UI.
+          OPEN_PRERELEASE_TAG=$(gh release list --limit 1 --json tagName,isPrerelease --jq 'if length > 0 and .[0].isPrerelease then .[0].tagName else "" end' 2>/dev/null || true)
+          IS_UPDATING_PRERELEASE="false"
+
+          if [ -n "$OPEN_PRERELEASE_TAG" ]; then
+            APP_VERSION="${OPEN_PRERELEASE_TAG#v}"
+            IS_UPDATING_PRERELEASE="true"
+            echo "Detected active pre-release $OPEN_PRERELEASE_TAG — updating its APKs and notes in place."
+          elif [ -n "$EXISTING_TAG_COMMIT" ] && [ "$EXISTING_TAG_COMMIT" = "$HEAD_COMMIT" ]; then
             APP_VERSION="$BASE_VERSION"
           elif [ -n "$LATEST_TAG" ]; then
             LATEST_PATCH=$(echo "${LATEST_TAG#v}" | awk -F. '{print $3}')
@@ -146,7 +158,8 @@ jobs:
           echo "APP_VERSION=$APP_VERSION" >> "$GITHUB_ENV"
           echo "APP_VERSION_CODE=$APP_VERSION_CODE" >> "$GITHUB_ENV"
           echo "PREVIOUS_TAG=$PREVIOUS_TAG" >> "$GITHUB_ENV"
-          echo "Resolved release version: v$APP_VERSION (versionCode=$APP_VERSION_CODE, latest tag: ${LATEST_TAG:-none}, tagCount=$TAG_COUNT, runNumber=${{ github.run_number }})"
+          echo "IS_UPDATING_PRERELEASE=$IS_UPDATING_PRERELEASE" >> "$GITHUB_ENV"
+          echo "Resolved release version: v$APP_VERSION (versionCode=$APP_VERSION_CODE, prereleaseUpdate=$IS_UPDATING_PRERELEASE, latest tag: ${LATEST_TAG:-none}, tagCount=$TAG_COUNT, runNumber=${{ github.run_number }})"
 
       - name: Set up Gradle
         uses: gradle/actions/setup-gradle@v4
@@ -233,16 +246,24 @@ jobs:
             echo "exists=false" >> "$GITHUB_OUTPUT"
           fi
 
-      - name: Upload APKs to existing GitHub Release
+      - name: Upload APKs and update notes on existing GitHub Release
         if: steps.check_release.outputs.exists == 'true'
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           APP_VERSION: ${{ env.APP_VERSION }}
+          IS_UPDATING_PRERELEASE: ${{ env.IS_UPDATING_PRERELEASE }}
         run: |
+          if [ "$IS_UPDATING_PRERELEASE" = "true" ]; then
+            git tag -f "v${APP_VERSION}" HEAD
+            git push origin "refs/tags/v${APP_VERSION}" --force
+          fi
           gh release upload "v${APP_VERSION}" \
             "VaultShot-v${APP_VERSION}-arm64.apk" \
             "VaultShot-v${APP_VERSION}-arm32.apk" \
             --clobber
+          if [ -s CURRENT_RELEASE_NOTES.md ]; then
+            gh release edit "v${APP_VERSION}" --notes-file CURRENT_RELEASE_NOTES.md
+          fi
 
       - name: Create GitHub Release
         if: steps.check_release.outputs.exists != 'true'

@@ -336,10 +336,13 @@ fun RetouchToolPanel(
     selectedTool: RetouchToolMode,
     brushWidthNorm: Float,
     skinSmoothStrength: Float,
+    useGenerativeRetouch: Boolean,
+    canUseGenerativeRetouch: Boolean,
     isProcessingAi: Boolean,
     onSelectTool: (RetouchToolMode) -> Unit,
     onBrushWidthChange: (Float) -> Unit,
     onSkinSmoothStrengthChange: (Float) -> Unit,
+    onToggleGenerativeRetouch: (Boolean) -> Unit,
     onAutoBlemishCleanup: () -> Unit,
     onApplySkinSmooth: () -> Unit
 ) {
@@ -453,11 +456,53 @@ fun RetouchToolPanel(
                         .testTag("studio_retouch_brush_slider")
                 )
             }
-            Text(
-                text = "Tap or brush over any blemish or spot — heals texture without altering surrounding skin",
-                style = MaterialTheme.typography.labelSmall,
-                color = Color(0xFF94A3B8)
-            )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = when {
+                        useGenerativeRetouch && canUseGenerativeRetouch ->
+                            "AI Generative Heal: reconstructs natural skin & pores"
+                        useGenerativeRetouch && !canUseGenerativeRetouch ->
+                            "Add a Gemini, OpenAI, or OpenRouter key for AI Gen — using Poisson heal"
+                        else ->
+                            "Instant Local Heal: Poisson seamless texture cloning"
+                    },
+                    style = MaterialTheme.typography.labelSmall,
+                    color = Color(0xFF94A3B8),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f).padding(end = 8.dp)
+                )
+                Surface(
+                    onClick = { onToggleGenerativeRetouch(!useGenerativeRetouch) },
+                    enabled = !isProcessingAi,
+                    shape = RoundedCornerShape(999.dp),
+                    color = if (useGenerativeRetouch && canUseGenerativeRetouch) {
+                        StudioAccent.copy(alpha = 0.22f)
+                    } else {
+                        StudioCardBg
+                    },
+                    border = BorderStroke(
+                        1.dp,
+                        if (useGenerativeRetouch && canUseGenerativeRetouch) {
+                            StudioAccent
+                        } else {
+                            Color.White.copy(alpha = 0.16f)
+                        }
+                    ),
+                    modifier = Modifier.testTag("studio_retouch_gen_toggle")
+                ) {
+                    Text(
+                        text = if (useGenerativeRetouch) "AI Gen" else "Local",
+                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                        color = if (useGenerativeRetouch && canUseGenerativeRetouch) StudioAccent else Color(0xFFCBD5E1),
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+                    )
+                }
+            }
         } else {
             Row(
                 modifier = Modifier.fillMaxWidth(),

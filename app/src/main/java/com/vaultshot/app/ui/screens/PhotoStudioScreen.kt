@@ -418,10 +418,13 @@ fun PhotoStudioScreen(
                             selectedTool = uiState.selectedRetouchTool,
                             brushWidthNorm = uiState.retouchBrushWidthNorm,
                             skinSmoothStrength = uiState.skinSmoothStrength,
+                            useGenerativeRetouch = uiState.useGenerativeRetouch,
+                            canUseGenerativeRetouch = uiState.canUseGenerativeRetouch,
                             isProcessingAi = uiState.isProcessingAi,
                             onSelectTool = { viewModel.selectRetouchTool(it) },
                             onBrushWidthChange = { viewModel.setRetouchBrushWidth(it) },
                             onSkinSmoothStrengthChange = { viewModel.setSkinSmoothStrength(it) },
+                            onToggleGenerativeRetouch = { viewModel.setUseGenerativeRetouch(it) },
                             onAutoBlemishCleanup = { viewModel.runAutoBlemishCleanup() },
                             onApplySkinSmooth = { viewModel.applySkinSmoothing() }
                         )

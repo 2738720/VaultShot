@@ -59,6 +59,8 @@ data class PhotoStudioUiState(
     val selectedRetouchTool: RetouchToolMode = RetouchToolMode.SPOT_HEAL,
     val retouchBrushWidthNorm: Float = 0.032f,
     val skinSmoothStrength: Float = 0.45f,
+    val useGenerativeRetouch: Boolean = true,
+    val canUseGenerativeRetouch: Boolean = false,
     val selectedMarkupTool: MarkupToolMode = MarkupToolMode.PEN,
     val selectedMarkupColorArgb: Int = 0xFF38BDF8.toInt(),
     val markupBrushWidthNorm: Float = 0.014f,
@@ -150,6 +152,9 @@ class PhotoStudioViewModel(
 
             val originalCopy = loaded.copy(Bitmap.Config.ARGB_8888, false)
             val initialPreview = loaded.copy(Bitmap.Config.ARGB_8888, false)
+            val canGenRetouch = runCatching {
+                repository.currentCloudAiConfig().supportsGenerativeImageEdit
+            }.getOrDefault(false)
 
             _uiState.update {
                 it.copy(
@@ -157,6 +162,7 @@ class PhotoStudioViewModel(
                     displayName = item.displayName,
                     sourceUri = item.effectiveMediaUri,
                     isLockedItem = item.isLocked,
+                    canUseGenerativeRetouch = canGenRetouch,
                     originalPreviewBitmap = originalCopy,
                     renderedPreviewBitmap = initialPreview
                 )
@@ -329,6 +335,10 @@ class PhotoStudioViewModel(
         _uiState.update { it.copy(skinSmoothStrength = strength.coerceIn(0.10f, 1.0f)) }
     }
 
+    fun setUseGenerativeRetouch(enabled: Boolean) {
+        _uiState.update { it.copy(useGenerativeRetouch = enabled) }
+    }
+
     fun applyRetouchHealStroke(previewPoints: List<NormPoint>) {
         val base = workingBaseBitmap ?: return
         if (previewPoints.isEmpty() || _uiState.value.isProcessingAi) return
@@ -338,16 +348,30 @@ class PhotoStudioViewModel(
             geo.mapPreviewNormToBaseNorm(pt.x, pt.y, base.width, base.height)
         }
         val brushNorm = _uiState.value.retouchBrushWidthNorm
+        val wantGenerative = _uiState.value.useGenerativeRetouch
 
         viewModelScope.launch {
-            _uiState.update { it.copy(isProcessingAi = true, processingLabel = "Healing blemish…") }
+            val config = repository.currentCloudAiConfig()
+            val isOnline = withContext(Dispatchers.IO) { repository.isDeviceOnline() }
+            val willUseAi = wantGenerative && isOnline && config.supportsGenerativeImageEdit
+            _uiState.update {
+                it.copy(
+                    canUseGenerativeRetouch = config.supportsGenerativeImageEdit,
+                    isProcessingAi = true,
+                    processingLabel = if (willUseAi) "AI reconstructing natural skin…" else "Healing blemish…"
+                )
+            }
             try {
-                val healed = PhotoRetouchEngine.healStroke(
+                val result = PhotoRetouchEngine.generativeHealStroke(
                     source = base,
                     points = mappedPoints,
-                    brushRadiusNorm = brushNorm
+                    brushRadiusNorm = brushNorm,
+                    cloudAiClient = repository.getCloudAiClient(),
+                    cloudAiConfig = config,
+                    isOnline = isOnline,
+                    allowCloudGenerative = wantGenerative
                 )
-                commitNewBaseRevision(healed)
+                commitNewBaseRevision(result.bitmap)
             } catch (e: Exception) {
                 _uiState.update {
                     it.copy(snackbarMessage = "Heal failed: ${e.message ?: "error"}")
@@ -361,29 +385,48 @@ class PhotoStudioViewModel(
     fun runAutoBlemishCleanup() {
         val base = workingBaseBitmap ?: return
         if (_uiState.value.isProcessingAi) return
+        val wantGenerative = _uiState.value.useGenerativeRetouch
 
         viewModelScope.launch {
+            val config = repository.currentCloudAiConfig()
+            val isOnline = withContext(Dispatchers.IO) { repository.isDeviceOnline() }
+            val willUseAi = wantGenerative && isOnline && config.supportsGenerativeImageEdit
             _uiState.update {
-                it.copy(isProcessingAi = true, processingLabel = "Detecting & healing blemishes…")
+                it.copy(
+                    canUseGenerativeRetouch = config.supportsGenerativeImageEdit,
+                    isProcessingAi = true,
+                    processingLabel = if (willUseAi) {
+                        "AI removing blemishes & restoring skin…"
+                    } else {
+                        "Detecting & healing blemishes…"
+                    }
+                )
             }
             try {
-                val res = PhotoRetouchEngine.autoDetectAndHealBlemishes(base)
+                val res = PhotoRetouchEngine.generativeAutoHealBlemishes(
+                    source = base,
+                    cloudAiClient = repository.getCloudAiClient(),
+                    cloudAiConfig = config,
+                    isOnline = isOnline,
+                    allowCloudGenerative = wantGenerative
+                )
                 res.fold(
-                    onSuccess = { (cleanedBitmap, count) ->
-                        if (count == 0) {
-                            if (cleanedBitmap !== base && !cleanedBitmap.isRecycled) {
-                                cleanedBitmap.recycle()
+                    onSuccess = { healResult ->
+                        if (healResult.healedCount == 0) {
+                            if (healResult.bitmap !== base && !healResult.bitmap.isRecycled) {
+                                healResult.bitmap.recycle()
                             }
                             _uiState.update {
                                 it.copy(snackbarMessage = "Skin looks clear! Tap any spot manually to touch up.")
                             }
                         } else {
-                            commitNewBaseRevision(cleanedBitmap)
-                            _uiState.update {
-                                it.copy(
-                                    snackbarMessage = "Healed $count blemish${if (count == 1) "" else "es"} on-device"
-                                )
+                            commitNewBaseRevision(healResult.bitmap)
+                            val msg = if (healResult.usedGenerativeAi) {
+                                "${healResult.engineLabel}: removed blemishes naturally"
+                            } else {
+                                "Healed ${healResult.healedCount} blemish${if (healResult.healedCount == 1) "" else "es"} on-device"
                             }
+                            _uiState.update { it.copy(snackbarMessage = msg) }
                         }
                     },
                     onFailure = { err ->

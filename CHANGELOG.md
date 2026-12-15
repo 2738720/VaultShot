@@ -1,3 +1,10 @@
+## What's New in VaultShot v2.6.0
+
+* **Upgraded AI Blemish Remover:** Remove acne, spots, and blemishes right inside Photo Studio with generative AI skin reconstruction (using your Gemini, OpenAI, or OpenRouter key) that preserves natural pores and surrounding details—plus a smudge-free offline Local heal mode and a quick **AI Gen / Local** toggle.
+* **Upgraded Smart Crop:** More accurate subject and framing detection for cleaner, better-balanced crops in a single tap.
+* **Improved Smart Photo Editor:** Smoother, more responsive editing tools with noticeably better enhancements and adjustments.
+* **Polish & Stability:** General performance improvements and bug fixes for a faster, smoother experience across your vault.
+
 ## What's New in VaultShot v2.5.6
 
 - **Silky-smooth fast scrolling:** Thumbnails now load faster when flicking quickly through your gallery without slowing down your screen.
