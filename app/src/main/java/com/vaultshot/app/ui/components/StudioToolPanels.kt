@@ -26,10 +26,12 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.RotateRight
+import androidx.compose.material.icons.automirrored.rounded.Undo
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.AutoFixHigh
 import androidx.compose.material.icons.rounded.BlurOn
 import androidx.compose.material.icons.rounded.Check
+import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.ContentCut
 import androidx.compose.material.icons.rounded.Crop
 import androidx.compose.material.icons.rounded.Draw
@@ -338,36 +340,55 @@ fun RetouchToolPanel(
     skinSmoothStrength: Float,
     useGenerativeRetouch: Boolean,
     canUseGenerativeRetouch: Boolean,
+    pendingStrokeCount: Int,
     isProcessingAi: Boolean,
     onSelectTool: (RetouchToolMode) -> Unit,
     onBrushWidthChange: (Float) -> Unit,
+    onBrushWidthChangeFinished: () -> Unit,
     onSkinSmoothStrengthChange: (Float) -> Unit,
     onToggleGenerativeRetouch: (Boolean) -> Unit,
+    onUndoPendingStroke: () -> Unit,
+    onClearPendingStrokes: () -> Unit,
+    onApplyPendingStrokes: () -> Unit,
     onAutoBlemishCleanup: () -> Unit,
     onApplySkinSmooth: () -> Unit
 ) {
+    val isObjectMode = selectedTool == RetouchToolMode.OBJECT_REMOVE
+    val isBrushMode = selectedTool == RetouchToolMode.SPOT_HEAL || isObjectMode
+    val brushAccent = if (isObjectMode) Color(0xFFC084FC) else Color(0xFFFF4DA6)
+    val brushMin = if (isObjectMode) 0.010f else 0.004f
+    val brushMax = if (isObjectMode) 0.070f else 0.042f
+
     Column(
         modifier = Modifier
             .fillMaxWidth()
             .padding(horizontal = 14.dp, vertical = 8.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp)
     ) {
-        // Mode chips + 1-tap AI Auto-Heal Spots button
+        // Row 1: 3 Mode pills (Blemish Heal, Object Erase, Skin Smooth) + compact AI Gen / Local toggle
         Row(
             modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            Row(horizontalArrangement = Arrangement.spacedBy(7.dp)) {
-                RetouchToolMode.entries.forEach { mode ->
+            LazyRow(
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                modifier = Modifier.weight(1f)
+            ) {
+                items(RetouchToolMode.entries, key = { it.name }) { mode ->
                     val selected = mode == selectedTool
+                    val modeAccent = when (mode) {
+                        RetouchToolMode.SPOT_HEAL -> Color(0xFFFF4DA6)
+                        RetouchToolMode.OBJECT_REMOVE -> Color(0xFFC084FC)
+                        RetouchToolMode.SKIN_SMOOTH -> StudioAccent
+                    }
                     Surface(
                         onClick = { onSelectTool(mode) },
                         shape = RoundedCornerShape(10.dp),
-                        color = if (selected) StudioAccent.copy(alpha = 0.22f) else StudioCardBg,
+                        color = if (selected) modeAccent.copy(alpha = 0.22f) else StudioCardBg,
                         border = BorderStroke(
                             1.dp,
-                            if (selected) StudioAccent else Color.White.copy(alpha = 0.12f)
+                            if (selected) modeAccent else Color.White.copy(alpha = 0.12f)
                         ),
                         modifier = Modifier.testTag("studio_retouch_mode_${mode.name.lowercase()}")
                     ) {
@@ -377,105 +398,15 @@ fun RetouchToolPanel(
                                 fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium
                             ),
                             color = if (selected) Color.White else Color(0xFFCBD5E1),
-                            modifier = Modifier.padding(horizontal = 11.dp, vertical = 7.dp)
+                            maxLines = 1,
+                            softWrap = false,
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp)
                         )
                     }
                 }
             }
 
-            Surface(
-                onClick = onAutoBlemishCleanup,
-                enabled = !isProcessingAi,
-                shape = RoundedCornerShape(999.dp),
-                color = Color.Transparent,
-                modifier = Modifier
-                    .clip(RoundedCornerShape(999.dp))
-                    .background(
-                        Brush.horizontalGradient(
-                            colors = listOf(Color(0xFF0EA5E9), Color(0xFF6366F1))
-                        )
-                    )
-                    .testTag("studio_auto_blemish_button")
-            ) {
-                Row(
-                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(5.dp)
-                ) {
-                    Icon(
-                        imageVector = Icons.Rounded.AutoFixHigh,
-                        contentDescription = null,
-                        tint = Color.White,
-                        modifier = Modifier.size(15.dp)
-                    )
-                    Text(
-                        text = "AI Auto-Heal",
-                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
-                        color = Color.White
-                    )
-                }
-            }
-        }
-
-        if (selectedTool == RetouchToolMode.SPOT_HEAL) {
-            val previewDiameterDp = (10f + ((brushWidthNorm - 0.012f) / (0.085f - 0.012f)).coerceIn(0f, 1f) * 16f).dp
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(10.dp)
-            ) {
-                Box(
-                    contentAlignment = Alignment.Center,
-                    modifier = Modifier.size(28.dp)
-                ) {
-                    Box(
-                        modifier = Modifier
-                            .size(previewDiameterDp)
-                            .clip(CircleShape)
-                            .background(StudioAccent.copy(alpha = 0.25f))
-                            .border(1.5.dp, StudioAccent, CircleShape)
-                    )
-                }
-                Text(
-                    text = "Spot Size",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = Color(0xFFCBD5E1)
-                )
-                Slider(
-                    value = brushWidthNorm,
-                    onValueChange = onBrushWidthChange,
-                    valueRange = 0.012f..0.085f,
-                    colors = SliderDefaults.colors(
-                        thumbColor = StudioAccent,
-                        activeTrackColor = StudioAccent,
-                        inactiveTrackColor = Color.White.copy(alpha = 0.2f)
-                    ),
-                    modifier = Modifier
-                        .weight(1f)
-                        .height(30.dp)
-                        .testTag("studio_retouch_brush_slider")
-                )
-            }
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Text(
-                    text = when {
-                        useGenerativeRetouch && canUseGenerativeRetouch ->
-                            "AI Generative Heal: reconstructs natural skin & pores"
-                        useGenerativeRetouch && !canUseGenerativeRetouch ->
-                            "Add a Gemini, OpenAI, or OpenRouter key for AI Gen — using Poisson heal"
-                        else ->
-                            "Instant Local Heal: Poisson seamless texture cloning"
-                    },
-                    style = MaterialTheme.typography.labelSmall,
-                    color = Color(0xFF94A3B8),
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f).padding(end = 8.dp)
-                )
+            if (isBrushMode) {
                 Surface(
                     onClick = { onToggleGenerativeRetouch(!useGenerativeRetouch) },
                     enabled = !isProcessingAi,
@@ -499,9 +430,223 @@ fun RetouchToolPanel(
                         text = if (useGenerativeRetouch) "AI Gen" else "Local",
                         style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
                         color = if (useGenerativeRetouch && canUseGenerativeRetouch) StudioAccent else Color(0xFFCBD5E1),
-                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+                        maxLines = 1,
+                        softWrap = false,
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
                     )
                 }
+            }
+        }
+
+        if (isBrushMode) {
+            // Row 2: Precision brush size slider (shows true-scale preview circle on photo while dragging)
+            val normFrac = ((brushWidthNorm - brushMin) / (brushMax - brushMin)).coerceIn(0f, 1f)
+            val previewDiameterDp = (6f + normFrac * 18f).dp
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Box(
+                    contentAlignment = Alignment.Center,
+                    modifier = Modifier.size(26.dp)
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(previewDiameterDp)
+                            .clip(CircleShape)
+                            .background(brushAccent.copy(alpha = 0.35f))
+                            .border(1.5.dp, Color.White, CircleShape)
+                    )
+                }
+                Text(
+                    text = "Size",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = Color(0xFFCBD5E1)
+                )
+                Slider(
+                    value = brushWidthNorm.coerceIn(brushMin, brushMax),
+                    onValueChange = onBrushWidthChange,
+                    onValueChangeFinished = onBrushWidthChangeFinished,
+                    valueRange = brushMin..brushMax,
+                    colors = SliderDefaults.colors(
+                        thumbColor = brushAccent,
+                        activeTrackColor = brushAccent,
+                        inactiveTrackColor = Color.White.copy(alpha = 0.2f)
+                    ),
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(30.dp)
+                        .testTag("studio_retouch_brush_slider")
+                )
+                if (selectedTool == RetouchToolMode.SPOT_HEAL && pendingStrokeCount == 0) {
+                    Surface(
+                        onClick = onAutoBlemishCleanup,
+                        enabled = !isProcessingAi,
+                        shape = RoundedCornerShape(999.dp),
+                        color = Color.Transparent,
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(999.dp))
+                            .background(
+                                Brush.horizontalGradient(
+                                    colors = listOf(Color(0xFF0EA5E9), Color(0xFF6366F1))
+                                )
+                            )
+                            .testTag("studio_auto_blemish_button")
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.AutoFixHigh,
+                                contentDescription = null,
+                                tint = Color.White,
+                                modifier = Modifier.size(14.dp)
+                            )
+                            Text(
+                                text = "Auto-Heal",
+                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                                color = Color.White,
+                                maxLines = 1,
+                                softWrap = false
+                            )
+                        }
+                    }
+                }
+            }
+
+            // Row 3: Pending batch actions (Undo / Clear / 1-call Apply) OR concise mode hint
+            if (pendingStrokeCount > 0) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Surface(
+                        onClick = onUndoPendingStroke,
+                        enabled = !isProcessingAi,
+                        shape = RoundedCornerShape(999.dp),
+                        color = StudioCardBg,
+                        border = BorderStroke(1.dp, Color.White.copy(alpha = 0.14f)),
+                        modifier = Modifier.testTag("studio_retouch_undo_mark_button")
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.AutoMirrored.Rounded.Undo,
+                                contentDescription = "Undo last mark",
+                                tint = Color(0xFFE2E8F0),
+                                modifier = Modifier.size(14.dp)
+                            )
+                            Text(
+                                text = "Undo",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = Color(0xFFE2E8F0)
+                            )
+                        }
+                    }
+
+                    Surface(
+                        onClick = onClearPendingStrokes,
+                        enabled = !isProcessingAi,
+                        shape = RoundedCornerShape(999.dp),
+                        color = StudioCardBg,
+                        border = BorderStroke(1.dp, Color.White.copy(alpha = 0.14f)),
+                        modifier = Modifier.testTag("studio_retouch_clear_marks_button")
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Close,
+                                contentDescription = "Clear all marks",
+                                tint = Color(0xFFCBD5E1),
+                                modifier = Modifier.size(14.dp)
+                            )
+                            Text(
+                                text = "Clear",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = Color(0xFFCBD5E1)
+                            )
+                        }
+                    }
+
+                    Spacer(modifier = Modifier.weight(1f))
+
+                    val applyColors = if (isObjectMode) {
+                        listOf(Color(0xFF9333EA), Color(0xFFEC4899))
+                    } else {
+                        listOf(Color(0xFFEC4899), Color(0xFF6366F1))
+                    }
+                    val applyText = when {
+                        isObjectMode && useGenerativeRetouch && canUseGenerativeRetouch ->
+                            "AI Remove ($pendingStrokeCount)"
+                        isObjectMode ->
+                            "Remove ($pendingStrokeCount)"
+                        useGenerativeRetouch && canUseGenerativeRetouch ->
+                            "AI Heal ($pendingStrokeCount)"
+                        else ->
+                            "Heal ($pendingStrokeCount)"
+                    }
+                    Surface(
+                        onClick = onApplyPendingStrokes,
+                        enabled = !isProcessingAi,
+                        shape = RoundedCornerShape(999.dp),
+                        color = Color.Transparent,
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(999.dp))
+                            .background(Brush.horizontalGradient(colors = applyColors))
+                            .testTag("studio_retouch_apply_batch_button")
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 7.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(5.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.AutoAwesome,
+                                contentDescription = null,
+                                tint = Color.White,
+                                modifier = Modifier.size(15.dp)
+                            )
+                            Text(
+                                text = applyText,
+                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                                color = Color.White,
+                                maxLines = 1,
+                                softWrap = false
+                            )
+                        }
+                    }
+                }
+            } else {
+                Text(
+                    text = when {
+                        isObjectMode && useGenerativeRetouch && canUseGenerativeRetouch ->
+                            "Roughly brush any object — AI removes the full object & shadow in 1 call"
+                        isObjectMode && useGenerativeRetouch && !canUseGenerativeRetouch ->
+                            "Add a Gemini, OpenAI, or OpenRouter key for AI erase — using local fill"
+                        isObjectMode ->
+                            "Brush over the object, then tap Remove (offline Poisson fill)"
+                        useGenerativeRetouch && canUseGenerativeRetouch ->
+                            "Mark all spots first, then tap AI Heal (1 single API call)"
+                        useGenerativeRetouch && !canUseGenerativeRetouch ->
+                            "Add a Gemini, OpenAI, or OpenRouter key for AI Gen — using Poisson heal"
+                        else ->
+                            "Instant Local Heal: tap any spot for free on-device Poisson healing"
+                    },
+                    style = MaterialTheme.typography.labelSmall,
+                    color = Color(0xFF94A3B8),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
             }
         } else {
             Row(

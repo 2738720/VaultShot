@@ -17,6 +17,7 @@ enum class StudioToolTab(val label: String) {
 
 enum class RetouchToolMode(val label: String) {
     SPOT_HEAL("Blemish Heal"),
+    OBJECT_REMOVE("Object Erase"),
     SKIN_SMOOTH("Skin Smooth")
 }
 
@@ -207,6 +208,12 @@ data class GeometryState(
 }
 
 data class NormPoint(val x: Float, val y: Float)
+
+data class PendingRetouchStroke(
+    val id: Long,
+    val points: List<NormPoint>,
+    val brushWidthNorm: Float
+)
 
 enum class MarkupToolMode(val label: String) {
     TEXT("Text"),

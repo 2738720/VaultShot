@@ -21,6 +21,7 @@ import com.vaultshot.app.domain.studio.GeometryState
 import com.vaultshot.app.domain.studio.MarkupStroke
 import com.vaultshot.app.domain.studio.MarkupToolMode
 import com.vaultshot.app.domain.studio.NormPoint
+import com.vaultshot.app.domain.studio.PendingRetouchStroke
 import com.vaultshot.app.domain.studio.PhotoRetouchEngine
 import com.vaultshot.app.domain.studio.PhotoStudioExporter
 import com.vaultshot.app.domain.studio.PhotoStudioProcessor
@@ -57,7 +58,10 @@ data class PhotoStudioUiState(
     val activeTab: StudioToolTab = StudioToolTab.TUNE,
     val selectedTuneParam: TuneParam = TuneParam.EXPOSURE,
     val selectedRetouchTool: RetouchToolMode = RetouchToolMode.SPOT_HEAL,
-    val retouchBrushWidthNorm: Float = 0.032f,
+    val retouchBrushWidthNorm: Float = 0.014f,
+    val objectBrushWidthNorm: Float = 0.028f,
+    val pendingRetouchStrokes: List<PendingRetouchStroke> = emptyList(),
+    val isAdjustingRetouchBrush: Boolean = false,
     val skinSmoothStrength: Float = 0.45f,
     val useGenerativeRetouch: Boolean = true,
     val canUseGenerativeRetouch: Boolean = false,
@@ -83,7 +87,21 @@ data class PhotoStudioUiState(
     val isSaving: Boolean = false,
     val snackbarMessage: String? = null,
     val savedCopyId: Long? = null
-)
+) {
+    val activeRetouchBrushWidthNorm: Float
+        get() = if (selectedRetouchTool == RetouchToolMode.OBJECT_REMOVE) {
+            objectBrushWidthNorm
+        } else {
+            retouchBrushWidthNorm
+        }
+
+    val isRetouchBatchMode: Boolean
+        get() = when (selectedRetouchTool) {
+            RetouchToolMode.OBJECT_REMOVE -> true
+            RetouchToolMode.SPOT_HEAL -> useGenerativeRetouch && canUseGenerativeRetouch
+            RetouchToolMode.SKIN_SMOOTH -> false
+        }
+}
 
 class PhotoStudioViewModel(
     private val appContext: Context,
@@ -197,7 +215,13 @@ class PhotoStudioViewModel(
     fun selectTab(tab: StudioToolTab) {
         val previous = _uiState.value.activeTab
         val hasTextLayers = _uiState.value.snapshot.textLayers.isNotEmpty()
-        _uiState.update { it.copy(activeTab = tab) }
+        _uiState.update {
+            it.copy(
+                activeTab = tab,
+                pendingRetouchStrokes = if (tab == StudioToolTab.RETOUCH) it.pendingRetouchStrokes else emptyList(),
+                isAdjustingRetouchBrush = false
+            )
+        }
         val toggledGeometry = (previous == StudioToolTab.GEOMETRY) != (tab == StudioToolTab.GEOMETRY)
         val toggledMarkupText = hasTextLayers &&
             ((previous == StudioToolTab.MARKUP) != (tab == StudioToolTab.MARKUP))
@@ -321,14 +345,36 @@ class PhotoStudioViewModel(
         schedulePreviewRender(debounceMs = 0L)
     }
 
-    // RETOUCH (BLEMISH / SPOT HEAL, AI AUTO-BLEMISH & SKIN SMOOTH)
+    // RETOUCH (BLEMISH HEAL, AI OBJECT ERASE, AI AUTO-BLEMISH & SKIN SMOOTH)
 
     fun selectRetouchTool(tool: RetouchToolMode) {
-        _uiState.update { it.copy(selectedRetouchTool = tool) }
+        _uiState.update {
+            it.copy(
+                selectedRetouchTool = tool,
+                pendingRetouchStrokes = emptyList(),
+                isAdjustingRetouchBrush = false
+            )
+        }
     }
 
     fun setRetouchBrushWidth(widthNorm: Float) {
-        _uiState.update { it.copy(retouchBrushWidthNorm = widthNorm.coerceIn(0.012f, 0.085f)) }
+        _uiState.update { state ->
+            if (state.selectedRetouchTool == RetouchToolMode.OBJECT_REMOVE) {
+                state.copy(
+                    objectBrushWidthNorm = widthNorm.coerceIn(0.010f, 0.070f),
+                    isAdjustingRetouchBrush = true
+                )
+            } else {
+                state.copy(
+                    retouchBrushWidthNorm = widthNorm.coerceIn(0.004f, 0.042f),
+                    isAdjustingRetouchBrush = true
+                )
+            }
+        }
+    }
+
+    fun onRetouchBrushWidthFinished() {
+        _uiState.update { it.copy(isAdjustingRetouchBrush = false) }
     }
 
     fun setSkinSmoothStrength(strength: Float) {
@@ -339,42 +385,149 @@ class PhotoStudioViewModel(
         _uiState.update { it.copy(useGenerativeRetouch = enabled) }
     }
 
+    fun undoPendingRetouchStroke() {
+        _uiState.update { state ->
+            if (state.pendingRetouchStrokes.isEmpty()) state
+            else state.copy(pendingRetouchStrokes = state.pendingRetouchStrokes.dropLast(1))
+        }
+    }
+
+    fun clearPendingRetouchStrokes() {
+        _uiState.update { it.copy(pendingRetouchStrokes = emptyList()) }
+    }
+
     fun applyRetouchHealStroke(previewPoints: List<NormPoint>) {
         val base = workingBaseBitmap ?: return
-        if (previewPoints.isEmpty() || _uiState.value.isProcessingAi) return
+        val state = _uiState.value
+        if (previewPoints.isEmpty() || state.isProcessingAi) return
 
-        val geo = _uiState.value.snapshot.geometry
+        // Batch mode (AI Gen Blemish Heal, or Object Erase):
+        // Accumulate strokes on canvas first so ALL marked spots/objects go in ONE single API call!
+        if (state.isRetouchBatchMode || state.pendingRetouchStrokes.isNotEmpty()) {
+            val stroke = PendingRetouchStroke(
+                id = nextLayerId++,
+                points = previewPoints,
+                brushWidthNorm = state.activeRetouchBrushWidthNorm
+            )
+            _uiState.update {
+                it.copy(
+                    pendingRetouchStrokes = it.pendingRetouchStrokes + stroke,
+                    isAdjustingRetouchBrush = false
+                )
+            }
+            return
+        }
+
+        // Instant free on-device Poisson heal when in Local Blemish Heal mode
+        val geo = state.snapshot.geometry
         val mappedPoints = previewPoints.map { pt ->
             geo.mapPreviewNormToBaseNorm(pt.x, pt.y, base.width, base.height)
         }
-        val brushNorm = _uiState.value.retouchBrushWidthNorm
-        val wantGenerative = _uiState.value.useGenerativeRetouch
+        val brushNorm = state.retouchBrushWidthNorm
+
+        viewModelScope.launch {
+            _uiState.update {
+                it.copy(isProcessingAi = true, processingLabel = "Healing blemish…")
+            }
+            try {
+                val healed = PhotoRetouchEngine.healStroke(
+                    source = base,
+                    points = mappedPoints,
+                    brushRadiusNorm = brushNorm
+                )
+                commitNewBaseRevision(healed)
+            } catch (e: Exception) {
+                _uiState.update {
+                    it.copy(snackbarMessage = "Heal failed: ${e.message ?: "error"}")
+                }
+            } finally {
+                _uiState.update { it.copy(isProcessingAi = false, processingLabel = "") }
+            }
+        }
+    }
+
+    fun applyPendingRetouchStrokes() {
+        val base = workingBaseBitmap ?: return
+        val state = _uiState.value
+        val pending = state.pendingRetouchStrokes
+        if (pending.isEmpty() || state.isProcessingAi) return
+
+        val geo = state.snapshot.geometry
+        val mappedStrokes = pending.map { stroke ->
+            stroke.copy(
+                points = stroke.points.map { pt ->
+                    geo.mapPreviewNormToBaseNorm(pt.x, pt.y, base.width, base.height)
+                }
+            )
+        }
+        val tool = state.selectedRetouchTool
+        val wantGenerative = state.useGenerativeRetouch
 
         viewModelScope.launch {
             val config = repository.currentCloudAiConfig()
             val isOnline = withContext(Dispatchers.IO) { repository.isDeviceOnline() }
             val willUseAi = wantGenerative && isOnline && config.supportsGenerativeImageEdit
+            val label = when {
+                tool == RetouchToolMode.OBJECT_REMOVE && willUseAi -> "AI removing object & rebuilding background…"
+                tool == RetouchToolMode.OBJECT_REMOVE -> "Erasing selected object…"
+                willUseAi -> "AI reconstructing natural skin (${pending.size} ${if (pending.size == 1) "mark" else "marks"})…"
+                else -> "Healing ${pending.size} ${if (pending.size == 1) "spot" else "spots"}…"
+            }
             _uiState.update {
                 it.copy(
                     canUseGenerativeRetouch = config.supportsGenerativeImageEdit,
                     isProcessingAi = true,
-                    processingLabel = if (willUseAi) "AI reconstructing natural skin…" else "Healing blemish…"
+                    processingLabel = label,
+                    isAdjustingRetouchBrush = false
                 )
             }
             try {
-                val result = PhotoRetouchEngine.generativeHealStroke(
-                    source = base,
-                    points = mappedPoints,
-                    brushRadiusNorm = brushNorm,
-                    cloudAiClient = repository.getCloudAiClient(),
-                    cloudAiConfig = config,
-                    isOnline = isOnline,
-                    allowCloudGenerative = wantGenerative
-                )
+                val result = if (tool == RetouchToolMode.OBJECT_REMOVE) {
+                    PhotoRetouchEngine.generativeRemoveObjectBatch(
+                        source = base,
+                        strokes = mappedStrokes,
+                        cloudAiClient = repository.getCloudAiClient(),
+                        cloudAiConfig = config,
+                        isOnline = isOnline,
+                        allowCloudGenerative = wantGenerative
+                    )
+                } else {
+                    PhotoRetouchEngine.generativeHealBatch(
+                        source = base,
+                        strokes = mappedStrokes,
+                        cloudAiClient = repository.getCloudAiClient(),
+                        cloudAiConfig = config,
+                        isOnline = isOnline,
+                        allowCloudGenerative = wantGenerative
+                    )
+                }
                 commitNewBaseRevision(result.bitmap)
+                val count = pending.size
+                val doneMsg = when {
+                    tool == RetouchToolMode.OBJECT_REMOVE && result.usedGenerativeAi ->
+                        "${result.engineLabel}: removed naturally"
+                    tool == RetouchToolMode.OBJECT_REMOVE ->
+                        "Erased selection on-device"
+                    result.usedGenerativeAi ->
+                        "${result.engineLabel}: healed $count marked ${if (count == 1) "spot" else "spots"} in 1 call"
+                    else ->
+                        "Healed $count ${if (count == 1) "spot" else "spots"} on-device"
+                }
+                _uiState.update {
+                    it.copy(
+                        pendingRetouchStrokes = emptyList(),
+                        snackbarMessage = doneMsg
+                    )
+                }
             } catch (e: Exception) {
                 _uiState.update {
-                    it.copy(snackbarMessage = "Heal failed: ${e.message ?: "error"}")
+                    it.copy(
+                        snackbarMessage = if (tool == RetouchToolMode.OBJECT_REMOVE) {
+                            "Object erase failed: ${e.message ?: "error"}"
+                        } else {
+                            "Heal failed: ${e.message ?: "error"}"
+                        }
+                    )
                 }
             } finally {
                 _uiState.update { it.copy(isProcessingAi = false, processingLabel = "") }
@@ -839,6 +992,10 @@ class PhotoStudioViewModel(
     // NON-DESTRUCTIVE UNDO / REDO STACK
 
     fun undo() {
+        if (_uiState.value.pendingRetouchStrokes.isNotEmpty()) {
+            undoPendingRetouchStroke()
+            return
+        }
         if (undoStack.isEmpty()) return
         val current = _uiState.value.snapshot
         val prev = undoStack.removeLast()

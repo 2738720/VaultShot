@@ -53,16 +53,29 @@ object PhotoRetouchEngine {
     private const val GENERATIVE_PATCH_MIN_PX = 384
     private const val GENERATIVE_PATCH_MAX_PX = 768
     private const val GENERATIVE_FACE_MAX_PX = 1024
+    private const val GENERATIVE_OBJECT_MAX_PX = 1024
 
     private val SPOT_GEN_PROMPT = """
         Photorealistic dermatological skin retouching.
         Image 1 is the original unedited photo crop.
-        Image 2 shows the exact target blemish area(s) highlighted in bright magenta.
-        Remove ONLY the skin blemishes, acne, pimples, whiteheads, redness, scabs, or dark spots inside the magenta-marked area(s) of Image 1.
+        Image 2 shows ALL target blemish area(s) highlighted in bright magenta.
+        Remove ONLY the skin blemishes, acne, pimples, whiteheads, redness, scabs, or dark spots inside EVERY magenta-marked area of Image 1.
         Reconstruct completely natural, realistic underlying skin with matching skin pores, micro-texture, subtle peach fuzz, natural lighting gradient, and exact surrounding skin tone so it looks like the blemishes were never there.
         STRICT RULES:
         - Do NOT smooth, blur, airbrush, or beautify surrounding healthy skin.
-        - Keep EVERY pixel outside the magenta-marked area 100% identical in framing, alignment, lighting, color, hair, eyes, and sharpness.
+        - Keep EVERY pixel outside the magenta-marked areas 100% identical in framing, alignment, lighting, color, hair, eyes, and sharpness.
+        - Output ONLY the clean edited photograph at the exact same framing and aspect ratio as Image 1, with NO magenta overlay remaining.
+    """.trimIndent()
+
+    private val OBJECT_REMOVE_GEN_PROMPT = """
+        Photorealistic AI object removal and natural background reconstruction.
+        Image 1 is the original unedited photograph.
+        Image 2 has a bright magenta brush mask roughly marking the unwanted object(s), person(s), or distraction(s) the user wants removed.
+        IMPORTANT: The magenta brush may only partially or roughly cover the target — use full semantic understanding to identify the ENTIRE unwanted object(s) touched by the magenta mask, including its full boundaries, attached parts, cast shadows, and reflections, and completely remove it.
+        Seamlessly reconstruct the natural background, surfaces, textures, patterns, lighting, and perspective behind where the object was so it looks completely natural as if it was never there in the first place.
+        STRICT RULES:
+        - Do NOT leave ghost edges, smudges, leftover shadows, or fragments of the removed object.
+        - Keep EVERY unaffected subject, person, and background region outside the removed object 100% identical in framing, alignment, lighting, color, and sharpness.
         - Output ONLY the clean edited photograph at the exact same framing and aspect ratio as Image 1, with NO magenta overlay remaining.
     """.trimIndent()
 
@@ -92,18 +105,49 @@ object PhotoRetouchEngine {
                 engineLabel = "On-Device Poisson Heal"
             )
         }
+        return generativeHealBatch(
+            source = source,
+            strokes = listOf(PendingRetouchStroke(id = 0L, points = points, brushWidthNorm = brushRadiusNorm)),
+            cloudAiClient = cloudAiClient,
+            cloudAiConfig = cloudAiConfig,
+            isOnline = isOnline,
+            allowCloudGenerative = allowCloudGenerative
+        )
+    }
+
+    /**
+     * Heals one or many marked blemish strokes in a SINGLE cloud generative AI API call
+     * (saving 5x-15x on API credits), falling back cleanly to on-device Discrete Poisson
+     * seamless cloning when offline or in Local mode.
+     */
+    suspend fun generativeHealBatch(
+        source: Bitmap,
+        strokes: List<PendingRetouchStroke>,
+        cloudAiClient: CloudAiClient,
+        cloudAiConfig: CloudAiConfig,
+        isOnline: Boolean,
+        allowCloudGenerative: Boolean = true
+    ): RetouchHealResult {
+        val validStrokes = strokes.filter { it.points.isNotEmpty() }
+        if (validStrokes.isEmpty()) {
+            return RetouchHealResult(
+                bitmap = source.copy(Bitmap.Config.ARGB_8888, true),
+                usedGenerativeAi = false,
+                engineLabel = "On-Device Poisson Heal"
+            )
+        }
 
         if (allowCloudGenerative && isOnline && cloudAiConfig.supportsGenerativeImageEdit) {
             val aiResult = runCatching {
-                healStrokeWithGenerativeAi(
+                healBatchWithGenerativeAi(
                     source = source,
-                    points = points,
-                    brushRadiusNorm = brushRadiusNorm,
+                    strokes = validStrokes,
+                    isObjectRemoval = false,
                     cloudAiClient = cloudAiClient,
                     cloudAiConfig = cloudAiConfig
                 )
             }.onFailure { err ->
-                Log.w(TAG, "Generative blemish stroke failed, falling back to Poisson heal: ${err.message}")
+                Log.w(TAG, "Generative blemish batch failed, falling back to Poisson heal: ${err.message}")
             }.getOrNull()
 
             if (aiResult != null) {
@@ -115,12 +159,88 @@ object PhotoRetouchEngine {
             }
         }
 
-        val localHealed = healStroke(source, points, brushRadiusNorm)
+        val localHealed = healBatch(source, validStrokes)
         return RetouchHealResult(
             bitmap = localHealed,
             usedGenerativeAi = false,
             engineLabel = "On-Device Poisson Heal"
         )
+    }
+
+    /**
+     * Semantically removes unwanted object(s) roughly brushed by the user in a SINGLE cloud
+     * generative AI API call, inferring full object boundaries, shadows, and natural background.
+     * Falls back to on-device Discrete Poisson seamless cloning when offline or in Local mode.
+     */
+    suspend fun generativeRemoveObjectBatch(
+        source: Bitmap,
+        strokes: List<PendingRetouchStroke>,
+        cloudAiClient: CloudAiClient,
+        cloudAiConfig: CloudAiConfig,
+        isOnline: Boolean,
+        allowCloudGenerative: Boolean = true
+    ): RetouchHealResult {
+        val validStrokes = strokes.filter { it.points.isNotEmpty() }
+        if (validStrokes.isEmpty()) {
+            return RetouchHealResult(
+                bitmap = source.copy(Bitmap.Config.ARGB_8888, true),
+                usedGenerativeAi = false,
+                engineLabel = "On-Device Object Erase"
+            )
+        }
+
+        if (allowCloudGenerative && isOnline && cloudAiConfig.supportsGenerativeImageEdit) {
+            val aiResult = runCatching {
+                healBatchWithGenerativeAi(
+                    source = source,
+                    strokes = validStrokes,
+                    isObjectRemoval = true,
+                    cloudAiClient = cloudAiClient,
+                    cloudAiConfig = cloudAiConfig
+                )
+            }.onFailure { err ->
+                Log.w(TAG, "Generative object removal failed, falling back to Poisson erase: ${err.message}")
+            }.getOrNull()
+
+            if (aiResult != null) {
+                return RetouchHealResult(
+                    bitmap = aiResult,
+                    usedGenerativeAi = true,
+                    engineLabel = "${cloudAiConfig.providerDisplayLabel} Object Erase"
+                )
+            }
+        }
+
+        val localErased = healBatch(source, validStrokes)
+        return RetouchHealResult(
+            bitmap = localErased,
+            usedGenerativeAi = false,
+            engineLabel = "On-Device Poisson Erase"
+        )
+    }
+
+    suspend fun healBatch(
+        source: Bitmap,
+        strokes: List<PendingRetouchStroke>
+    ): Bitmap = withContext(Dispatchers.Default) {
+        val out = source.copy(Bitmap.Config.ARGB_8888, true)
+        val valid = strokes.filter { it.points.isNotEmpty() }
+        if (valid.isEmpty()) return@withContext out
+
+        val w = out.width
+        val h = out.height
+        val minDim = min(w, h).coerceAtLeast(1)
+        val pixels = IntArray(w * h)
+        out.getPixels(pixels, 0, w, 0, 0, w, h)
+
+        for (stroke in valid) {
+            val radiusPx = (stroke.brushWidthNorm * minDim * 0.5f).roundToInt().coerceIn(4, max(12, minDim / 5))
+            val strokeCenters = expandStrokeCenters(stroke.points, w, h, radiusPx)
+            healStrokeRegionInPlace(pixels, w, h, strokeCenters, radiusPx)
+        }
+
+        out.setPixels(pixels, 0, w, 0, 0, w, h)
+        out
     }
 
     suspend fun generativeAutoHealBlemishes(
@@ -227,45 +347,104 @@ object PhotoRetouchEngine {
         return out to totalHealed
     }
 
-    private suspend fun healStrokeWithGenerativeAi(
+    private data class ExpandedStroke(
+        val centers: List<Pair<Float, Float>>,
+        val radiusPx: Int
+    )
+
+    private suspend fun healBatchWithGenerativeAi(
         source: Bitmap,
-        points: List<NormPoint>,
-        brushRadiusNorm: Float,
+        strokes: List<PendingRetouchStroke>,
+        isObjectRemoval: Boolean,
         cloudAiClient: CloudAiClient,
         cloudAiConfig: CloudAiConfig
     ): Bitmap = withContext(Dispatchers.Default) {
         val w = source.width
         val h = source.height
         val minDim = min(w, h).coerceAtLeast(1)
-        val radiusPx = (brushRadiusNorm * minDim * 0.5f).roundToInt().coerceIn(5, max(12, minDim / 6))
-        val strokeCenters = expandStrokeCenters(points, w, h, radiusPx)
 
-        var minCx = Float.MAX_VALUE
-        var maxCx = -Float.MAX_VALUE
-        var minCy = Float.MAX_VALUE
-        var maxCy = -Float.MAX_VALUE
-        for ((cx, cy) in strokeCenters) {
-            if (cx < minCx) minCx = cx
-            if (cx > maxCx) maxCx = cx
-            if (cy < minCy) minCy = cy
-            if (cy > maxCy) maxCy = cy
+        val expanded = strokes.mapNotNull { stroke ->
+            if (stroke.points.isEmpty()) return@mapNotNull null
+            val radiusPx = (stroke.brushWidthNorm * minDim * 0.5f)
+                .roundToInt()
+                .coerceIn(4, max(12, minDim / 5))
+            val centers = expandStrokeCenters(stroke.points, w, h, radiusPx)
+            ExpandedStroke(centers = centers, radiusPx = radiusPx)
+        }
+        if (expanded.isEmpty()) return@withContext source.copy(Bitmap.Config.ARGB_8888, true)
+
+        var minX = Float.MAX_VALUE
+        var maxX = -Float.MAX_VALUE
+        var minY = Float.MAX_VALUE
+        var maxY = -Float.MAX_VALUE
+        var maxRadiusPx = 4
+        for (s in expanded) {
+            if (s.radiusPx > maxRadiusPx) maxRadiusPx = s.radiusPx
+            val r = s.radiusPx.toFloat()
+            for ((cx, cy) in s.centers) {
+                if (cx - r < minX) minX = cx - r
+                if (cx + r > maxX) maxX = cx + r
+                if (cy - r < minY) minY = cy - r
+                if (cy + r > maxY) maxY = cy + r
+            }
+        }
+        minX = minX.coerceIn(0f, w.toFloat())
+        maxX = maxX.coerceIn(0f, w.toFloat())
+        minY = minY.coerceIn(0f, h.toFloat())
+        maxY = maxY.coerceIn(0f, h.toFloat())
+
+        val unionW = (maxX - minX).coerceAtLeast(maxRadiusPx * 2f)
+        val unionH = (maxY - minY).coerceAtLeast(maxRadiusPx * 2f)
+
+        // Choose context window:
+        // - For object removal or wide multi-spot batches, use a wide scene crop or full image
+        //   so the AI sees complete object context, shadows, and background perspective.
+        val useFullImage = if (isObjectRemoval) {
+            unionW >= w * 0.36f || unionH >= h * 0.36f || max(w, h) <= GENERATIVE_OBJECT_MAX_PX
+        } else {
+            unionW >= w * 0.52f || unionH >= h * 0.52f
         }
 
-        val strokeW = (maxCx - minCx) + radiusPx * 2f
-        val strokeH = (maxCy - minCy) + radiusPx * 2f
-        val desiredCropSide = max(
-            max(strokeW, strokeH) * 4.5f,
-            max(radiusPx * 10f, GENERATIVE_PATCH_MIN_PX.toFloat())
-        ).roundToInt().coerceIn(GENERATIVE_PATCH_MIN_PX, min(max(w, h), GENERATIVE_PATCH_MAX_PX))
+        val cropX: Int
+        val cropY: Int
+        val cropW: Int
+        val cropH: Int
+        val encodeMaxDim: Int
 
-        val cropW = min(w, desiredCropSide)
-        val cropH = min(h, desiredCropSide)
-        val centerX = ((minCx + maxCx) * 0.5f).roundToInt()
-        val centerY = ((minCy + maxCy) * 0.5f).roundToInt()
-        val cropX = (centerX - cropW / 2).coerceIn(0, (w - cropW).coerceAtLeast(0))
-        val cropY = (centerY - cropH / 2).coerceIn(0, (h - cropH).coerceAtLeast(0))
+        if (useFullImage) {
+            cropX = 0
+            cropY = 0
+            cropW = w
+            cropH = h
+            encodeMaxDim = if (isObjectRemoval) GENERATIVE_OBJECT_MAX_PX else GENERATIVE_FACE_MAX_PX
+        } else {
+            val contextMult = if (isObjectRemoval) 3.0f else 3.8f
+            val targetMax = if (isObjectRemoval) GENERATIVE_OBJECT_MAX_PX else GENERATIVE_FACE_MAX_PX
+            val desiredW = max(unionW * contextMult, max(maxRadiusPx * 10f, GENERATIVE_PATCH_MIN_PX.toFloat()))
+                .roundToInt()
+                .coerceIn(GENERATIVE_PATCH_MIN_PX, min(w, targetMax))
+            val desiredH = max(unionH * contextMult, max(maxRadiusPx * 10f, GENERATIVE_PATCH_MIN_PX.toFloat()))
+                .roundToInt()
+                .coerceIn(GENERATIVE_PATCH_MIN_PX, min(h, targetMax))
+            // Keep aspect near-square when cropping to preserve natural composition
+            val sideW = min(w, max(desiredW, (desiredH * 0.75f).roundToInt()))
+            val sideH = min(h, max(desiredH, (desiredW * 0.75f).roundToInt()))
+            val centerX = ((minX + maxX) * 0.5f).roundToInt()
+            val centerY = ((minY + maxY) * 0.5f).roundToInt()
+            cropW = sideW
+            cropH = sideH
+            cropX = (centerX - cropW / 2).coerceIn(0, (w - cropW).coerceAtLeast(0))
+            cropY = (centerY - cropH / 2).coerceIn(0, (h - cropH).coerceAtLeast(0))
+            encodeMaxDim = if (isObjectRemoval) GENERATIVE_OBJECT_MAX_PX else GENERATIVE_PATCH_MAX_PX
+        }
 
-        val localCenters = strokeCenters.map { (cx, cy) -> (cx - cropX) to (cy - cropY) }
+        val localStrokes = expanded.map { s ->
+            ExpandedStroke(
+                centers = s.centers.map { (cx, cy) -> (cx - cropX) to (cy - cropY) },
+                radiusPx = s.radiusPx
+            )
+        }
+
         val sourceCrop = Bitmap.createBitmap(source, cropX, cropY, cropW, cropH)
         val guideOverlay = sourceCrop.copy(Bitmap.Config.ARGB_8888, true)
         val alphaMask = Bitmap.createBitmap(cropW, cropH, Bitmap.Config.ARGB_8888)
@@ -277,49 +456,54 @@ object PhotoRetouchEngine {
             run {
                 val canvas = Canvas(guideOverlay)
                 val fillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                    color = Color.argb(175, 255, 0, 255)
-                    style = Paint.Style.STROKE
+                    color = Color.argb(178, 255, 0, 255)
                     strokeCap = Paint.Cap.ROUND
                     strokeJoin = Paint.Join.ROUND
-                    strokeWidth = radiusPx * 2.15f
                 }
-                val path = buildStrokePath(localCenters)
-                if (localCenters.size == 1) {
-                    fillPaint.style = Paint.Style.FILL
-                    canvas.drawCircle(localCenters[0].first, localCenters[0].second, radiusPx * 1.08f, fillPaint)
-                } else {
-                    canvas.drawPath(path, fillPaint)
+                for (s in localStrokes) {
+                    val widthMult = if (isObjectRemoval) 2.25f else 2.15f
+                    if (s.centers.size == 1) {
+                        fillPaint.style = Paint.Style.FILL
+                        canvas.drawCircle(s.centers[0].first, s.centers[0].second, s.radiusPx * (widthMult * 0.5f), fillPaint)
+                    } else {
+                        fillPaint.style = Paint.Style.STROKE
+                        fillPaint.strokeWidth = s.radiusPx * widthMult
+                        canvas.drawPath(buildStrokePath(s.centers), fillPaint)
+                    }
                 }
             }
 
-            // Draw OpenAI alpha mask (opaque outside, transparent inside stroke)
+            // Draw OpenAI alpha mask (opaque outside, transparent inside strokes;
+            // expanded slightly wider for object removal so overhanging edges & shadows erase cleanly)
             run {
                 val canvas = Canvas(alphaMask)
                 canvas.drawColor(Color.WHITE)
                 val erasePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
                     xfermode = PorterDuffXfermode(PorterDuff.Mode.CLEAR)
-                    style = Paint.Style.STROKE
                     strokeCap = Paint.Cap.ROUND
                     strokeJoin = Paint.Join.ROUND
-                    strokeWidth = radiusPx * 2.2f
                 }
-                val path = buildStrokePath(localCenters)
-                if (localCenters.size == 1) {
-                    erasePaint.style = Paint.Style.FILL
-                    canvas.drawCircle(localCenters[0].first, localCenters[0].second, radiusPx * 1.1f, erasePaint)
-                } else {
-                    canvas.drawPath(path, erasePaint)
+                for (s in localStrokes) {
+                    val widthMult = if (isObjectRemoval) 2.7f else 2.2f
+                    if (s.centers.size == 1) {
+                        erasePaint.style = Paint.Style.FILL
+                        canvas.drawCircle(s.centers[0].first, s.centers[0].second, s.radiusPx * (widthMult * 0.5f), erasePaint)
+                    } else {
+                        erasePaint.style = Paint.Style.STROKE
+                        erasePaint.strokeWidth = s.radiusPx * widthMult
+                        canvas.drawPath(buildStrokePath(s.centers), erasePaint)
+                    }
                 }
             }
 
-            val sourcePng = CloudAiClient.encodeBitmapToPng(sourceCrop, maxDimensionPx = GENERATIVE_PATCH_MAX_PX)
+            val sourcePng = CloudAiClient.encodeBitmapToPng(sourceCrop, maxDimensionPx = encodeMaxDim)
                 ?: throw IllegalStateException("Could not encode crop PNG.")
-            val guidePng = CloudAiClient.encodeBitmapToPng(guideOverlay, maxDimensionPx = GENERATIVE_PATCH_MAX_PX)
-            val maskPng = CloudAiClient.encodeBitmapToPng(alphaMask, maxDimensionPx = GENERATIVE_PATCH_MAX_PX)
+            val guidePng = CloudAiClient.encodeBitmapToPng(guideOverlay, maxDimensionPx = encodeMaxDim)
+            val maskPng = CloudAiClient.encodeBitmapToPng(alphaMask, maxDimensionPx = encodeMaxDim)
 
             val editedBytes = cloudAiClient.editImage(
                 config = cloudAiConfig,
-                prompt = SPOT_GEN_PROMPT,
+                prompt = if (isObjectRemoval) OBJECT_REMOVE_GEN_PROMPT else SPOT_GEN_PROMPT,
                 sourcePngBytes = sourcePng,
                 guideImagePngBytes = guidePng,
                 openAiAlphaMaskPngBytes = maskPng
@@ -338,21 +522,29 @@ object PhotoRetouchEngine {
                 decodedAi
             }
 
-            // Composite ONLY the masked pixels with surrounding-ring color matching back onto full-res bitmap
             val out = source.copy(Bitmap.Config.ARGB_8888, true)
             val origPixels = IntArray(cropW * cropH)
             val aiPixels = IntArray(cropW * cropH)
             sourceCrop.getPixels(origPixels, 0, cropW, 0, 0, cropW, cropH)
             alignedAi.getPixels(aiPixels, 0, cropW, 0, 0, cropW, cropH)
 
-            compositeGenerativeStrokePatch(
-                origPixels = origPixels,
-                aiPixels = aiPixels,
-                w = cropW,
-                h = cropH,
-                localCenters = localCenters,
-                radiusPx = radiusPx
-            )
+            if (isObjectRemoval) {
+                compositeGenerativeObjectPatch(
+                    origPixels = origPixels,
+                    aiPixels = aiPixels,
+                    w = cropW,
+                    h = cropH,
+                    localStrokes = localStrokes
+                )
+            } else {
+                compositeGenerativeBatchPatch(
+                    origPixels = origPixels,
+                    aiPixels = aiPixels,
+                    w = cropW,
+                    h = cropH,
+                    localStrokes = localStrokes
+                )
+            }
 
             out.setPixels(origPixels, 0, cropW, cropX, cropY, cropW, cropH)
             out
@@ -444,20 +636,17 @@ object PhotoRetouchEngine {
     }
 
     /**
-     * Color-matches the generative AI patch to the original surrounding skin ring and composites
-     * ONLY the brushed mask pixels back onto [origPixels] with a tight, seamless feather.
+     * Color-matches the generative AI blemish patch to the original surrounding skin ring and
+     * composites ONLY the brushed mask pixels across all marked strokes back onto [origPixels].
      */
-    private fun compositeGenerativeStrokePatch(
+    private fun compositeGenerativeBatchPatch(
         origPixels: IntArray,
         aiPixels: IntArray,
         w: Int,
         h: Int,
-        localCenters: List<Pair<Float, Float>>,
-        radiusPx: Int
+        localStrokes: List<ExpandedStroke>
     ) {
-        val rFloat = radiusPx.toFloat()
-        val outerR = rFloat + max(6f, rFloat * 0.65f)
-        val distGrid = FloatArray(w * h)
+        val normDistGrid = FloatArray(w * h) { Float.MAX_VALUE }
 
         var sumOrigR = 0.0
         var sumOrigG = 0.0
@@ -472,17 +661,19 @@ object PhotoRetouchEngine {
             val py = y.toFloat()
             for (x in 0 until w) {
                 val px = x.toFloat()
-                var minD2 = Float.MAX_VALUE
-                for (c in localCenters) {
-                    val dx = px - c.first
-                    val dy = py - c.second
-                    val d2 = dx * dx + dy * dy
-                    if (d2 < minD2) minD2 = d2
+                var minNorm = Float.MAX_VALUE
+                for (s in localStrokes) {
+                    val invR = 1f / s.radiusPx.coerceAtLeast(1).toFloat()
+                    for (c in s.centers) {
+                        val dx = px - c.first
+                        val dy = py - c.second
+                        val nd = sqrt(dx * dx + dy * dy) * invR
+                        if (nd < minNorm) minNorm = nd
+                    }
                 }
-                val d = sqrt(minD2)
-                distGrid[row + x] = d
+                normDistGrid[row + x] = minNorm
 
-                if (d > rFloat && d <= outerR) {
+                if (minNorm > 1.0f && minNorm <= 1.75f) {
                     val o = origPixels[row + x]
                     val a = aiPixels[row + x]
                     sumOrigR += (o shr 16) and 0xFF
@@ -501,8 +692,8 @@ object PhotoRetouchEngine {
         val shiftB = if (ringCount >= 8) ((sumOrigB - sumAiB) / ringCount).toFloat().coerceIn(-28f, 28f) else 0f
 
         for (i in origPixels.indices) {
-            val d = distGrid[i]
-            if (d > rFloat) continue
+            val norm = normDistGrid[i]
+            if (norm > 1.08f) continue
             val origPx = origPixels[i]
             val alpha = (origPx ushr 24) and 0xFF
             if (alpha == 0) continue
@@ -512,11 +703,10 @@ object PhotoRetouchEngine {
             val aiG = (((aiPx shr 8) and 0xFF) + shiftG).coerceIn(0f, 255f)
             val aiB = ((aiPx and 0xFF) + shiftB).coerceIn(0f, 255f)
 
-            val norm = (d / rFloat).coerceIn(0f, 1f)
-            val weight = if (norm <= 0.72f) {
+            val weight = if (norm <= 0.74f) {
                 1f
             } else {
-                val t = ((norm - 0.72f) / 0.28f).coerceIn(0f, 1f)
+                val t = ((norm - 0.74f) / 0.34f).coerceIn(0f, 1f)
                 1f - (t * t * (3f - 2f * t))
             }
             val inv = 1f - weight
@@ -525,6 +715,130 @@ object PhotoRetouchEngine {
             val origG = (origPx shr 8) and 0xFF
             val origB = origPx and 0xFF
 
+            val outR = (origR * inv + aiR * weight).roundToInt().coerceIn(0, 255)
+            val outG = (origG * inv + aiG * weight).roundToInt().coerceIn(0, 255)
+            val outB = (origB * inv + aiB * weight).roundToInt().coerceIn(0, 255)
+            origPixels[i] = (alpha shl 24) or (outR shl 16) or (outG shl 8) or outB
+        }
+    }
+
+    /**
+     * Semantic-delta compositor for AI Object Removal:
+     * - Inside the brushed area: uses full AI reconstruction.
+     * - In a generous semantic halo around the rough brush: blends strongly wherever the AI
+     *   intentionally erased overhanging object parts or cast shadows (high RGB delta),
+     *   while keeping untouched background pixels at 100% original full resolution.
+     */
+    private fun compositeGenerativeObjectPatch(
+        origPixels: IntArray,
+        aiPixels: IntArray,
+        w: Int,
+        h: Int,
+        localStrokes: List<ExpandedStroke>
+    ) {
+        val normDistGrid = FloatArray(w * h) { Float.MAX_VALUE }
+        val pxDistGrid = FloatArray(w * h) { Float.MAX_VALUE }
+        var maxRadiusPx = 12f
+        for (s in localStrokes) {
+            if (s.radiusPx > maxRadiusPx) maxRadiusPx = s.radiusPx.toFloat()
+        }
+        val haloPx = max(68f, maxRadiusPx * 2.8f)
+
+        var sumOrigR = 0.0
+        var sumOrigG = 0.0
+        var sumOrigB = 0.0
+        var sumAiR = 0.0
+        var sumAiG = 0.0
+        var sumAiB = 0.0
+        var bgCount = 0
+
+        for (y in 0 until h) {
+            val row = y * w
+            val py = y.toFloat()
+            for (x in 0 until w) {
+                val px = x.toFloat()
+                var minNorm = Float.MAX_VALUE
+                var minEdgePx = Float.MAX_VALUE
+                for (s in localStrokes) {
+                    val r = s.radiusPx.coerceAtLeast(1).toFloat()
+                    val invR = 1f / r
+                    for (c in s.centers) {
+                        val dx = px - c.first
+                        val dy = py - c.second
+                        val d = sqrt(dx * dx + dy * dy)
+                        val nd = d * invR
+                        if (nd < minNorm) minNorm = nd
+                        val edgeD = (d - r).coerceAtLeast(0f)
+                        if (edgeD < minEdgePx) minEdgePx = edgeD
+                    }
+                }
+                normDistGrid[row + x] = minNorm
+                pxDistGrid[row + x] = minEdgePx
+
+                // Sample stable background outside the halo for global tone matching
+                if (minEdgePx > haloPx * 0.65f && (x and 1) == 0 && (y and 1) == 0) {
+                    val o = origPixels[row + x]
+                    val a = aiPixels[row + x]
+                    val or = (o shr 16) and 0xFF
+                    val og = (o shr 8) and 0xFF
+                    val ob = o and 0xFF
+                    val ar = (a shr 16) and 0xFF
+                    val ag = (a shr 8) and 0xFF
+                    val ab = a and 0xFF
+                    if (abs(or - ar) + abs(og - ag) + abs(ob - ab) < 24) {
+                        sumOrigR += or
+                        sumOrigG += og
+                        sumOrigB += ob
+                        sumAiR += ar
+                        sumAiG += ag
+                        sumAiB += ab
+                        bgCount++
+                    }
+                }
+            }
+        }
+
+        val shiftR = if (bgCount >= 16) ((sumOrigR - sumAiR) / bgCount).toFloat().coerceIn(-22f, 22f) else 0f
+        val shiftG = if (bgCount >= 16) ((sumOrigG - sumAiG) / bgCount).toFloat().coerceIn(-22f, 22f) else 0f
+        val shiftB = if (bgCount >= 16) ((sumOrigB - sumAiB) / bgCount).toFloat().coerceIn(-22f, 22f) else 0f
+
+        for (i in origPixels.indices) {
+            val edgePx = pxDistGrid[i]
+            if (edgePx > haloPx) continue
+            val origPx = origPixels[i]
+            val alpha = (origPx ushr 24) and 0xFF
+            if (alpha == 0) continue
+
+            val origR = (origPx shr 16) and 0xFF
+            val origG = (origPx shr 8) and 0xFF
+            val origB = origPx and 0xFF
+
+            val aiPx = aiPixels[i]
+            val aiR = (((aiPx shr 16) and 0xFF) + shiftR).coerceIn(0f, 255f)
+            val aiG = (((aiPx shr 8) and 0xFF) + shiftG).coerceIn(0f, 255f)
+            val aiB = ((aiPx and 0xFF) + shiftB).coerceIn(0f, 255f)
+
+            val norm = normDistGrid[i]
+            val weight = if (norm <= 1.15f) {
+                1f
+            } else {
+                // Outside direct brush: blend smoothly wherever AI removed overhanging object/shadow
+                val delta = abs(origR - aiR) + abs(origG - aiG) + abs(origB - aiB)
+                val spatialFalloff = (1f - (edgePx / haloPx).coerceIn(0f, 1f)).let { s ->
+                    s * s * (3f - 2f * s)
+                }
+                val directFeather = if (norm <= 1.45f) {
+                    val t = ((norm - 1.15f) / 0.30f).coerceIn(0f, 1f)
+                    1f - (t * t * (3f - 2f * t))
+                } else {
+                    0f
+                }
+                val semanticDeltaWeight = ((delta - 14f) / 28f).coerceIn(0f, 1f) * spatialFalloff
+                max(directFeather, semanticDeltaWeight).coerceIn(0f, 1f)
+            }
+
+            if (weight <= 0.01f) continue
+            val inv = 1f - weight
             val outR = (origR * inv + aiR * weight).roundToInt().coerceIn(0, 255)
             val outG = (origG * inv + aiG * weight).roundToInt().coerceIn(0, 255)
             val outB = (origB * inv + aiB * weight).roundToInt().coerceIn(0, 255)

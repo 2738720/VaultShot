@@ -166,7 +166,7 @@ fun PhotoStudioScreen(
 
                     IconButton(
                         onClick = { viewModel.undo() },
-                        enabled = uiState.canUndo && !uiState.isProcessingAi && !uiState.isSaving,
+                        enabled = (uiState.canUndo || uiState.pendingRetouchStrokes.isNotEmpty()) && !uiState.isProcessingAi && !uiState.isSaving,
                         modifier = Modifier
                             .size(48.dp)
                             .testTag("studio_undo_button")
@@ -174,7 +174,7 @@ fun PhotoStudioScreen(
                         Icon(
                             imageVector = Icons.AutoMirrored.Rounded.Undo,
                             contentDescription = "Undo",
-                            tint = if (uiState.canUndo) Color.White else Color.White.copy(alpha = 0.28f)
+                            tint = if (uiState.canUndo || uiState.pendingRetouchStrokes.isNotEmpty()) Color.White else Color.White.copy(alpha = 0.28f)
                         )
                     }
 
@@ -300,7 +300,9 @@ fun PhotoStudioScreen(
                             activeTab = uiState.activeTab,
                             geometry = uiState.snapshot.geometry,
                             selectedRetouchTool = uiState.selectedRetouchTool,
-                            retouchBrushWidthNorm = uiState.retouchBrushWidthNorm,
+                            retouchBrushWidthNorm = uiState.activeRetouchBrushWidthNorm,
+                            pendingRetouchStrokes = uiState.pendingRetouchStrokes,
+                            isAdjustingRetouchBrush = uiState.isAdjustingRetouchBrush,
                             selectedMarkupTool = uiState.selectedMarkupTool,
                             selectedMarkupColorArgb = uiState.selectedMarkupColorArgb,
                             markupBrushWidthNorm = uiState.markupBrushWidthNorm,
@@ -416,15 +418,20 @@ fun PhotoStudioScreen(
 
                         StudioToolTab.RETOUCH -> RetouchToolPanel(
                             selectedTool = uiState.selectedRetouchTool,
-                            brushWidthNorm = uiState.retouchBrushWidthNorm,
+                            brushWidthNorm = uiState.activeRetouchBrushWidthNorm,
                             skinSmoothStrength = uiState.skinSmoothStrength,
                             useGenerativeRetouch = uiState.useGenerativeRetouch,
                             canUseGenerativeRetouch = uiState.canUseGenerativeRetouch,
+                            pendingStrokeCount = uiState.pendingRetouchStrokes.size,
                             isProcessingAi = uiState.isProcessingAi,
                             onSelectTool = { viewModel.selectRetouchTool(it) },
                             onBrushWidthChange = { viewModel.setRetouchBrushWidth(it) },
+                            onBrushWidthChangeFinished = { viewModel.onRetouchBrushWidthFinished() },
                             onSkinSmoothStrengthChange = { viewModel.setSkinSmoothStrength(it) },
                             onToggleGenerativeRetouch = { viewModel.setUseGenerativeRetouch(it) },
+                            onUndoPendingStroke = { viewModel.undoPendingRetouchStroke() },
+                            onClearPendingStrokes = { viewModel.clearPendingRetouchStrokes() },
+                            onApplyPendingStrokes = { viewModel.applyPendingRetouchStrokes() },
                             onAutoBlemishCleanup = { viewModel.runAutoBlemishCleanup() },
                             onApplySkinSmooth = { viewModel.applySkinSmoothing() }
                         )

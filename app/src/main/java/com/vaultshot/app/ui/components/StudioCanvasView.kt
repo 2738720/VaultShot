@@ -67,6 +67,7 @@ import com.vaultshot.app.domain.studio.GeometryState
 import com.vaultshot.app.domain.studio.MarkupStroke
 import com.vaultshot.app.domain.studio.MarkupToolMode
 import com.vaultshot.app.domain.studio.NormPoint
+import com.vaultshot.app.domain.studio.PendingRetouchStroke
 import com.vaultshot.app.domain.studio.RetouchToolMode
 import com.vaultshot.app.domain.studio.StudioToolTab
 import com.vaultshot.app.domain.studio.TextOverlayLayer
@@ -98,6 +99,8 @@ fun StudioCanvasView(
     geometry: GeometryState,
     selectedRetouchTool: RetouchToolMode,
     retouchBrushWidthNorm: Float,
+    pendingRetouchStrokes: List<PendingRetouchStroke> = emptyList(),
+    isAdjustingRetouchBrush: Boolean = false,
     selectedMarkupTool: MarkupToolMode,
     selectedMarkupColorArgb: Int,
     markupBrushWidthNorm: Float,
@@ -213,7 +216,8 @@ fun StudioCanvasView(
                             currentMarkupTool != MarkupToolMode.TEXT
                         val isRetouchHealDraw = !comparing &&
                             tab == StudioToolTab.RETOUCH &&
-                            currentRetouchTool == RetouchToolMode.SPOT_HEAL
+                            (currentRetouchTool == RetouchToolMode.SPOT_HEAL ||
+                                currentRetouchTool == RetouchToolMode.OBJECT_REMOVE)
                         val isSingleFingerDrawMode = isMarkupDraw || isRetouchHealDraw
 
                         var isMultiTouch = false
@@ -386,35 +390,117 @@ fun StudioCanvasView(
                     }
                 }
 
-                // 3b. Live spot-healing reticle preview when Retouch Spot Heal is active
-                val isLiveRetouchStroke = !isComparingOriginal &&
+                // 3b. High-contrast Retouch mask overlay (pending batch marks, active stroke, dual-ring reticle & live size preview)
+                val isRetouchBrushTab = !isComparingOriginal &&
                     activeTab == StudioToolTab.RETOUCH &&
-                    selectedRetouchTool == RetouchToolMode.SPOT_HEAL &&
-                    liveDrawPoints.isNotEmpty()
-                if (isLiveRetouchStroke) {
+                    (selectedRetouchTool == RetouchToolMode.SPOT_HEAL ||
+                        selectedRetouchTool == RetouchToolMode.OBJECT_REMOVE)
+                val showRetouchOverlay = isRetouchBrushTab && (
+                    pendingRetouchStrokes.isNotEmpty() ||
+                        liveDrawPoints.isNotEmpty() ||
+                        isAdjustingRetouchBrush
+                    )
+                if (showRetouchOverlay) {
+                    val isObjectMode = selectedRetouchTool == RetouchToolMode.OBJECT_REMOVE
+                    // Vivid rose-magenta for Blemish Heal (pops on all skin tones), electric violet for Object Erase
+                    val maskFillColor = if (isObjectMode) Color(0x78A855F7) else Color(0x78FF2D95)
+                    val maskOutlineColor = if (isObjectMode) Color(0xFFE9D5FF) else Color(0xFFFFB3D9)
+                    val maskFillArgb = if (isObjectMode) 0x78A855F7.toInt() else 0x78FF2D95.toInt()
+                    val maskRimArgb = if (isObjectMode) 0xDDD8B4FE.toInt() else 0xDDFF7AC6.toInt()
+
                     Canvas(modifier = Modifier.fillMaxSize()) {
-                        val radiusPx = (retouchBrushWidthNorm * min(size.width, size.height) * 0.5f).coerceAtLeast(8f)
-                        if (liveDrawPoints.size > 1) {
-                            drawMarkupStrokeOnCanvas(
-                                mode = MarkupToolMode.PEN,
-                                points = liveDrawPoints,
-                                colorArgb = 0x6638BDF8,
-                                strokeWidthNorm = retouchBrushWidthNorm
+                        val minSide = min(size.width, size.height).coerceAtLeast(1f)
+                        val invZoom = 1f / zoomScale.coerceAtLeast(1f)
+                        val thinRingPx = 1.5.dp.toPx() * invZoom
+                        val shadowRingPx = 3.0.dp.toPx() * invZoom
+                        val dotPx = 1.8.dp.toPx() * invZoom
+
+                        fun drawMaskStroke(points: List<NormPoint>, widthNorm: Float) {
+                            if (points.isEmpty()) return
+                            val rPx = (widthNorm * minSide * 0.5f).coerceAtLeast(2.5f)
+                            if (points.size == 1) {
+                                val c = Offset(points[0].x * size.width, points[0].y * size.height)
+                                drawCircle(color = maskFillColor, radius = rPx, center = c)
+                                drawCircle(
+                                    color = maskOutlineColor,
+                                    radius = rPx,
+                                    center = c,
+                                    style = Stroke(width = thinRingPx)
+                                )
+                            } else {
+                                // Outer crisp halo + vibrant inner mask fill so marked area is unmistakable
+                                drawMarkupStrokeOnCanvas(
+                                    mode = MarkupToolMode.PEN,
+                                    points = points,
+                                    colorArgb = maskRimArgb,
+                                    strokeWidthNorm = widthNorm + (2.5f * invZoom / minSide)
+                                )
+                                drawMarkupStrokeOnCanvas(
+                                    mode = MarkupToolMode.PEN,
+                                    points = points,
+                                    colorArgb = maskFillArgb,
+                                    strokeWidthNorm = widthNorm
+                                )
+                            }
+                        }
+
+                        // 1) All previously marked pending batch strokes
+                        pendingRetouchStrokes.forEach { stroke ->
+                            drawMaskStroke(stroke.points, stroke.brushWidthNorm)
+                        }
+
+                        // 2) Active stroke + high-contrast dual-ring reticle at fingertip
+                        if (liveDrawPoints.isNotEmpty()) {
+                            drawMaskStroke(liveDrawPoints, retouchBrushWidthNorm)
+                            val radiusPx = (retouchBrushWidthNorm * minSide * 0.5f).coerceAtLeast(2.5f)
+                            val tip = liveDrawPoints.last()
+                            val center = Offset(tip.x * size.width, tip.y * size.height)
+                            drawCircle(
+                                color = Color.Black.copy(alpha = 0.65f),
+                                radius = radiusPx,
+                                center = center,
+                                style = Stroke(width = shadowRingPx)
+                            )
+                            drawCircle(
+                                color = Color.White,
+                                radius = radiusPx,
+                                center = center,
+                                style = Stroke(width = thinRingPx)
+                            )
+                            drawCircle(
+                                color = Color.White,
+                                radius = dotPx,
+                                center = center
                             )
                         }
-                        val tip = liveDrawPoints.last()
-                        val center = Offset(tip.x * size.width, tip.y * size.height)
-                        drawCircle(
-                            color = Color(0x3338BDF8),
-                            radius = radiusPx,
-                            center = center
-                        )
-                        drawCircle(
-                            color = Color(0xEE38BDF8),
-                            radius = radiusPx,
-                            center = center,
-                            style = Stroke(width = 2.dp.toPx())
-                        )
+
+                        // 3) Live true-to-scale center preview ring while dragging the brush size slider
+                        if (isAdjustingRetouchBrush && liveDrawPoints.isEmpty()) {
+                            val radiusPx = (retouchBrushWidthNorm * minSide * 0.5f).coerceAtLeast(2.5f)
+                            val center = Offset(size.width * 0.5f, size.height * 0.5f)
+                            drawCircle(
+                                color = maskFillColor.copy(alpha = 0.40f),
+                                radius = radiusPx,
+                                center = center
+                            )
+                            drawCircle(
+                                color = Color.Black.copy(alpha = 0.70f),
+                                radius = radiusPx,
+                                center = center,
+                                style = Stroke(width = shadowRingPx)
+                            )
+                            drawCircle(
+                                color = Color.White,
+                                radius = radiusPx,
+                                center = center,
+                                style = Stroke(width = thinRingPx)
+                            )
+                            drawCircle(
+                                color = Color.White,
+                                radius = dotPx,
+                                center = center
+                            )
+                        }
                     }
                 }
 

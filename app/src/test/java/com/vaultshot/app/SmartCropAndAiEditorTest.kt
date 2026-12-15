@@ -460,4 +460,29 @@ class SmartCropAndAiEditorTest {
         val offline = gemini.copy(mode = com.vaultshot.app.data.preferences.AiProviderMode.OFFLINE_ONLY)
         assertFalse(offline.supportsGenerativeImageEdit)
     }
+
+    @Test
+    fun `RetouchToolMode includes Object Erase and PendingRetouchStroke stores independent brush sizes`() {
+        val modes = com.vaultshot.app.domain.studio.RetouchToolMode.entries
+        assertEquals(3, modes.size)
+        assertTrue(modes.contains(com.vaultshot.app.domain.studio.RetouchToolMode.SPOT_HEAL))
+        assertTrue(modes.contains(com.vaultshot.app.domain.studio.RetouchToolMode.OBJECT_REMOVE))
+        assertTrue(modes.contains(com.vaultshot.app.domain.studio.RetouchToolMode.SKIN_SMOOTH))
+
+        val s1 = com.vaultshot.app.domain.studio.PendingRetouchStroke(
+            id = 1L,
+            points = listOf(com.vaultshot.app.domain.studio.NormPoint(0.25f, 0.30f)),
+            brushWidthNorm = 0.008f
+        )
+        val s2 = com.vaultshot.app.domain.studio.PendingRetouchStroke(
+            id = 2L,
+            points = listOf(
+                com.vaultshot.app.domain.studio.NormPoint(0.60f, 0.50f),
+                com.vaultshot.app.domain.studio.NormPoint(0.70f, 0.55f)
+            ),
+            brushWidthNorm = 0.035f
+        )
+        assertEquals(0.008f, s1.brushWidthNorm, 0.0001f)
+        assertEquals(2, s2.points.size)
+    }
 }
